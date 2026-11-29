@@ -487,6 +487,16 @@ check("J. tab title is the post title (#119 A3)", (await page.title()).startsWit
         `scrollbar=${bar}px scrollTop=${after}`
       );
     }
+    // 리뷰 round2: 위 드래그가 후보 위를 지나면(오버레이 스크롤바 등) 활성 후보가 생긴다. 포인터를 목록 밖으로 옮기고 Escape로 닫았다가
+    // 다시 열어 활성 후보를 비운 뒤 키보드로 내려간다.
+    {
+      const f = await form.boundingBox();
+      await page.mouse.move(f.x + 2, Math.max(1, f.y - 20));
+      await page.keyboard.press("Escape");
+      await tagInput.click();
+      await tagList.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
+      check("P. #121: setup — list reopened with no active candidate", (await tagList.isVisible()) && (await tagInput.getAttribute("aria-activedescendant")) === null);
+    }
     for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
     const inView = await page.evaluate(() => {
       const input = document.querySelector('input[role="combobox"]');
