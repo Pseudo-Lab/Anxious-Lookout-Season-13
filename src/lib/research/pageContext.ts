@@ -95,40 +95,26 @@ export const sameDescriptor = (a?: PageDescriptor, b?: PageDescriptor) =>
 interface KindText {
   // 페이지 이름(짧게)
   label: string;
-  // 이 화면에서 질문하면 할 수 있는 일
-  can: string;
   // 실제 도구 경계인지(#14: 공개 글만). 그 밖의 화면은 모델에 "지금 보고 있는 것"을 알리는 참고일 뿐이다.
   bounded: boolean;
 }
 
 // #14: 로그인 소유자의 대화는 화면과 무관하게 내 자료·문서·글 도구 전부를 쓴다. 권한 경계는 소유자이며 화면은 참고다.
-// 웹 검색과 명령 실행(#23)은 소유자 모드에서만 켜진다. #68 native shell에는 실행기의 한 번에 하나·시간 상한이 없어 적지 않는다.
-// #97: 문서·글은 바로 새 버전으로 저장한다. 공개·발행은 사람이 별도로 처리한다.
-const OWNER_CAN =
-  "내 자료·문서·글 조회·저장과 웹 검색·명령 실행을 할 수 있습니다. 공개·발행은 직접 해야 합니다.";
-
+// #119 R1: 범위는 이름(다음 질문 범위: …)으로만 드러낸다. 할 수 있는 일을 풀어 쓴 도움말(title)은 두지 않는다.
 const KIND_TEXT: Record<string, KindText> = {
-  general: { label: "일반", can: OWNER_CAN, bounded: false },
-  public_document: {
-    label: "이 공개 글",
-    can: "이 공개 글과 직접 참고자료만 읽고 답하며, 웹 검색·명령 실행이나 저장·수정은 하지 않습니다.",
-    bounded: true,
-  },
-  material: { label: "이 자료", can: OWNER_CAN, bounded: false },
-  document: { label: "이 문서", can: OWNER_CAN, bounded: false },
-  material_workspace: { label: "내 자료", can: OWNER_CAN, bounded: false },
-  document_workspace: { label: "내 문서", can: OWNER_CAN, bounded: false },
-  post_workspace: { label: "글 쓰기", can: OWNER_CAN, bounded: false },
-  post: { label: "이 글", can: OWNER_CAN, bounded: false },
-  public_post: {
-    label: "이 발행 글",
-    can: "이 발행 글만 읽고 답하며, 웹 검색·명령 실행이나 저장·수정은 하지 않습니다.",
-    bounded: true,
-  },
+  general: { label: "일반", bounded: false },
+  public_document: { label: "이 공개 글", bounded: true },
+  material: { label: "이 자료", bounded: false },
+  document: { label: "이 문서", bounded: false },
+  material_workspace: { label: "내 자료", bounded: false },
+  document_workspace: { label: "내 문서", bounded: false },
+  post_workspace: { label: "글 쓰기", bounded: false },
+  post: { label: "이 글", bounded: false },
+  public_post: { label: "이 발행 글", bounded: true },
 };
 
 export function kindText(kind: string): KindText {
-  return own(KIND_TEXT, kind) ?? { label: "알 수 없는 화면", can: "서버가 정한 범위로 처리되었습니다.", bounded: false };
+  return own(KIND_TEXT, kind) ?? { label: "알 수 없는 화면", bounded: false };
 }
 
 /** 범위 표시 문구. 공개 글은 실제 경계라 "범위", 나머지는 참고로 전달한 "화면"이다. */

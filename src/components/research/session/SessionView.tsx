@@ -279,7 +279,6 @@ function ScopeBadge({ page }: { page: { kind: string; title?: string } }) {
   return (
     <span
       className="max-w-full break-words rounded bg-white/80 px-1.5 py-0.5 font-normal text-stone-500 ring-1 ring-stone-200"
-      title={kindText(page.kind).can}
     >
       {scopeLabel(page.kind, "sent")}
       {page.title ? ` · ${page.title}` : ""}
@@ -401,9 +400,8 @@ function announcement(prev: ChatStatus, next: ChatStatus, prevText: string): str
 // 다음 질문과 함께 보낼 화면 문맥. 같은 대화의 이전 내용은 그대로 이어진다. #14부터 소유자 화면은 참고일 뿐 권한을 바꾸지 않고,
 // 공개 글만 읽기 범위로 제한된다. 이름은 입력창 옆(NextScope)에 둔다(#94: 입력창 위 설명 문구는 없앴다).
 function NextScope({ page }: { page: PageDescriptor }) {
-  const text = kindText(page.kind);
   return (
-    <p className="min-w-0 flex-1 truncate text-xs text-stone-500" title={text.can} aria-live="polite">
+    <p className="min-w-0 flex-1 truncate text-xs text-stone-500" aria-live="polite">
       <span className="font-medium text-stone-900">{scopeLabel(page.kind, "next")}</span>
     </p>
   );

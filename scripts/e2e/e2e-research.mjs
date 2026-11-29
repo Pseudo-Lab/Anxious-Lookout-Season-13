@@ -108,17 +108,28 @@ await page.goto(U("/research/material/new/"));
   const bib = main.locator("details").filter({ has: page.getByText("서지정보 (선택)", { exact: true }) });
   check("K1. bibliography collapsed on a new material", !(await bib.evaluate((d) => d.open)));
   check("K5. no UTC storage note", !(await main.innerText()).includes("UTC"));
+  // 리뷰(3bc3143 blocker): 상태 문구를 기다리기 전에 실제 응답이 끝나고 버튼이 쉬는 상태로 돌아온 것을 먼저 확인한다(이전 문구에 먼저 걸리지 않게).
+  const FILL = "출처에서 제목·서지정보 채우기";
+  const DONE = /^(채웠습니다: .+|채울 빈 칸이 없습니다\.)$/;
+  const startFill = async () => {
+    const response = page.waitForResponse((r) => r.url().includes("/api/research/url-metadata"), { timeout: 15000 }).catch(() => null);
+    await main.getByRole("button", { name: FILL }).click();
+    return response;
+  };
+  const settle = async (response, text) => {
+    await response;
+    await main.getByRole("button", { name: FILL }).waitFor({ timeout: 8000 }).catch(() => {});
+    return appears(main.getByText(text).first(), 8000);
+  };
   await main.getByLabel("출처 URL").fill("https://example.com/meta");
   await main.getByLabel("내용").fill("직접 쓴 내용");
-  await main.getByRole("button", { name: "출처에서 제목·서지정보 채우기" }).click();
-  await main.getByText(/채웠습니다: /).waitFor();
+  check("K3. first fill reports what it filled", await settle(await startFill(), /^채웠습니다: /));
   check("K3. title filled from source", (await main.getByLabel("제목").inputValue()) === "모의 페이지 제목");
   check("K3. bibliography opened and filled", (await bib.evaluate((d) => d.open)) && (await main.getByLabel("게재처").inputValue()) === "Example" && (await main.getByLabel("서지 종류").inputValue()) === "webpage");
   check("K2. webpage type hides ISBN/ISSN", (await main.getByLabel("ISBN").count()) === 0 && (await main.getByLabel("ISSN").count()) === 0);
   check("K3. typed content untouched", (await main.getByLabel("내용").inputValue()) === "직접 쓴 내용");
   await main.getByLabel("제목").fill("내가 고친 제목");
-  await main.getByRole("button", { name: "출처에서 제목·서지정보 채우기" }).click();
-  await main.getByText(/새로 채울 빈 칸이 없습니다|채웠습니다/).waitFor();
+  check("K3. second fill finished", await settle(await startFill(), DONE));
   check("K3. existing values are not overwritten", (await main.getByLabel("제목").inputValue()) === "내가 고친 제목");
   // 리뷰 round3: 응답을 기다리는 동안 바꾼 입력은 덮지 않고, 출처가 바뀌었으면 결과를 버린다
   {
@@ -130,12 +141,12 @@ await page.goto(U("/research/material/new/"));
       await route.continue();
     });
     await main.getByLabel("출처 URL").fill("https://example.com/slow");
-    await main.getByRole("button", { name: "출처에서 제목·서지정보 채우기" }).click();
+    const slow = await startFill();
     await main.getByLabel("제목").fill("기다리는 동안 쓴 제목");
     await main.getByLabel("출처 URL").fill("https://example.com/other");
     release();
-    await main.getByText("출처 URL이 바뀌어 가져온 결과를 쓰지 않았습니다", { exact: false }).waitFor({ timeout: 8000 }).catch(() => {});
-    check("K3. stale response after a source change is dropped", (await main.getByLabel("제목").inputValue()) === "기다리는 동안 쓴 제목");
+    const dropped = await settle(slow, "출처 URL이 바뀌었습니다. 다시 눌러 주세요.");
+    check("K3. stale response after a source change is dropped", dropped && (await main.getByLabel("제목").inputValue()) === "기다리는 동안 쓴 제목", `notice=${dropped} title=${await main.getByLabel("제목").inputValue()}`);
     // 출처는 그대로 두고 응답을 기다리는 동안 제목을 쓰면 그 제목이 남는다
     let release2;
     const gate2 = new Promise((r) => (release2 = r));
@@ -145,11 +156,11 @@ await page.goto(U("/research/material/new/"));
       await route.continue();
     });
     await main.getByLabel("제목").fill("");
-    await main.getByRole("button", { name: "출처에서 제목·서지정보 채우기" }).click();
+    const waiting = await startFill();
     await main.getByLabel("제목").fill("응답 전에 쓴 제목");
     release2();
-    await main.getByText(/채웠습니다|새로 채울 빈 칸이 없습니다/).first().waitFor({ timeout: 8000 }).catch(() => {});
-    check("K3. value typed while waiting is not overwritten", (await main.getByLabel("제목").inputValue()) === "응답 전에 쓴 제목");
+    const finished = await settle(waiting, DONE);
+    check("K3. value typed while waiting is not overwritten", finished && (await main.getByLabel("제목").inputValue()) === "응답 전에 쓴 제목", `done=${finished} title=${await main.getByLabel("제목").inputValue()}`);
     await page.unroute("**/api/research/url-metadata");
   }
   await main.getByLabel("출처 URL").fill("https://blocked.example/x");
@@ -1207,25 +1218,13 @@ async function confirmSingleTurn(label, text) {
     return route.continue();
   });
   const lastTool = () => chat.locator('li[data-tool-name="research_list"]').last();
-  // #94: 범위 설명은 입력창 위 본문에서 없앴고, 입력창 옆 범위 이름(다음 질문 범위)의 도움말(title)로만 남는다.
-  // 그 설명이 도움말에 있고 본문에는 없는지 함께 본다.
-  const scopeHelp = async (text) => {
-    const inTitle = await appears(chat.locator(`form p[title*="${text}"]`));
-    const inBody = await chat.getByText(text, { exact: false }).count();
-    return inTitle && inBody === 0;
-  };
-
+  // #94·#119 R1: 범위는 입력창 옆 이름(다음 질문 범위: …)으로만 보인다. 할 수 있는 일을 풀어 쓴 문구는 본문에도 도움말(title)에도 없다.
+  const noScopeHelp = async () =>
+    (await chat.locator("form p[title], li[data-role=user] span[title]").count()) === 0 &&
+    (await chat.getByText(/할 수 있습니다\. 공개·발행은|웹 검색·명령 실행/).count()) === 0;
   // general 페이지: #14부터 소유자 도구 전부(화면은 참고일 뿐)
   check("R22. general page hint shown", await appears(chat.getByText("보고 있는 화면: 일반")));
-  check("R22. owner wording: no per-page tool limits (scope help, not body)", await scopeHelp("내 자료·문서·글 조회·저장"));
-  check("R22. web search saving wording (scope help, not body)", await scopeHelp("웹 검색·명령 실행"));
-  // #104: 도움말은 명령 실행과 사람의 공개·발행 경계만 짧게 표시한다.
-  const ownerHelp = (await chat.locator("form p[title]").getAttribute("title")) ?? "";
-  check(
-    "R22. concise tooltip keeps command use and human publication boundary without executor claims",
-    await scopeHelp("웹 검색·명령 실행") && await scopeHelp("공개·발행은 직접 해야 합니다.") &&
-      !/파일을 만들거나 고쳐 계산·정리|30\s*초|시간 상한 안에서/.test(`${ownerHelp} ${await chat.innerText()}`)
-  );
+  check("R22. general: scope shown by name only, no tool wording or tooltip (#119 R1)", (await appears(chat.getByText("보고 있는 화면: 일반"))) && (await noScopeHelp()));
   check("R22. no hint text under the input (#94)", (await chat.getByText("이전 대화 내용은 이 대화에 계속 이어집니다.").count()) === 0);
   await chat.getByLabel("메시지").fill("일반 페이지 질문");
   await chat.getByRole("button", { name: "보내기" }).click();
@@ -1272,7 +1271,7 @@ async function confirmSingleTurn(label, text) {
   await page.goto(U(`/public/document/${pub22.body.id}/`));
   await chat.getByLabel("메시지").waitFor();
   check("R22. public document scope shown", await appears(chat.getByText("다음 질문 범위: 이 공개 글")));
-  check("R22. public wording: read only, no web search or shell (scope help, not body)", await scopeHelp("웹 검색·명령 실행이나 저장·수정은 하지 않습니다"));
+  check("R22. public: scope shown by name only, no tool wording or tooltip (#119 R1)", await noScopeHelp());
   await chat.getByLabel("메시지").fill("공개 글 질문");
   await chat.getByRole("button", { name: "보내기" }).click();
   await chat.getByText("모의 응답: 공개 글 질문").waitFor({ timeout: 15000 });

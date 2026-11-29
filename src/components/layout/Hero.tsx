@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { SITE_DESCRIPTION } from "@/lib/constants";
 import { useAuth } from "@/hooks/useAuth";
 import { canUseResearch } from "@/lib/auth/api";
 
@@ -56,9 +55,6 @@ export default function Hero() {
         <h1 className="mt-2 text-4xl font-extrabold tracking-tight text-slate-800">
           초조한 전망대
         </h1>
-        <p className="mt-3 max-w-xl text-lg text-slate-600">
-          {SITE_DESCRIPTION}
-        </p>
         <HeroActions />
       </div>
 
