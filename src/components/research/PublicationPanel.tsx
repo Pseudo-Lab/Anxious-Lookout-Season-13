@@ -17,6 +17,7 @@ import { formatDateTime } from "@/lib/research/format";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
 import SafeMarkdown, { safeHref } from "@/components/research/SafeMarkdown";
+import { publicDocumentPath } from "@/lib/routes";
 
 // 공개 = 고른 문서 버전 + 그 글에 직접 연결된 모든 참고자료(서버가 도출해 현재 버전으로 고정).
 // 자료끼리의 연결은 따라가지 않으며, 개인 초안·관계·자료 수정은 이미 공개한 내용을 바꾸지 않는다.
@@ -147,13 +148,9 @@ function PublishForm({ doc, onDone, onCancel }: { doc: ResearchDocument; onDone:
 
       <section className="space-y-2 text-sm">
         <h3 className="font-medium text-stone-900">함께 공개될 참고 자료</h3>
-        <p className="text-xs text-stone-500">
-          이 글에 직접 연결된 모든 자료가 지금의 저장 내용(전체·발췌·요약)과 출처로 함께 공개됩니다. 자료끼리의 연결은 따라가지
-          않습니다. 공개 후 자료나 연결을 바꿔도 공개된 내용은 다시 공개하기 전까지 그대로입니다.
-        </p>
         {refreshed && (
           <Notice tone="info">
-            미리보기 이후 연결이나 자료가 바뀌어 최신 미리보기를 다시 불러왔습니다. 내용을 확인한 뒤 다시 공개하세요.
+            연결이나 자료가 바뀌어 최신 미리보기를 다시 불러왔습니다.
           </Notice>
         )}
         {!preview.result && <p className="text-xs text-stone-500">미리보기를 불러오는 중...</p>}
@@ -163,7 +160,7 @@ function PublishForm({ doc, onDone, onCancel }: { doc: ResearchDocument; onDone:
         {preview.refreshFailure && (
           <ErrorNotice failure={preview.refreshFailure} prefix="최신 미리보기를 불러오지 못했습니다. 마지막 미리보기를 표시합니다." />
         )}
-        {p && p.materials.length === 0 && <p className="text-xs text-stone-500">직접 연결된 참고 자료가 없습니다. 글만 공개됩니다.</p>}
+        {p && p.materials.length === 0 && <p className="text-xs text-stone-500">참고 자료 없음</p>}
         {p && p.materials.length > 0 && (
           <ul className="space-y-2">
             {p.materials.map((m) => (
@@ -220,20 +217,19 @@ export default function PublicationPanel({ doc, onChanged }: { doc: ResearchDocu
           </p>
           {pub.versionId !== doc.latestVersion.id && (
             <p className="text-xs text-amber-700">
-              현재 초안은 공개된 버전 이후에 수정되었습니다. 다시 공개하기 전까지 공개본은 바뀌지 않습니다.
+              공개 이후 수정됨
             </p>
           )}
-          <p className="text-xs text-stone-500">독자는 가장 최근 공개본만 볼 수 있습니다. 다시 공개하면 이전 공개본은 더 이상 열람되지 않습니다.</p>
-          <Link href={`/public/document/?id=${encodeURIComponent(doc.id)}`} className="text-indigo-600 hover:text-indigo-800">
+          <Link href={publicDocumentPath(doc.id)} className="text-indigo-600 hover:text-indigo-800">
             공개 페이지 보기
           </Link>
         </div>
       ) : (
-        <p className="text-sm text-stone-900">비공개 문서입니다. 공개하기 전까지 본인만 볼 수 있습니다.</p>
+        <p className="text-sm text-stone-900">비공개 문서입니다.</p>
       )}
       {doc.archived && pub && (
         <p className="text-xs text-amber-700">
-          보관한 문서이지만 공개는 유지되고 있습니다. 더 이상 공개하지 않으려면 공개를 철회하세요.
+          보관한 문서 · 공개 중
         </p>
       )}
       {!editing && (!doc.archived || pub) && (

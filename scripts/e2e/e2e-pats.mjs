@@ -40,6 +40,7 @@ await page.route(/\/api\/research\/pats(?:\/[^/?]+)?(?:\?.*)?$/, async (route) =
   assert.equal(request.method(), "POST");
   const key = request.headers()["idempotency-key"];
   const body = request.postDataJSON();
+  // #119 R2: 권한 칸(access·scope)은 보내지 않는다(토큰 권한은 하나, #104 D2)
   assert.deepEqual(Object.keys(body).sort(), ["expiryDays", "name"]);
   posts.push({ key, body });
   const previous = attempts.get(key);
@@ -66,12 +67,22 @@ const assertNoStoredSecret = async (value) => {
 
 try {
   await login("approved");
+  // #119 D4: API 토큰은 계정 메뉴 안에 있다
+  await page.locator("header").getByRole("button", { name: /계정 메뉴/ }).first().click();
   await page.locator("header").getByRole("link", { name: "API 토큰", exact: true }).first().click();
   await page.waitForURL(U("/account/tokens/"));
   await main.getByText("발급한 API 토큰이 없습니다.").waitFor();
   assert.equal(await main.getByLabel("API 주소", { exact: true }).inputValue(), `${ORIGIN}${BASE}/api/research/agent/v1`);
   assert.equal(await main.getByLabel("llm.md 주소", { exact: true }).inputValue(), `${ORIGIN}${BASE}/api/research/llm.md`);
+  // #119 R2: 권한 선택은 없다(#104 D2)
   assert.equal(await main.getByLabel("권한", { exact: true }).count(), 0);
+  assert.equal(await main.getByRole("radio").count(), 0);
+  // #119 M1: 만료 기간의 허용 범위가 입력과 연결되어 보인다
+  {
+    const expiry = main.getByLabel("만료 기간(일)");
+    const hint = await expiry.getAttribute("aria-describedby");
+    assert.ok(hint && (await main.locator(`[id="${hint}"]`).innerText()).includes("1–90"));
+  }
   await main.getByRole("button", { name: "API 주소 복사", exact: true }).click();
   await main.getByRole("button", { name: "llm.md 주소 복사", exact: true }).click();
   assert.equal(await page.evaluate(() => window.__patCopyCount), 2);
@@ -93,14 +104,16 @@ try {
   await page.reload();
   const list = main.getByRole("region", { name: "API 토큰 목록" });
   await list.getByText("Desktop", { exact: true }).waitFor();
+  assert.ok(!(await list.innerText()).includes("읽기 전용") && !(await list.innerText()).includes("읽기+저장"));
   assert.ok(!(await page.content()).includes(firstSecret));
   await assertNoStoredSecret(firstSecret);
   records[0].lastUsedAt = new Date().toISOString();
   await main.getByRole("button", { name: "목록 새로 불러오기" }).click();
   await list.getByText("Desktop", { exact: true }).waitFor();
   assert.ok(!(await list.innerText()).includes("아직 사용하지 않음"));
-  await list.getByRole("button", { name: "토큰 폐기", exact: true }).click();
-  await list.getByRole("button", { name: "폐기 확인" }).click();
+  // #119 M3: 폐기 버튼 이름에 토큰 이름이 들어간다
+  await list.getByRole("button", { name: "토큰 폐기: Desktop", exact: true }).click();
+  await list.getByRole("button", { name: "폐기 확인: Desktop", exact: true }).click();
   await list.getByText("폐기됨", { exact: true }).waitFor();
   assert.equal(deletes, 1);
   console.log("PASS F5: first-only memory value/copy, no storage or URL, list has last use and immediate revoke; base-path downloads");
@@ -135,6 +148,7 @@ try {
   assert.equal(posts.length, lostPosts + 3);
   console.log("PASS F5: ACK loss then 429/503 keeps original unknown attempt and locks fresh issue; same-key replay has no value and revoke creates no replacement");
 
+  { const m = page.locator("header").getByRole("button", { name: /계정 메뉴/ }).first(); if ((await m.getAttribute("aria-expanded")) !== "true") await m.click(); }
   await page.locator("header").getByRole("button", { name: "로그아웃", exact: true }).first().click();
   await page.locator("header").getByRole("link", { name: "GitHub 로그인", exact: true }).first().waitFor();
   records = [];
@@ -151,7 +165,7 @@ try {
   assert.ok(!(await page.content()).includes(commenterSecret));
   await list.getByText("Commenter", { exact: true }).waitFor();
   assert.ok(!(await list.innerText()).includes("권한"));
-  await page.route(U("/api/auth/me"), async (route) => {
+  await page.route(U("/api/auth/session"), async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     await route.fulfill({ json: { ...body, user: { ...body.user, isApproved: false } } });
@@ -160,8 +174,8 @@ try {
   await main.getByText("승인 후 발급할 수 있습니다.", { exact: false }).waitFor();
   assert.equal(await main.getByRole("button", { name: "API 토큰 발급", exact: true }).isDisabled(), true);
   await list.getByText("Commenter", { exact: true }).waitFor();
-  await list.getByRole("button", { name: "토큰 폐기", exact: true }).click();
-  await list.getByRole("button", { name: "폐기 확인" }).click();
+  await list.getByRole("button", { name: "토큰 폐기: Commenter", exact: true }).click();
+  await list.getByRole("button", { name: "폐기 확인: Commenter", exact: true }).click();
   await list.getByText("폐기됨", { exact: true }).waitFor();
   console.log("PASS F5: commenter issue with effective public scope, approval loss disables issue but preserves list/revoke");
   assert.deepEqual(errors, []);

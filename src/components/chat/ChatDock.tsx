@@ -303,7 +303,6 @@ export default function ChatDock() {
               aria-valuenow={width}
               aria-valuetext={`${width}픽셀`}
               tabIndex={0}
-              title="끌거나 ←/→ 키로 폭 조절 · 두 번 누르면 기본 폭"
               onPointerDown={onResizeStart}
               onPointerMove={onResizeMove}
               onPointerUp={() => finishResize(true)}

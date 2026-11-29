@@ -20,7 +20,7 @@ export function MaterialTitle({ id }: { id: string }) {
   return (
     <span>
       {result.data.title || "(제목 없음)"}
-      {result.data.archived && <span className="ml-1 text-xs text-amber-700">(보관됨: 빼야 발행할 수 있습니다)</span>}
+      {result.data.archived && <span className="ml-1 text-xs text-amber-700">보관됨</span>}
     </span>
   );
 }
@@ -120,10 +120,6 @@ export default function MaterialLinks({
           </button>
         )}
       </div>
-      <p className="text-xs text-stone-500">
-        문서를 연결하면 그 문서가 가리키는 자료가 자동으로 담깁니다. 자료를 직접 추가하거나 뺄 수도 있습니다. 발행하면 자료의 <strong>제목과 원본 주소</strong>만
-        공개되고 자료 본문·메모는 공개되지 않습니다.
-      </p>
       {notice}
       {adding && !readOnly && <Search selected={ids} onAdd={onAdd} />}
       {ids.length > 0 && (

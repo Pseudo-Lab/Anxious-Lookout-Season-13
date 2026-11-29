@@ -52,8 +52,7 @@ function ResearchHome() {
 export default function ResearchPage() {
   return (
     <div className="mx-auto max-w-3xl">
-      <h1 className="mb-2 text-2xl font-bold text-stone-900">내 연구</h1>
-      <p className="mb-6 text-sm text-stone-500">수집한 자료와 작성한 문서를 모아 봅니다. 모두 본인에게만 보입니다.</p>
+      <h1 className="mb-6 text-2xl font-bold text-stone-900">내 연구</h1>
       <Suspense>
         <ResearchHome />
       </Suspense>
