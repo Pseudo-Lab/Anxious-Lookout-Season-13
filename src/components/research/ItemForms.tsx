@@ -42,8 +42,6 @@ function FormActions({ busy, submitLabel, onCancel }: { busy: boolean; submitLab
   );
 }
 
-const contentHint = "Markdown으로 저장됩니다. 인용 문구와 원문 링크는 본문에 그대로 보존됩니다.";
-
 function isHttpUrl(value: string): boolean {
   try {
     const u = new URL(value);
@@ -64,9 +62,9 @@ export function CharCount({ value, limit }: { value: string; limit: number }) {
 }
 
 /** #105 한 줄 요약(자료·문서). 목록과 에이전트 index에 보인다. maxLength(UTF-16 단위)는 쓰지 않는다. */
-export function SummaryField({ value, onChange, readOnly, hint }: { value: string; onChange: (v: string) => void; readOnly?: boolean; hint?: string }) {
+export function SummaryField({ value, onChange, readOnly }: { value: string; onChange: (v: string) => void; readOnly?: boolean }) {
   return (
-    <Field label="한 줄 요약 (선택)" hint={hint ?? `목록과 에이전트 index에 보입니다. ${LIMITS.summary}자 이하, 한 줄.`}>
+    <Field label="한 줄 요약 (선택)">
       <input
         value={value}
         onChange={(e) => onChange(e.target.value.replace(/[\r\n]+/g, " "))}
@@ -112,7 +110,7 @@ function useUrlAutofill() {
       return null;
     }
     setBusy(true);
-    setMessage("출처 페이지를 읽는 중입니다. 몇 초 걸릴 수 있습니다.");
+    setMessage("가져오는 중...");
     const res = await fetchUrlMetadata(url, csrfToken);
     setBusy(false);
     if (res.ok) return res.data;
@@ -121,10 +119,10 @@ function useUrlAutofill() {
     return null;
   }
   function done(filled: string[]) {
-    setMessage(filled.length ? `채웠습니다: ${filled.join(", ")}. 저장 전에 확인하세요.` : "새로 채울 빈 칸이 없습니다(이미 입력한 값은 바꾸지 않습니다).");
+    setMessage(filled.length ? `채웠습니다: ${filled.join(", ")}` : "채울 빈 칸이 없습니다.");
   }
   function stale() {
-    setMessage("기다리는 동안 출처 URL이 바뀌어 가져온 결과를 쓰지 않았습니다. 다시 눌러 주세요.");
+    setMessage("출처 URL이 바뀌었습니다. 다시 눌러 주세요.");
   }
   return { busy, message, available, run, done, stale };
 }
@@ -165,7 +163,6 @@ function BibliographyFields({ value, onChange, forceOpen = false }: { value: Bib
     <details open={value.type !== "" || forceOpen} className="rounded-lg p-3 ring-1 ring-stone-200">
       <summary className="cursor-pointer text-sm font-medium text-stone-900">서지정보 (선택)</summary>
       <div className="@container mt-3 space-y-3">
-        <p className="text-xs text-stone-500">인용 형식에 쓰입니다. URL과 접근일은 위의 출처 URL·수집 시각을 그대로 씁니다.</p>
         <div className="grid gap-3 @lg:grid-cols-2">
           <Field label="서지 종류">
             <select value={value.type} onChange={(e) => set({ type: e.target.value })} className={inputClass}>
@@ -178,26 +175,17 @@ function BibliographyFields({ value, onChange, forceOpen = false }: { value: Bib
               ))}
             </select>
           </Field>
-          <Field label="발행일" hint="연도만, 또는 2024-03, 2024-03-15">
-            <input value={value.issued} onChange={(e) => set({ issued: e.target.value })} placeholder="2024" className={inputClass} />
+          <Field label="발행일">
+            <input value={value.issued} onChange={(e) => set({ issued: e.target.value })} placeholder="2024-03-15" className={inputClass} />
           </Field>
         </div>
-        {/* #119 K4: 안내는 예시 한 줄, 자세한 규칙은 펼쳐 본다 */}
-        <div>
-          <Field label="저자" hint="한 줄에 한 명. 예: Kim, Minji">
-            <textarea value={value.authors} onChange={(e) => set({ authors: e.target.value })} rows={3} className={inputClass} />
-          </Field>
-          <details className="mt-1 text-xs text-stone-600">
-            <summary className="cursor-pointer select-none">저자 입력 규칙</summary>
-            <p className="mt-1">
-              사람은 ‘성, 이름’(예: Kim, Minji 또는 홍, 길동), 기관이나 나눌 수 없는 이름은 그대로 씁니다. 쉼표가 든 기관 이름은 앞에 =를 붙입니다(예: =Research, Inc.).
-            </p>
-          </details>
-        </div>
-        {value.type === "" && <p className="text-xs text-stone-600">서지 종류를 고르면 그 종류에 필요한 칸이 보입니다.</p>}
+        {/* #119 K4·R1: 안내 대신 예시(placeholder) 한 줄 */}
+        <Field label="저자">
+          <textarea value={value.authors} onChange={(e) => set({ authors: e.target.value })} rows={3} placeholder={"Kim, Minji\n홍, 길동"} className={inputClass} />
+        </Field>
         {extra.length > 0 && (
           <p className="text-xs text-amber-800">
-            이 종류에는 보통 쓰지 않는 칸에 값이 있습니다({extra.map((k) => BIB_TEXT_FIELDS.find((f) => f.key === k)?.label).join(", ")}). 지우지 않으면 그대로 저장됩니다.
+            이 종류에는 보통 쓰지 않는 칸에 값이 있습니다: {extra.map((k) => BIB_TEXT_FIELDS.find((f) => f.key === k)?.label).join(", ")}
           </p>
         )}
         <div className="grid gap-3 @lg:grid-cols-2">
@@ -342,8 +330,7 @@ export function MaterialForm({
             className={inputClass}
           />
         </Field>
-        {/* #119 K6 */}
-        <Field label="저장 범위" hint="전체 = 원문 전체 · 발췌 = 일부를 옮겨 적음 · 요약 = 내 말로 줄여 적음">
+        <Field label="저장 범위">
           <select value={contentKind} onChange={(e) => setContentKind(e.target.value as ContentKind)} className={inputClass}>
             {CONTENT_KINDS.map((k) => (
               <option key={k} value={k}>
@@ -355,7 +342,7 @@ export function MaterialForm({
       </div>
       <SummaryField value={summary} onChange={setSummary} />
       <BibliographyFields value={bibliography} onChange={setBibliography} forceOpen={bibOpen} />
-      <Field label="내용" hint={contentHint}>
+      <Field label="내용">
         <textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -394,7 +381,6 @@ export function MarkdownEditor({
   textareaRef?: Ref<HTMLTextAreaElement>;
 }) {
   const id = useId();
-  const hintId = `${id}-hint`;
   const [view, setView] = useState<EditorView>("split");
   // 입력은 바로 반영하고 미리보기 렌더는 뒤따른다(긴 문서에서도 타이핑이 밀리지 않게).
   const preview = useDeferredValue(value);
@@ -439,7 +425,6 @@ export function MarkdownEditor({
           onScroll={syncScroll}
           maxLength={LIMITS.content}
           rows={20}
-          aria-describedby={hintId}
           readOnly={readOnly}
           hidden={view === "preview"}
           className={`${inputClass} h-[60vh] min-h-64 resize-y font-mono read-only:bg-stone-50`}
@@ -455,14 +440,11 @@ export function MarkdownEditor({
             {preview.trim() ? (
               <SafeMarkdown content={preview} ownImages={ownImages} />
             ) : (
-              <p className="text-sm text-stone-500">본문을 쓰면 여기에 저장될 모습이 보입니다.</p>
+              <p className="text-sm text-stone-500">비어 있음</p>
             )}
           </div>
         )}
       </div>
-      <span id={hintId} className="mt-1 block text-xs text-stone-500">
-        {contentHint} 미리보기는 저장 후 화면과 같은 규칙(외부 이미지·HTML 미표시{ownImages ? ", 직접 올린 이미지만 표시" : ""})으로 보입니다.
-      </span>
     </div>
   );
 }

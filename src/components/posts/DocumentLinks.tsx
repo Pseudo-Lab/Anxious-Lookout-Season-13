@@ -19,7 +19,7 @@ function DocumentBody({ id }: { id: string }) {
   if (!result.ok) return <ErrorNotice failure={result.failure} prefix="문서를 열지 못했습니다." />;
   return (
     <div className="max-h-[50vh] overflow-auto rounded-lg bg-white px-4 py-3 ring-1 ring-stone-200">
-      <p className="mb-2 text-xs text-stone-500">현재 v{result.data.latestVersion.number} · 이 화면에서는 읽기만 합니다.</p>
+      <p className="mb-2 text-xs text-stone-500">현재 v{result.data.latestVersion.number}</p>
       <SafeMarkdown content={result.data.content} />
     </div>
   );
@@ -94,13 +94,6 @@ export default function DocumentLinks({
           </button>
         )}
       </div>
-      {/* #119 O6: 안내는 도움말 뒤로 */}
-      <details className="text-xs text-stone-600">
-        <summary className="cursor-pointer select-none">도움말</summary>
-        <p className="mt-1">
-          공개된 문서만 공개 글에 제목과 링크로 보입니다. 공개하지 않은 문서는 독자에게 보이지 않고, 문서 본문은 글에 들어가지 않습니다. 대화에서도 연결 문서를 읽고 수정한 내용을 새 버전으로 저장할 수 있습니다.
-        </p>
-      </details>
       {adding && !readOnly && <Search linked={ids} onAdd={(id) => onChange(ids.includes(id) ? ids : [...ids, id])} />}
       {ids.length > 0 && (
         <ul className="space-y-2 text-sm">

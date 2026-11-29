@@ -35,7 +35,7 @@ function BasedOn({ documents, viewerIsAuthor }: { documents: ArticleData["docume
             ) : (
               <span className="text-stone-900">
                 {d.title || "(제목 없음)"}{" "}
-                <span className="text-xs text-stone-600">(비공개 문서 · 내 연구에서 공개하면 링크됩니다. 독자에게는 보이지 않습니다)</span>
+                <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs text-stone-700">비공개</span>
               </span>
             )}
           </li>

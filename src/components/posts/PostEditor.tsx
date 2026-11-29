@@ -369,10 +369,7 @@ export default function PostEditor({
   );
   return (
     <div className="space-y-4">
-      {/* #119 O1: 안내는 한 줄. 자동 저장은 초안, 버튼은 버전, 발행은 따로 */}
-      <p className="text-xs text-stone-600">
-        입력은 초안으로 자동 저장됩니다. ‘{post ? "새 버전으로 저장" : "첫 버전으로 글 저장"}’을 눌러야 버전이 생기고, 발행은 따로 합니다.
-      </p>
+      {/* #119 O1·R1: 안내 문구 없이 버튼 이름(새 버전으로 저장·첫 버전으로 글 저장)과 자동 저장 상태 줄로 드러낸다 */}
       <Field label="제목">
         <input value={values.title} onChange={(e) => set({ title: e.target.value })} maxLength={LIMITS.title} readOnly={locked} className={`${inputClass} read-only:bg-stone-50`} />
       </Field>
@@ -396,7 +393,7 @@ export default function PostEditor({
           <>
             {resolving > 0 && (
               <p role="status" className="text-xs text-stone-900">
-                연결한 문서의 자료를 찾는 중입니다. 그동안 저장·닫기·버리기는 잠깁니다.
+                연결한 문서의 자료를 찾는 중입니다.
               </p>
             )}
             {materialNote}
@@ -411,11 +408,11 @@ export default function PostEditor({
       )}
       <StatusLine status={status} onRetry={() => void editor.flush()} />
       {restored?.input && status.kind !== "saved" && status.kind !== "clean" && (
-        <Notice tone="info">저장하지 못하고 떠났던 입력(제목·본문·글 정보)을 되살렸습니다. 이 탭에만 있던 내용이며, 저장되면 이 안내는 사라집니다.</Notice>
+        <Notice tone="info">저장하지 못하고 떠났던 입력을 되살렸습니다.</Notice>
       )}
       {uploading && (
         <p role="status" className="text-xs text-stone-900">
-          이미지를 올리는 중입니다. 끝나면 본문에 넣으며, 그동안 저장·닫기·버리기는 잠깁니다. 입력은 계속할 수 있습니다.
+          이미지를 올리는 중입니다.
         </p>
       )}
 

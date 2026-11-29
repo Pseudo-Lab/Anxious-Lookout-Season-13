@@ -202,7 +202,7 @@ await page.goto(materialAUrl);
 await main.getByRole("combobox", { name: /연결할 (자료|문서) 찾기/ }).fill("자료 B");
 await main.getByRole("option", { name: "자료 B", exact: true }).click(); // #119 J2 검색형 콤보박스
 await main.getByLabel("관계 유형").selectOption("same_topic");
-check("R5. undirected kind has no direction choice", await appears(main.getByText("‘같은 주제’은(는) 방향이 없는 관계입니다.")));
+check("R5. undirected kind has no direction choice", (await appears(main.getByText("방향 없음", { exact: true }))) && (await main.getByRole("group", { name: "방향" }).count()) === 0);
 await main.getByLabel("연결한 이유").fill("같은 사건을 다룬다");
 const undirectedPost = page.waitForRequest(isRelationPost);
 await main.getByRole("button", { name: "관계 추가" }).click();
@@ -218,7 +218,7 @@ check(
   (await main.getByLabel("관계 유형").locator('option[value="same_topic"]').count()) === 0 && (await main.getByLabel("관계 유형").locator('option[value="supports"]').count()) === 1
 );
 await main.getByLabel("관계 유형").selectOption("supports");
-check("R5. document→material direction fixed", await appears(main.getByText("항상 문서 → 자료 방향")));
+check("R5. document→material direction fixed", await appears(main.getByText(/^문서 → 자료 · 이 항목은/)));
 await main.getByLabel("연결한 이유").fill("문서의 주장 근거");
 // 근거 위치: 대상(자료 A)의 최신 버전, 위치·인용문
 await main.getByRole("button", { name: "+ 근거 위치 추가" }).click();
@@ -388,9 +388,10 @@ async function openBibliography() {
   await page.goto(U("/research/?tab=materials"));
   const rowA = main.getByRole("link", { name: /자료 A/ }).first();
   check("R5w. list shows summary", await appears(rowA.getByText("자료 A 요약")));
-  // #119 I1: 배지 "연결 3"(설명은 화면 읽기 도구용 글자와 title)
-  check("R5w. list shows relation count badge", (await appears(rowA.getByText("연결 3", { exact: true }))) && (await appears(rowA.getByTitle("연결된 자료·문서 3개"))));
-  check("R5w. list badges explain content kind and version", (await rowA.getByTitle(/^저장 범위: /).count()) === 1 && (await rowA.getByTitle(/^버전 \d+$/).count()) === 1);
+  // #119 I1·R1: 배지 "연결 3". 풀어 쓴 이름은 화면 읽기 도구용 글자에만 있고, 설명 펼침·title은 없다
+  check("R5w. list shows relation count badge", (await appears(rowA.getByText("연결 3", { exact: true }))) && (await rowA.getByText("연결된 자료·문서 3개", { exact: true }).count()) === 1);
+  check("R5w. list badges name content kind and version for screen readers", (await rowA.getByText(/^저장 범위: /).count()) === 1 && (await rowA.getByText(/^버전 \d+$/).count()) === 1);
+  check("R1. no legend disclosure or badge tooltips on the list", (await main.getByText("표시 설명", { exact: true }).count()) === 0 && (await rowA.locator("[title]").count()) === 0);
 
   // 저장된 CSL 이름(쉼표가 든 기관·성)은 다른 칸만 고쳐도 그대로 다시 보낸다.
   const storedBib = {
@@ -458,7 +459,7 @@ async function openBibliography() {
   check("R5w. summary carried over", await appears(main.locator("header").getByText("요약 W2")));
   // 복원: v1(요약 없음)으로 되돌리면 요약도 null로 명시해 되돌린다(PM 결정).
   await main.locator("#version-history").getByRole("button", { name: /^v1 / }).click();
-  await main.getByRole("button", { name: "이 버전으로 되돌리기(편집기에 불러오기)" }).click();
+  await main.getByRole("button", { name: "이 버전으로 되돌리기", exact: true }).click();
   check("R5w. restore loads the old summary (empty)", (await main.getByLabel("한 줄 요약 (선택)").inputValue()) === "");
   const commit3 = page.waitForRequest((r) => r.method() === "POST" && /\/document-drafts\/[^/]+\/commit$/.test(new URL(r.url()).pathname));
   await main.getByRole("button", { name: "새 버전으로 저장" }).click();
@@ -2090,7 +2091,7 @@ let docEUrl;
   await chat.getByRole("button", { name: "보내기" }).click();
   await chat.getByText("모의 응답: /fixture/propose 문장 하나 더해줘").waitFor({ timeout: 15000 });
   await chat.locator("li[data-tool-id]").last().getByRole("button").click();
-  check("W2. proposal: chat explains document not changed", await appears(chat.getByText("수락하기 전에는 문서가 바뀌지 않습니다", { exact: false })));
+  check("W2. proposal: chat says a document proposal was made", await appears(chat.getByText("문서 수정 제안이 만들어졌습니다", { exact: false })));
   check("W2. proposal: document unchanged", (await api.get(`/research/documents/${id}`)).version === v2.version);
   await chat.getByRole("link", { name: "제안 검토" }).click();
   const proposalsBox = main.locator("#proposals");
@@ -2117,7 +2118,7 @@ let docEUrl;
 
   // 이전 버전으로 되돌리기 = 그 내용을 새 버전으로 저장(원래 버전은 그대로)
   await main.getByRole("button", { name: /^v1\s/ }).click();
-  await main.getByRole("button", { name: "이 버전으로 되돌리기(편집기에 불러오기)" }).click();
+  await main.getByRole("button", { name: "이 버전으로 되돌리기", exact: true }).click();
   const restored = await page
     .waitForFunction(() => document.querySelector("main textarea")?.value === "원래 본문\n", null, { timeout: 8000 })
     .then(() => true)

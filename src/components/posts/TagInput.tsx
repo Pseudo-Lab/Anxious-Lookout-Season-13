@@ -78,7 +78,7 @@ export default function TagInput({ tags, onChange, readOnly }: { tags: string[];
             } else if (e.key === "Backspace" && !text && tags.length && !readOnly) onChange(tags.slice(0, -1));
           }}
           onBlur={() => add(text)}
-          placeholder={tags.length ? "" : "예: AI, 논문리뷰 (Enter 또는 쉼표로 추가)"}
+          placeholder={tags.length ? "" : "예: AI, 논문리뷰"}
           className={`${inputClass} min-w-32 flex-1 border-0 px-1 py-0.5 focus:ring-0`}
         />
         <datalist id={listId}>
@@ -89,7 +89,7 @@ export default function TagInput({ tags, onChange, readOnly }: { tags: string[];
           ))}
         </datalist>
       </div>
-      <span className="mt-1 block text-xs text-stone-500">{note ?? `최대 ${TAG_MAX}개, 각 ${TAG_LEN}자까지. 이미 쓰인 태그가 제안되면 그것을 고르세요(대소문자가 다르면 다른 태그가 됩니다).`}</span>
+      {note && <span role="status" className="mt-1 block text-xs text-amber-800">{note}</span>}
     </div>
   );
 }

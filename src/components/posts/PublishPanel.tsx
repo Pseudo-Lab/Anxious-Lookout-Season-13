@@ -29,20 +29,15 @@ function Preview({ preview, authorDocs }: { preview: PostPublicationPreview; aut
   const [mode, setMode] = useState<"diff" | "page">(preview.currentPublication ? "diff" : "page");
   const cur = preview.currentPublication;
   const publicDocs = preview.documents.filter((d) => d.publicUrl);
-  const privateDocs = preview.documents.filter((d) => !d.publicUrl);
   return (
     <div className="space-y-3">
       {preview.documents.length > 0 && (
         <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
           <p className="font-medium">바탕이 된 참고 문서 ({preview.documents.length})</p>
-          <p className="mt-1 text-xs">
-            공개 문서는 공개 글의 ‘바탕이 된 참고 문서’에 <strong>제목과 링크</strong>로 보입니다. 문서 본문은 글에 들어가지 않습니다.
-            {privateDocs.length > 0 && ` 공개하지 않은 문서 ${privateDocs.length}개는 독자에게 보이지 않으며, 내 연구에서 공개하면 링크됩니다.`}
-          </p>
           <ul className="mt-2 space-y-0.5 text-xs">
             {preview.documents.map((d) => (
               <li key={d.id}>
-                · {d.title || "(제목 없음)"} — {d.publicUrl ? "공개 문서로 링크" : "독자에게 숨김(비공개 문서 · 공개하면 링크됩니다)"}
+                · {d.title || "(제목 없음)"} — {d.publicUrl ? "링크" : "숨김(비공개)"}
               </li>
             ))}
           </ul>
@@ -51,9 +46,6 @@ function Preview({ preview, authorDocs }: { preview: PostPublicationPreview; aut
       {preview.materials.length > 0 && (
         <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
           <p className="font-medium">함께 공개되는 자료 ({preview.materials.length})</p>
-          <p className="mt-1 text-xs">
-            바탕이 된 자료는 <strong>제목과 원본 주소</strong>만 공개 글의 ‘바탕이 된 자료’에 보입니다. 자료 본문·메모는 공개되지 않습니다.
-          </p>
           <ul className="mt-2 space-y-0.5 text-xs">
             {preview.materials.map((m) => (
               <li key={m.id}>
@@ -193,17 +185,19 @@ export default function PublishPanel({ post, onChanged }: { post: Post; onChange
           <Link href={`/posts/${encodeURIComponent(pub.slug)}/`} className="text-indigo-600 hover:text-indigo-800">
             공개 글 보기
           </Link>
-          {pub.versionId !== post.latestVersion.id && <span className="ml-1 text-xs text-amber-800">(최신 버전 v{post.latestVersion.number}은 아직 발행하지 않았습니다)</span>}
+          {pub.versionId !== post.latestVersion.id && <span className="ml-1 text-xs text-amber-800">· 최신 v{post.latestVersion.number} 미발행</span>}
         </p>
       ) : (
         <>
-          <p className="text-sm text-stone-900">발행하지 않은 글입니다. 내 글 목록에서만 보입니다.</p>
           {/* #119 O7(PM: #109의 예외): 발행할 때 나갈 주소를 링크 없이 보인다. 발행 후에는 위 '공개 글 보기' 링크다. */}
-          {post.latestVersion.slug && (
-            <p className="text-xs text-stone-600">
-              발행하면 이 주소로 공개됩니다: <span className="font-mono">/posts/{post.latestVersion.slug}/</span>
-            </p>
-          )}
+          <p className="text-sm text-stone-900">
+            <span className="font-medium text-stone-700">미발행</span>
+            {post.latestVersion.slug && (
+              <>
+                {" "}· 발행 주소 <span className="font-mono text-xs">/posts/{post.latestVersion.slug}/</span>
+              </>
+            )}
+          </p>
         </>
       )}
       {post.archived ? (

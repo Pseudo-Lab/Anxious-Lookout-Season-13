@@ -260,7 +260,7 @@ check(
   check("WP3. #109: meta line has no address or created time", !metaText.includes("주소") && !metaText.includes("작성"), metaText);
   // #119 O7(PM: #109의 예외): 발행 패널에만 발행할 때 나갈 주소를 글자로 보인다(링크 없음). 제목 아래 메타 줄·머리글에는 주소가 없다(#109).
   const publishRegion = main.getByRole("region", { name: "발행" });
-  check("O7. publish panel shows the address it will publish to (text, no link)", (await appears(publishRegion.getByText(`발행하면 이 주소로 공개됩니다: /posts/${slug1}/`, { exact: false }))) && (await main.getByRole("link", { name: "공개 글 보기" }).count()) === 0);
+  check("O7. publish panel shows the address it will publish to (text, no link)", (await appears(publishRegion.getByText(`/posts/${slug1}/`, { exact: true }))) && (await main.getByRole("link", { name: "공개 글 보기" }).count()) === 0);
   check("WP3. #109: header and meta line carry no address", !((await main.locator("article > header").innerText()).includes("/posts/")));
 }
 
@@ -758,12 +758,12 @@ await cmp.getByRole("button", { name: "비교 닫기" }).click();
 
 // WP6. 발행: v1 미리보기 → 문서 제목 공개 안내 → 발행 → 비로그인 공개 화면
 const pub = main.getByRole("region", { name: "발행" });
-check("WP6. not published yet", await appears(pub.getByText("발행하지 않은 글입니다")));
+check("WP6. not published yet", await appears(pub.getByText("미발행", { exact: true })));
 const v1Id = p1.latestVersion.id;
 await pub.getByLabel("발행할 버전").selectOption(v1Id);
 await pub.getByRole("button", { name: "발행 미리보기" }).click();
 check("WP6. preview lists based-on documents (#119 F4)", await appears(pub.getByText("바탕이 된 참고 문서 (1)")));
-check("WP6. preview marks private document hidden from readers", await appears(pub.getByText(/바탕 문서 A — 독자에게 숨김/)));
+check("WP6. preview marks private document hidden from readers", await appears(pub.getByText(/바탕 문서 A — 숨김/)));
 check("WP6. W3: preview lists 2 public materials (title + URL only)", await appears(pub.getByText("함께 공개되는 자료 (2)")));
 check("WP6. page preview renders the article", await appears(pub.locator("article h1", { hasText: "첫 글" })));
 await pub.getByRole("button", { name: "이 버전 발행" }).click();
@@ -774,7 +774,7 @@ check("WP6. published note", await appears(pub.getByText("발행했습니다", {
   const href = (await links.first().getAttribute("href")) ?? "";
   check("WP6. #109: published post shows the public address link once", (await links.count()) === 1 && href.endsWith(`/posts/${slug1}/`), href);
 }
-check("WP6. status shows published v1 not latest", await appears(pub.getByText("최신 버전 v2은 아직 발행하지 않았습니다", { exact: false })));
+check("WP6. status shows published v1 not latest", await appears(pub.getByText("최신 v2 미발행", { exact: false })));
 {
   const anon = await (await browser.newContext()).newPage();
   await anon.goto(U(`/posts/${slug1}/`));

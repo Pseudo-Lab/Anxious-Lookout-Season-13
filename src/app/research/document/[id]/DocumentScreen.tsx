@@ -53,7 +53,7 @@ function DocumentDetail({ id }: { id: string }) {
     // 편집 중에는 나란히 보기를 위해 페이지 폭을 넓힌다(바깥 컨테이너가 data-editing을 보고 넓어진다).
     <article className="space-y-10" data-editing={editing ? true : undefined}>
       <header className="space-y-2">
-        {d.archived && <Notice tone="info">보관한 문서입니다. 내용과 버전 기록을 볼 수 있지만 수정·연결·새로 공개할 수 없습니다. 공개 중이라면 아래에서 철회할 수 있습니다.</Notice>}
+        {d.archived && <Notice tone="info">보관한 문서입니다.</Notice>}
         <h1 className="text-2xl font-bold text-stone-900">{d.title || "(제목 없음)"}</h1>
         <SummaryLine summary={d.summary} />
         <p className="text-xs text-stone-500">
@@ -70,8 +70,7 @@ function DocumentDetail({ id }: { id: string }) {
         )}
         {!editing && activeDraft && (
           <Notice tone="info">
-            저장하지 않은 초안이 있습니다(자동 저장 {formatDateTime(activeDraft.updatedAt)}). 아래 본문은 마지막으로 저장한 버전입니다.{" "}
-            {d.archived ? "보관한 문서라 초안을 이어 쓸 수 없습니다." : "‘초안 이어서 편집’으로 이어 쓸 수 있습니다."}
+            저장하지 않은 초안이 있습니다 · {formatDateTime(activeDraft.updatedAt)}
           </Notice>
         )}
       </header>

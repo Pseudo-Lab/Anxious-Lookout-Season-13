@@ -83,7 +83,7 @@ function Review({
       )}
       {pending && stale && (
         <p className="text-xs text-amber-800">
-          이 제안은 이전 문서를 기준으로 만들어졌고 그 뒤 문서가 바뀌었습니다. 수락하면 현재 문서를 아래 제안 내용으로 바꾼 새 버전이 만들어집니다.
+          제안 이후 문서가 바뀌었습니다.
         </p>
       )}
       <TextDiff
@@ -96,14 +96,14 @@ function Review({
       {failure && <ErrorNotice failure={failure} prefix="처리하지 못했습니다." />}
       {pending &&
         (editing ? (
-          <p className="text-xs text-stone-900">편집 중에는 수락할 수 없습니다. 편집을 닫은 뒤(초안은 보관됩니다) 다시 검토하세요.</p>
+          <p className="text-xs text-stone-900">편집 중에는 수락할 수 없습니다.</p>
         ) : (
           <div className="flex flex-wrap items-center gap-3">
             {confirm ? (
               <>
                 <span className="text-sm text-stone-900">
                   {draft
-                    ? "수락하면 이 제안이 새 버전이 되고, 작성 중인 초안은 닫힙니다(초안 내용은 기록으로 보존)."
+                    ? "수락하면 이 제안이 새 버전이 되고, 작성 중인 초안은 닫힙니다."
                     : "수락하면 이 제안이 새 버전이 됩니다."}
                 </span>
                 <button
@@ -233,10 +233,7 @@ export default function ProposalPanel({
 
   return (
     <section id="proposals" ref={section} className="scroll-mt-4">
-      <h2 className="mb-1 text-lg font-semibold text-stone-900">대화 제안</h2>
-      <p className="mb-3 text-xs text-stone-500">
-        바로 저장으로 전환하기 전에 남은 제안입니다. 비교한 뒤 수락하면 새 버전으로 저장됩니다. 새 대화에서 고친 내용은 바로 저장되며, 되돌리기는 버전 기록에서 할 수 있습니다.
-      </p>
+      <h2 className="mb-3 text-lg font-semibold text-stone-900">대화 제안</h2>
       {list.failure && <ErrorNotice failure={list.failure} prefix="제안 목록을 불러오지 못했습니다." />}
       {pending.length > 0 ? (
         <ul className="space-y-2">{pending.map(row)}</ul>

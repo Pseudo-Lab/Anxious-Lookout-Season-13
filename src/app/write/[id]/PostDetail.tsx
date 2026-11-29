@@ -110,7 +110,7 @@ export default function PostDetail({ id }: { id: string }) {
             </Link>
           </Notice>
         )}
-        {p.archived && <Notice tone="info">삭제한 글입니다. 내 글 목록에는 보이지 않으며 수정·발행할 수 없습니다(내용과 버전 기록은 볼 수 있습니다).</Notice>}
+        {p.archived && <Notice tone="info">삭제한 글입니다.</Notice>}
         <h1 className="text-2xl font-bold text-stone-900">{v.title || "(제목 없음)"}</h1>
         {/* #109: 공개 주소는 발행 패널의 '공개 글 보기' 링크(발행 중일 때만)로 보여 주므로 여기서는 버전·수정 시각만 둔다. */}
         <p className="text-xs text-stone-500">
@@ -132,8 +132,7 @@ export default function PostDetail({ id }: { id: string }) {
         )}
         {!editing && activeDraft && (
           <Notice tone="info">
-            저장하지 않은 초안이 있습니다(자동 저장 {formatDateTime(activeDraft.updatedAt)}). 아래 내용은 마지막으로 저장한 버전입니다.{" "}
-            {p.archived ? "삭제한 글이라 초안을 이어 쓸 수 없습니다." : "‘초안 이어서 편집’으로 이어 쓸 수 있습니다."}
+            저장하지 않은 초안이 있습니다 · {formatDateTime(activeDraft.updatedAt)}
           </Notice>
         )}
       </header>

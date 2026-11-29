@@ -108,7 +108,7 @@ function EvidenceEditor({
   return (
     <fieldset className="space-y-2">
       <legend className="text-xs font-medium text-stone-900">
-        근거 위치 (선택, {LIMITS.evidence}개까지) <span className="font-normal text-stone-500">· 어느 항목의 어느 버전, 어디에서 확인했는지</span>
+        근거 위치 (선택, {LIMITS.evidence}개까지)
       </legend>
       {rows.map((r, i) => {
         const target = endpoints.find((e) => e.item.id === r.itemId);
@@ -316,8 +316,8 @@ function RelationRow({
                 <p className="mt-1 text-xs text-amber-800">연결한 이유가 비어 있습니다.</p>
               )}
               {kinds && !known && (
-                <p className="mt-1 text-xs text-stone-600" title={`저장된 유형: ${rel.kind}`}>
-                  예전 유형 · 수정할 때 새 유형으로 바꿀 수 있습니다
+                <p className="mt-1 text-xs text-stone-600">
+                  예전 유형
                 </p>
               )}
               <EvidenceList rel={rel} self={self} />
@@ -476,10 +476,10 @@ function AddRelationForm({ self, kinds, onAdded }: { self: Endpoint; kinds: Rela
       />
       {kind &&
         (!kind.directed ? (
-          <p className="text-xs text-stone-500">‘{kind.label}’은(는) 방향이 없는 관계입니다.</p>
+          <p className="text-xs text-stone-500">방향 없음</p>
         ) : mixed ? (
           <p className="text-xs text-stone-500">
-            문서와 자료의 관계는 항상 문서 → 자료 방향입니다. 이 항목 쪽에서 읽으면 ‘{direction === "out" ? kind.label : kind.inverseLabel}’입니다.
+            문서 → 자료 · 이 항목은 ‘{direction === "out" ? kind.label : kind.inverseLabel}’
           </p>
         ) : (
           <fieldset className="flex flex-wrap gap-4 text-sm text-stone-900">
@@ -487,7 +487,7 @@ function AddRelationForm({ self, kinds, onAdded }: { self: Endpoint; kinds: Rela
             {(
               [
                 ["out", `이 항목이 상대 항목을 ‘${kind.label}’`],
-                ["in", `상대 항목이 이 항목을 ‘${kind.label}’ (이 항목은 ‘${kind.inverseLabel}’)`],
+                ["in", `상대 항목이 이 항목을 ‘${kind.label}’`],
               ] as const
             ).map(([value, text]) => (
               <label key={value} className="flex items-center gap-1.5">

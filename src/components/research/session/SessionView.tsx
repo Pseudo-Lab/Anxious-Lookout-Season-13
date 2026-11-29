@@ -113,14 +113,14 @@ function proposalRef(item: ToolCallItem): { href: string; text: string } | null 
     if (!v || typeof v.id !== "string" || v.status !== "pending") continue;
     const hash = `#proposal-${enc(v.id)}`;
     if (item.name === "research_post_propose") {
-      if (typeof v.postId === "string") return { href: `${writePostPath(v.postId)}${hash}`, text: "글 수정 제안이 만들어졌습니다. 수락하기 전에는 글이 바뀌지 않습니다." };
-      if (v.postId === null) return { href: `/write/new/?proposal=${enc(v.id)}`, text: "새 글 제안이 만들어졌습니다. 수락하기 전에는 글이 만들어지지 않습니다." };
+      if (typeof v.postId === "string") return { href: `${writePostPath(v.postId)}${hash}`, text: "글 수정 제안이 만들어졌습니다." };
+      if (v.postId === null) return { href: `/write/new/?proposal=${enc(v.id)}`, text: "새 글 제안이 만들어졌습니다." };
       continue;
     }
     if (typeof v.documentId === "string")
-      return { href: `${documentPath(v.documentId)}${hash}`, text: "문서 수정 제안이 만들어졌습니다. 수락하기 전에는 문서가 바뀌지 않습니다." };
+      return { href: `${documentPath(v.documentId)}${hash}`, text: "문서 수정 제안이 만들어졌습니다." };
     if (v.documentId === null && item.name === "research_document_save")
-      return { href: `/research/document/new/?proposal=${enc(v.id)}`, text: "새 문서 제안이 만들어졌습니다. 수락하기 전에는 문서가 만들어지지 않습니다." };
+      return { href: `/research/document/new/?proposal=${enc(v.id)}`, text: "새 문서 제안이 만들어졌습니다." };
   }
   return null;
 }

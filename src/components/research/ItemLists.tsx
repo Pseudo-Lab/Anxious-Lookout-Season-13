@@ -75,13 +75,7 @@ function ArchivedToggle({ value, onChange, label = "보관한 항목 보기" }: 
   );
 }
 
-// #119 I1: 목록 한 줄 정보를 배지로 나누고 뜻을 붙인다. 배지마다 화면 읽기 도구용 설명이 있고, 같은 설명을 "표시 설명"(키보드로 펼침)에 모아 둔다.
-const KIND_HELP: Record<string, string> = {
-  전체: "원문 전체를 저장한 자료",
-  발췌: "원문 일부를 옮겨 적은 자료",
-  요약: "원문을 내 말로 줄여 적은 자료",
-};
-
+// #119 I1·R1: 목록 한 줄 정보를 배지로 나눈다. 뜻은 배지 이름으로 드러내고 화면 읽기 도구에는 풀어 쓴 이름을 준다(설명 펼침은 두지 않는다).
 function Badge({ children, label, tone = "stone" }: { children: ReactNode; label: string; tone?: "stone" | "indigo" | "emerald" }) {
   const tones = {
     stone: "bg-stone-100 text-stone-700",
@@ -89,36 +83,10 @@ function Badge({ children, label, tone = "stone" }: { children: ReactNode; label
     emerald: "bg-emerald-100 text-emerald-700",
   };
   return (
-    <span title={label} className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]}`}>
+    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]}`}>
       <span aria-hidden="true">{children}</span>
       <span className="sr-only">{label}</span>
     </span>
-  );
-}
-
-function Legend({ material }: { material: boolean }) {
-  return (
-    <details className="text-xs text-stone-600">
-      <summary className="cursor-pointer select-none font-medium text-stone-700">표시 설명</summary>
-      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-        {material && (
-          <>
-            <dt className="font-medium">전체 · 발췌 · 요약</dt>
-            <dd>저장 범위. 전체 = 원문 전체, 발췌 = 일부를 옮겨 적음, 요약 = 내 말로 줄여 적음</dd>
-          </>
-        )}
-        <dt className="font-medium">v1, v2 …</dt>
-        <dd>버전 번호. 내용을 고쳐 저장할 때마다 하나씩 늘고, 이전 내용은 버전 기록에 남습니다</dd>
-        <dt className="font-medium">연결 N</dt>
-        <dd>이 항목과 이어 둔 다른 자료·문서 수(관계)</dd>
-        {!material && (
-          <>
-            <dt className="font-medium">공개</dt>
-            <dd>누구나 볼 수 있게 공개한 문서</dd>
-          </>
-        )}
-      </dl>
-    </details>
   );
 }
 
@@ -241,7 +209,6 @@ export function MaterialList() {
       <ListControls q={q} onQ={setQ} sort={sort} onSort={setSort} sorts={MATERIAL_SORTS} placeholder="자료 제목·출처 주소로 찾기" />
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <Count shown={list.items.length} total={list.total} noun={q ? "찾은 자료" : "자료"} />
-        <Legend material />
       </div>
       <ListFrame
         failure={list.failure}
@@ -266,7 +233,7 @@ export function MaterialList() {
                 {m.summary && <p className="mt-0.5 line-clamp-2 text-sm text-stone-900">{m.summary}</p>}
                 <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
                   {host && sort !== "domain" && <span className="mr-1">{host}</span>}
-                  <Badge label={`저장 범위: ${kind} (${KIND_HELP[kind] ?? ""})`}>{kind}</Badge>
+                  <Badge label={`저장 범위: ${kind}`}>{kind}</Badge>
                   <Badge label={`버전 ${m.latestVersion.number}`} tone="indigo">
                     v{m.latestVersion.number}
                   </Badge>
@@ -303,7 +270,6 @@ export function DocumentList() {
       <ListControls q={q} onQ={setQ} sort={docSort} onSort={setSort} sorts={DOCUMENT_SORTS} placeholder="문서 제목으로 찾기" />
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <Count shown={list.items.length} total={list.total} noun={q ? "찾은 문서" : "문서"} />
-        <Legend material={false} />
       </div>
       <ListFrame
         failure={list.failure}
@@ -325,7 +291,7 @@ export function DocumentList() {
                 <p className="flex items-center gap-2 font-medium text-stone-900">
                   {d.title || "(제목 없음)"}
                   {d.publication && (
-                    <Badge label="공개 문서(누구나 볼 수 있음)" tone="emerald">
+                    <Badge label="공개 문서" tone="emerald">
                       공개
                     </Badge>
                   )}
@@ -351,24 +317,8 @@ export function DocumentList() {
   );
 }
 
-// #119 N2: 상태 이름은 사용자가 할 수 있는 일로 읽히게, 뜻과 실패 시 할 일은 목록 위 "상태 설명"에 둔다.
+// #119 N2·R1: 상태 이름은 사용자가 할 수 있는 일로 읽히게 한다(따로 설명하지 않는다).
 export const SESSION_STATE_LABELS = { idle: "질문 가능", running: "답변 작성 중", failed: "실패" } as const;
-
-function SessionLegend() {
-  return (
-    <details className="text-xs text-stone-600">
-      <summary className="cursor-pointer select-none font-medium text-stone-700">상태 설명</summary>
-      <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-        <dt className="font-medium">질문 가능</dt>
-        <dd>답변이 끝나 다음 질문을 보낼 수 있습니다.</dd>
-        <dt className="font-medium">답변 작성 중</dt>
-        <dd>답변을 만들고 있습니다. 대화창을 닫아도 계속됩니다.</dd>
-        <dt className="font-medium">실패</dt>
-        <dd>마지막 답변이 끝나지 못했습니다. 대화를 열어 같은 질문을 다시 보내거나 새 질문을 이어 보내면 됩니다. 이전 기록은 남아 있습니다.</dd>
-      </dl>
-    </details>
-  );
-}
 
 /** #119 N4: 보관한 대화 되돌리기(목록에 다시 보이게). */
 function RestoreSession({ session, onRestored }: { session: SessionSummary; onRestored: () => void }) {
@@ -409,7 +359,6 @@ export function SessionList({ action, compact = false }: { action?: ReactNode; c
       {!archived && action}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ArchivedToggle value={archived} onChange={setArchived} label="보관한 대화 보기" />
-        {!archived && <SessionLegend />}
       </div>
       <ListFrame
         failure={list.failure}

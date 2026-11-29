@@ -276,7 +276,6 @@ export default function DocumentEditor({
           setSummaryTouched(true);
         }}
         readOnly={locked}
-        hint={`목록과 에이전트 index에 보입니다. ${LIMITS.summary}자 이하, 한 줄. 요약은 초안에 자동 저장되지 않고 ‘${doc ? "새 버전으로 저장" : "문서 저장"}’ 때 함께 저장됩니다.`}
       />
       <MarkdownEditor value={values.content} onChange={(content) => editor.setValues({ ...values, content })} readOnly={locked} />
       {locked && (

@@ -19,7 +19,7 @@ function PanelContent() {
   if (!canUseResearch(user)) {
     return (
       <Notice tone="info">
-        대화 기능은 관리자가 승인한 편집자·관리자만 이용할 수 있습니다. 승인 상태가 바뀌었다면 다시 로그인해 주세요.
+        대화 기능은 관리자가 승인한 편집자·관리자만 이용할 수 있습니다.
       </Notice>
     );
   }

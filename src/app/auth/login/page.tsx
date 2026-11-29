@@ -74,20 +74,13 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <h1 className="mb-1 text-center text-2xl font-bold text-stone-900">
+        <h1 className="mb-8 text-center text-2xl font-bold text-stone-900">
           초조한 전망대
         </h1>
-        <p className="mb-8 text-center text-sm text-stone-500">
-          GitHub 계정으로 시작하세요
-        </p>
 
         <Suspense>
           <LoginPanel />
         </Suspense>
-
-        <p className="mt-6 text-center text-xs text-stone-500">
-          가입 후 관리자 승인이 필요합니다
-        </p>
       </div>
     </div>
   );

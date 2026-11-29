@@ -50,7 +50,7 @@ function MaterialDetail({ id }: { id: string }) {
   return (
     <article className="space-y-10">
       <header className="space-y-2">
-        {m.archived && <Notice tone="info">보관한 자료입니다. 내용과 버전 기록을 볼 수 있지만 수정·연결할 수 없습니다.</Notice>}
+        {m.archived && <Notice tone="info">보관한 자료입니다.</Notice>}
         <h1 className="text-2xl font-bold text-stone-900">{m.title || "(제목 없음)"}</h1>
         <SummaryLine summary={m.summary} />
         <p className="break-all text-sm text-stone-500">
@@ -81,7 +81,6 @@ function MaterialDetail({ id }: { id: string }) {
 
       {editing ? (
         <section className="space-y-3">
-          <p className="text-xs text-stone-500">저장하면 새 버전이 만들어지고 이전 내용은 버전 기록에 남습니다.</p>
           <MaterialForm
             initial={m}
             submitLabel="새 버전으로 저장"
@@ -95,7 +94,7 @@ function MaterialDetail({ id }: { id: string }) {
           />
           {conflict && (
             <button onClick={() => void reload()} className="text-sm font-medium text-indigo-600 hover:text-indigo-800">
-              최신 내용 다시 불러오기 (작성 중인 입력은 유지됩니다)
+              최신 내용 다시 불러오기
             </button>
           )}
           {refreshFailure && (

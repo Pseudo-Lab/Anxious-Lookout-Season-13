@@ -64,8 +64,7 @@ function PublicList() {
 export default function PublicDocumentsPage() {
   return (
     <div className="mx-auto max-w-3xl">
-      <h1 className="mb-2 text-2xl font-bold text-stone-900">공개 문서</h1>
-      <p className="mb-6 text-sm text-stone-500">작성자가 공개한 문서와, 작성자가 함께 공개하기로 고른 참고 자료입니다.</p>
+      <h1 className="mb-6 text-2xl font-bold text-stone-900">공개 문서</h1>
       {API_ENABLED ? <PublicList /> : <Notice tone="info">이 정적 사이트에는 API 서버가 없어 공개 문서를 제공하지 않습니다.</Notice>}
     </div>
   );

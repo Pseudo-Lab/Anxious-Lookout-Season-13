@@ -157,7 +157,7 @@ export default function StatusPanel() {
             {auth.user.isApproved ? (
               "승인됨"
             ) : (
-              <span className="text-amber-700">승인 대기 — 관리자 승인 후 회원 기능을 이용할 수 있습니다.</span>
+              <span className="text-amber-700">승인 대기</span>
             )}
           </dd>
         </dl>

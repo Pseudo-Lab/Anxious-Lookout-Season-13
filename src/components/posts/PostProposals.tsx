@@ -149,19 +149,15 @@ export function ProposalReview({
           )}
         </div>
       )}
-      {pending && target.kind === "new" && (
-        <p className="text-xs text-stone-900">
-          {baseDraft
-            ? `작성 중인 새 글 초안(${formatDateTime(baseDraft.updatedAt)} 자동 저장)에서 이 제안으로 바뀌는 내용입니다. 수락하면 이 제안으로 새 글이 만들어지고 그 초안은 닫힙니다(초안 내용은 기록으로 보존).`
-            : "대화에서 새 글로 제안된 내용입니다. 수락하면 이 내용으로 새 글과 첫 버전이 만들어지고 공개 주소가 자동으로 정해집니다(발행은 따로 합니다)."}
-        </p>
+      {pending && target.kind === "new" && baseDraft && (
+        <p className="text-xs text-stone-900">기준: 작성 중인 초안 · {formatDateTime(baseDraft.updatedAt)}</p>
       )}
       {pending && baseClosed && (
-        <Notice tone="warn">이 제안이 기준으로 삼은 새 글 초안이 이미 저장되었거나 버려져 수락할 수 없습니다. 내용을 확인한 뒤 버리고, 필요하면 대화에서 다시 요청하세요.</Notice>
+        <Notice tone="warn">기준 초안이 이미 저장되었거나 버려져 수락할 수 없습니다.</Notice>
       )}
       {pending && stale && (
         <p className="text-xs text-amber-800">
-          이 제안은 이전 글을 기준으로 만들어졌고 그 뒤 글이 바뀌었습니다. 수락하면 현재 글을 아래 제안 내용으로 바꾼 새 버전이 만들어집니다.
+          제안 이후 글이 바뀌었습니다.
         </p>
       )}
       <PostMetaDiff before={before} after={proposed} />
@@ -183,7 +179,7 @@ export function ProposalReview({
       {failure && <ErrorNotice failure={failure} prefix="처리하지 못했습니다." describe={postErrorMessage} />}
       {pending &&
         (editing ? (
-          <p className="text-xs text-stone-900">편집 중에는 수락할 수 없습니다. 편집을 닫은 뒤(초안은 그대로 남습니다) 다시 검토하세요.</p>
+          <p className="text-xs text-stone-900">편집 중에는 수락할 수 없습니다.</p>
         ) : (
           <div className="flex flex-wrap items-center gap-3">
             {!baseClosed &&
@@ -193,7 +189,7 @@ export function ProposalReview({
                     {target.kind === "new"
                       ? "수락하면 이 내용으로 새 글이 만들어집니다."
                       : draft
-                        ? "수락하면 이 제안이 새 버전이 되고, 작성 중인 초안은 닫힙니다(초안 내용은 기록으로 보존)."
+                        ? "수락하면 이 제안이 새 버전이 되고, 작성 중인 초안은 닫힙니다."
                         : "수락하면 이 제안이 새 버전이 됩니다."}
                   </span>
                   <button
@@ -323,10 +319,7 @@ export default function PostProposalPanel({
 
   return (
     <section id="proposals" ref={section} className="scroll-mt-4">
-      <h2 className="mb-1 text-lg font-semibold text-stone-900">대화 제안</h2>
-      <p className="mb-3 text-xs text-stone-500">
-        바로 저장으로 전환하기 전에 남은 제안입니다. 비교한 뒤 수락하면 새 버전으로 저장됩니다(발행은 따로). 새 대화에서 고친 내용은 바로 저장되며, 되돌리기는 버전 기록에서 할 수 있습니다.
-      </p>
+      <h2 className="mb-3 text-lg font-semibold text-stone-900">대화 제안</h2>
       {list.failure && <ErrorNotice failure={list.failure} prefix="제안 목록을 불러오지 못했습니다." describe={postErrorMessage} />}
       {pending.length > 0 ? <ul className="space-y-2">{pending.map(row)}</ul> : !list.failure && <p className="text-sm text-stone-500">검토할 제안이 없습니다.</p>}
       {closed.length > 0 && (

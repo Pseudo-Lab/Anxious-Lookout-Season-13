@@ -18,7 +18,7 @@ function OpenInChat({ id }: { id: string }) {
 
   return (
     <Notice tone="info">
-      {open && sessionId === id ? "이 대화를 대화창에서 열었습니다. 다른 페이지로 옮겨도 대화창에서 이어서 질문할 수 있습니다." : "대화창이 닫혀 있습니다."}{" "}
+      {open && sessionId === id ? "이 대화를 대화창에서 열었습니다." : "대화창이 닫혀 있습니다."}{" "}
       {!(open && sessionId === id) && (
         <button
           type="button"

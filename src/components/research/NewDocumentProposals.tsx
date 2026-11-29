@@ -27,7 +27,7 @@ export function NewDocumentProposalReview({ id, onDone }: { id: string; onDone: 
     // 기존 문서에 대한 제안은 그 문서 화면에서 검토한다.
     return (
       <Link href={`${documentPath(p.documentId)}#proposal-${encodeURIComponent(p.id)}`} className="text-sm font-medium text-indigo-600">
-        이 제안은 기존 문서에 대한 것입니다. 문서 화면에서 검토하기 →
+        문서 화면에서 검토하기 →
       </Link>
     );
   }
@@ -51,10 +51,10 @@ export function NewDocumentProposalReview({ id, onDone }: { id: string; onDone: 
     <div className="space-y-3">
       <p className="text-sm text-stone-900">
         {pending
-          ? "대화에서 새 문서로 제안된 내용입니다. 수락하면 이 내용으로 문서와 첫 버전이 만들어지고, 버리면 아무것도 만들어지지 않습니다."
+          ? "제안된 새 문서"
           : p.status === "accepted"
             ? "이미 수락한 제안입니다."
-            : "버린 제안입니다(원문은 기록으로 보존)."}
+            : "버린 제안입니다."}
       </p>
       <div className="rounded-lg bg-white p-4 ring-1 ring-stone-200">
         <p className="mb-2 font-medium text-stone-900">{p.title || "(제목 없음)"}</p>

@@ -59,7 +59,7 @@ function VersionBody<V extends VersionLike>({
       {onRestore && (
         // 되돌리기 = 이 내용을 편집기에 불러와 새 버전으로 저장. 원래 버전·공개본은 지우거나 바꾸지 않는다.
         <button onClick={() => onRestore(v)} className="text-sm font-medium text-indigo-600 hover:text-indigo-800">
-          이 버전으로 되돌리기(편집기에 불러오기)
+          이 버전으로 되돌리기
         </button>
       )}
     </div>
@@ -152,10 +152,6 @@ export function VersionHistoryView<V extends VersionLike>({
     if (focusRequest) panel.current?.focus();
   }, [focusRequest]);
   const items = list.items;
-  const label = (id: string) => {
-    const v = items.find((x) => x.id === id);
-    return v ? `v${v.number}` : "선택한 버전";
-  };
   // 목록에서 바로 아래(더 이전) 버전. 아직 불러오지 않았으면 없다.
   const previousOf = (id: string) => {
     const k = items.findIndex((x) => x.id === id);
@@ -218,10 +214,6 @@ export function VersionHistoryView<V extends VersionLike>({
               비교 닫기
             </button>
           </div>
-          <p className="text-xs text-stone-500">
-            {label(compare.before)}에서 {label(compare.after)}로 바뀐 내용입니다. 저장된 원문(Markdown)을 줄 단위로 비교합니다.
-            {list.nextCursor && " 더 이전 버전은 아래 '이전 버전 더 보기'로 불러온 뒤 고를 수 있습니다."}
-          </p>
           {compare.before === compare.after ? (
             <p className="text-sm text-stone-900">같은 버전을 골랐습니다. 다른 버전을 고르세요.</p>
           ) : (

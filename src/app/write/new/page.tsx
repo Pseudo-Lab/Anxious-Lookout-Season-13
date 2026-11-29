@@ -28,7 +28,7 @@ function ReviewNewProposal({ id }: { id: string }) {
   const router = useRouter();
   return (
     <section className="space-y-3">
-      <p className="text-sm text-stone-900">대화에서 제안된 새 글입니다. 비교해 보고 수락하거나 버리세요.</p>
+      <h2 className="text-lg font-semibold text-stone-900">제안된 새 글</h2>
       <ProposalReview
         summary={{ id, version: 0 }}
         target={{ kind: "new" }}

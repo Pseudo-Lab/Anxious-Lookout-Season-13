@@ -33,7 +33,7 @@ const ACTIONS: Record<
     label: "편집자 해제",
     tone: "border-red-300 text-red-700 hover:bg-red-50",
     removes: true,
-    effect: "내 연구·대화 기능을 더 이상 쓸 수 없습니다(쓴 자료·문서는 남습니다).",
+    effect: "내 연구·대화 기능을 더 이상 쓸 수 없습니다.",
     input: (a) => ({ role: "commenter", isApproved: a.isApproved }),
   },
   // 승인 자체를 취소
@@ -41,7 +41,7 @@ const ACTIONS: Record<
     label: "승인 취소",
     tone: "border-red-300 text-red-700 hover:bg-red-50",
     removes: true,
-    effect: "회원 기능(글 쓰기·내 연구·대화)을 모두 쓸 수 없게 됩니다.",
+    effect: "글 쓰기·내 연구·대화를 모두 쓸 수 없게 됩니다.",
     input: () => ({ role: "commenter", isApproved: false }),
   },
 };
@@ -143,7 +143,7 @@ function AccountRow({ initial, selfId, events }: { initial: AdminAccount; selfId
             onChange={(e) => setReason(e.target.value)}
             required
             maxLength={500}
-            placeholder="변경 사유 (감사 기록에 남습니다)"
+            placeholder="변경 사유"
             aria-label="변경 사유"
             className="w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
           />
@@ -332,7 +332,6 @@ function AuditEntries() {
   const list = usePagedList("admin-audit", (cursor) => listAdminAudit(cursor));
   return (
     <div className="mt-3 space-y-2">
-      <p className="text-xs text-stone-600">회원 권한을 바꾼 기록입니다. 최신순이며 고칠 수 없습니다.</p>
       {list.failure && <ErrorNotice failure={list.failure} prefix="감사 기록을 불러오지 못했습니다." />}
       {list.loaded && !list.failure && list.items.length === 0 && <p className="text-sm text-stone-600">아직 기록이 없습니다.</p>}
       <ol className="divide-y divide-stone-100 text-sm">
@@ -377,11 +376,7 @@ function AdminHome() {
 export default function AdminPage() {
   return (
     <div className="mx-auto max-w-3xl">
-      <h1 className="mb-2 text-2xl font-bold text-stone-900">관리</h1>
-      <p className="mb-6 text-sm text-stone-500">
-        승인된 편집자는 개인 자료·문서와 대화 기능을 이용할 수 있습니다. 변경은 사유와 함께 아래 감사 기록에 남고, 대상 사용자는 다시
-        로그인해야 합니다.
-      </p>
+      <h1 className="mb-6 text-2xl font-bold text-stone-900">관리</h1>
       <AuthGate>
         <AdminHome />
       </AuthGate>
