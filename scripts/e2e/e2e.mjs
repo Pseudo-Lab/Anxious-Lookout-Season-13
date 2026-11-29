@@ -511,6 +511,39 @@ check("J. tab title is the post title (#119 A3)", (await page.title()).startsWit
     await page.unroute(/\/api\/public\/post-tags(\?|$)/);
     await tagInput.fill("");
     await page.waitForURL(U("/posts/"));
+    // 리뷰 round3(axe aria-required-children): 0건·조회 실패에는 listbox를 두지 않고 같은 자리의 상태 줄(role=status)로 알린다.
+    // 빈 상태에서도 Escape·Tab으로 닫히고, 직접 쓴 글자는 Enter로 적용된다.
+    {
+      const status = main.locator('[data-tag-status][role="status"]');
+      const below = async (loc) => {
+        const [i, l] = [await tagInput.boundingBox(), await loc.boundingBox()];
+        return !!i && !!l && l.y - (i.y + i.height) >= 0 && l.y - (i.y + i.height) <= 8 && Math.abs(l.x - i.x) <= 1 && Math.abs(l.width - i.width) <= 1;
+      };
+      await tagInput.fill("없는태그zz");
+      await status.getByText("맞는 태그가 없습니다", { exact: true }).waitFor({ timeout: 5000 }).catch(() => {});
+      check(
+        "P. #121: no matches — status line below the field, no listbox, aria-expanded false",
+        (await status.isVisible()) && (await status.innerText()) === "맞는 태그가 없습니다" && (await below(status)) &&
+          (await main.getByRole("listbox").count()) === 0 && (await tagInput.getAttribute("aria-expanded")) === "false" && (await tagInput.getAttribute("aria-controls")) === null
+      );
+      await page.keyboard.press("Escape");
+      check("P. #121: no matches — Escape hides the status line", !(await status.isVisible()));
+      await page.keyboard.press("Enter");
+      await page.waitForURL((u) => u.searchParams.get("tag") === "없는태그zz", { timeout: 5000 }).catch(() => {});
+      check("P. #121: no matches — Enter applies the typed text", new URL(page.url()).searchParams.get("tag") === "없는태그zz", page.url());
+      await page.route(/\/api\/public\/post-tags(\?|$)/, (route) => route.fulfill({ status: 503, json: { error: { code: "not_ready", message: "x" } } }));
+      await tagInput.fill("실패");
+      await status.getByText("태그를 불러오지 못했습니다", { exact: true }).waitFor({ timeout: 5000 }).catch(() => {});
+      check(
+        "P. #121: post-tags 503 — status line, no listbox, aria-expanded false",
+        (await status.isVisible()) && (await main.getByRole("listbox").count()) === 0 && (await tagInput.getAttribute("aria-expanded")) === "false"
+      );
+      await page.keyboard.press("Tab");
+      check("P. #121: post-tags 503 — Tab away hides the status line", !(await status.isVisible()));
+      await page.unroute(/\/api\/public\/post-tags(\?|$)/);
+      await tagInput.fill("");
+      await page.waitForURL(U("/posts/"));
+    }
   }
   // #121: 375px에서도 칸 바로 아래 칸 폭
   {

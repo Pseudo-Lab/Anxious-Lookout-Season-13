@@ -67,6 +67,22 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
     }
   }
 
+  const listShown = open && options.length > 0;
+  const statusText = !open || options.length > 0 ? "" : failed ? "태그를 불러오지 못했습니다" : !loaded ? "찾는 중..." : query ? "맞는 태그가 없습니다" : "아직 태그가 없습니다";
+
+  // 목록(또는 상태 줄) 안을 누르는 동안(스크롤바 끌기 포함) 칸의 blur로 닫지 않고, 손을 떼면 칸으로 초점을 돌린다
+  function holdOpen() {
+    pressInList.current = true;
+    const release = () => {
+      pressInList.current = false;
+      document.removeEventListener("pointerup", release, true);
+      document.removeEventListener("pointercancel", release, true);
+      if (document.activeElement !== inputRef.current) inputRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerup", release, true);
+    document.addEventListener("pointercancel", release, true);
+  }
+
   return (
     <div className="flex items-center gap-2 text-sm text-stone-700">
       <label htmlFor={id} className="shrink-0">
@@ -78,10 +94,10 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
           id={id}
           type="text"
           role="combobox"
-          aria-expanded={open}
-          aria-controls={listId}
+          aria-expanded={listShown}
+          aria-controls={listShown ? listId : undefined}
           aria-autocomplete="list"
-          aria-activedescendant={open && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          aria-activedescendant={listShown && activeIndex >= 0 ? optionId(activeIndex) : undefined}
           value={value}
           maxLength={100}
           autoComplete="off"
@@ -104,60 +120,46 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
           placeholder="태그 찾기"
           className={`${inputClass} w-full`}
         />
-        <ul
-          id={listId}
-          role="listbox"
-          aria-label="태그 후보"
-          hidden={!open}
-          onPointerDown={() => {
-            pressInList.current = true;
-            const release = () => {
-              pressInList.current = false;
-              document.removeEventListener("pointerup", release, true);
-              document.removeEventListener("pointercancel", release, true);
-              // 스크롤바를 끄는 동안 칸에서 빠진 초점을 돌려 키보드로 이어 쓸 수 있게 한다
-              if (document.activeElement !== inputRef.current) inputRef.current?.focus({ preventScroll: true });
-            };
-            document.addEventListener("pointerup", release, true);
-            document.addEventListener("pointercancel", release, true);
-          }}
-          className="absolute inset-x-0 top-full z-20 mt-1 max-h-60 overflow-y-auto overscroll-contain rounded-lg bg-white py-1 shadow-lg ring-1 ring-stone-200"
+        {/* 리뷰 round3(axe aria-required-children): listbox는 고를 후보가 있을 때만 둔다. 찾는 중·0건·실패는 같은 자리의 상태 줄(role=status)로 알린다.
+            상태 줄은 늘 DOM에 두고 글자만 바꾼다(라이브 영역이 처음부터 있어야 바뀐 내용이 읽힌다). */}
+        {listShown && (
+          <ul
+            id={listId}
+            role="listbox"
+            aria-label="태그 후보"
+            onPointerDown={holdOpen}
+            className="absolute inset-x-0 top-full z-20 mt-1 max-h-60 overflow-y-auto overscroll-contain rounded-lg bg-white py-1 shadow-lg ring-1 ring-stone-200"
+          >
+            {options.map((t, i) => (
+              <li
+                key={t.tag}
+                id={optionId(i)}
+                role="option"
+                aria-selected={i === activeIndex}
+                aria-label={`${t.tag} 글 ${t.count}편`}
+                // 누를 때는 칸의 초점만 지키고, 고르기는 기본 버튼 click(보조 기술의 click 활성화 포함)에서 한다
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => choose(i)}
+                onMouseEnter={() => setActive(i)}
+                className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-2 ${i === activeIndex ? "bg-indigo-50 text-indigo-800" : "text-stone-900"}`}
+              >
+                <span className="min-w-0 break-words">{t.tag}</span>
+                <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-stone-600">
+                  {t.count}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div
+          role="status"
+          data-tag-status=""
+          hidden={!statusText}
+          onPointerDown={holdOpen}
+          className={`absolute inset-x-0 top-full z-20 mt-1 rounded-lg bg-white px-3 py-2 shadow-lg ring-1 ring-stone-200 ${failed ? "text-amber-800" : "text-stone-600"}`}
         >
-          {options.map((t, i) => (
-            <li
-              key={t.tag}
-              id={optionId(i)}
-              role="option"
-              aria-selected={i === activeIndex}
-              aria-label={`${t.tag} 글 ${t.count}편`}
-              // 누를 때는 칸의 초점만 지키고, 고르기는 기본 버튼 click(보조 기술의 click 활성화 포함)에서 한다
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => choose(i)}
-              onMouseEnter={() => setActive(i)}
-              className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-2 ${i === activeIndex ? "bg-indigo-50 text-indigo-800" : "text-stone-900"}`}
-            >
-              <span className="min-w-0 break-words">{t.tag}</span>
-              <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-stone-600">
-                {t.count}
-              </span>
-            </li>
-          ))}
-          {failed && (
-            <li role="presentation" className="px-3 py-2 text-amber-800">
-              태그를 불러오지 못했습니다
-            </li>
-          )}
-          {loaded && !failed && options.length === 0 && (
-            <li role="presentation" className="px-3 py-2 text-stone-600">
-              {query ? "맞는 태그가 없습니다" : "아직 태그가 없습니다"}
-            </li>
-          )}
-          {!loaded && (
-            <li role="presentation" className="px-3 py-2 text-stone-600">
-              찾는 중...
-            </li>
-          )}
-        </ul>
+          {statusText}
+        </div>
       </div>
     </div>
   );
