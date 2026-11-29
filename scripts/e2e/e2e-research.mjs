@@ -111,13 +111,16 @@ await page.goto(U("/research/material/new/"));
   // 리뷰(3bc3143 blocker): 상태 문구를 기다리기 전에 실제 응답이 끝나고 버튼이 쉬는 상태로 돌아온 것을 먼저 확인한다(이전 문구에 먼저 걸리지 않게).
   const FILL = "출처에서 제목·서지정보 채우기";
   const DONE = /^(채웠습니다: .+|채울 빈 칸이 없습니다\.)$/;
+  // 리뷰(aec0ab1): async 함수가 응답 Promise를 그대로 반환하면 호출자의 await가 응답까지 기다린다(gate를 열기 전이라 timeout에 기대게 된다).
+  // 객체로 감싸 돌려주고, 응답은 gate를 연 뒤에 기다린다. 응답이 실제로 성공(200)이어야 다음 단언으로 간다.
   const startFill = async () => {
     const response = page.waitForResponse((r) => r.url().includes("/api/research/url-metadata"), { timeout: 15000 }).catch(() => null);
     await main.getByRole("button", { name: FILL }).click();
-    return response;
+    return { response };
   };
-  const settle = async (response, text) => {
-    await response;
+  const settle = async ({ response }, text) => {
+    const r = await response;
+    if (!r || r.status() !== 200) return false;
     await main.getByRole("button", { name: FILL }).waitFor({ timeout: 8000 }).catch(() => {});
     return appears(main.getByText(text).first(), 8000);
   };
