@@ -261,8 +261,56 @@ async function editingRegressions(p, h, tag) {
   const saved = await h.blocks();
   check(`B1g. ${tag}: result saves as valid post-blocks`, saved.problem === 0 && saved.doc?.blocks?.[0]?.type === "quote", `problem=${saved.problem}`);
 
-  // #119 O3: 글자 크기(pt) 선택은 툴바와 선택 메뉴 어디에도 없다(기존 글의 크기는 그대로 그린다, D5).
-  check(`O3. ${tag}: no font size control`, (await h.main.getByLabel("글자 크기").count()) === 0);
+  // R3. 글자 크기는 더보기를 열지 않아도 보이고, 링크 바로 다음에 있다
+  {
+    const order = await h.tb.evaluate((el) => {
+      const items = [...el.querySelectorAll("button, select")].filter((x) => x.checkVisibility());
+      const link = items.findIndex((x) => x.getAttribute("aria-label") === "링크");
+      return { link, size: items.findIndex((x) => x.getAttribute("aria-label") === "글자 크기") };
+    });
+    check(`R3. ${tag}: font size list is in the always-visible toolbar right after the link button`, order.link >= 0 && order.size === order.link + 1, JSON.stringify(order));
+  }
+  // #119 R3: 글자 크기(pt)는 늘 보이는 툴바(링크 다음)와 선택 메뉴에 있다(main과 같은 동작).
+  // F1k. 리뷰 full round6: 크기 목록을 실제로 눌러 연 뒤 키보드로 고르는 동안 포커스가 목록에 남고(본문으로 새지 않고),
+  //      Enter로 끝내면 고른 크기(18pt)가 선택한 단어에만 있고 본문에 새 문단이 생기지 않는다. 선택 메뉴와 고정 툴바 모두.
+  for (const where of ["menu", "toolbar"]) {
+    await h.fresh();
+    await kb.type("hello world");
+    // 리뷰 full round7: 자동 저장·주소(?draft=) 교체가 끝난 뒤에 줄을 화면 가운데로 옮기고 선택한다(그 사이 스크롤·좌표가 바뀌지 않게)
+    await h.blocks();
+    await h.editor.getByText("hello world").evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await h.editor.getByText("hello world").click();
+    // 단어 선택은 키보드로 한다(브라우저마다 더블클릭 단어 판정이 다르다). 마우스를 누르지 않았으므로 선택 메뉴가 뜬다.
+    await kb.press("End");
+    for (let i = 0; i < 5; i++) await kb.press("Shift+ArrowLeft");
+    const selected = () => h.editor.evaluate((el) => el.editor.state.doc.textBetween(el.editor.state.selection.from, el.editor.state.selection.to));
+    const scope = where === "menu" ? h.main.getByRole("toolbar", { name: "선택한 글자 서식" }) : h.tb;
+    await scope.waitFor({ timeout: 5000 }).catch(() => {});
+    // 누르기 직전 확인: 목록 가운데가 화면 안이고, 그 점의 실제 요소가 바로 그 목록이며, 선택이 "world"다.
+    const why = await stableClick(p, scope.getByLabel("글자 크기"), async () => (await selected()) === "world");
+    if (why) {
+      check(`F1k. ${tag} ${where}: size list reachable at a stable on-screen point with "world" selected`, false, `selected=${await selected()} ${why}`);
+      continue;
+    }
+    const steps = [];
+    for (let i = 0; i < 6; i++) {
+      await kb.press("ArrowDown");
+      steps.push(await p.evaluate(() => document.activeElement?.tagName));
+    }
+    await kb.press("Enter");
+    await p.waitForTimeout(300);
+    const d = await h.doc();
+    const runs = d.content?.[0]?.content ?? [];
+    const w = runs.find((n) => n.text === "world");
+    const size = w?.marks?.find((m) => m.type === "textStyle")?.attrs?.fontSize ?? null;
+    const paragraphs = (d.content ?? []).filter((b) => b.type === "paragraph").length;
+    const back = await p.evaluate(() => document.activeElement?.classList.contains("ProseMirror"));
+    check(
+      `F1k. ${tag} ${where}: keyboard size choice keeps focus in the list, applies 18pt to the word only, Enter adds no paragraph and returns to the editor`,
+      steps.length === 6 && steps.every((x) => x === "SELECT") && size === 18 && !runs.find((n) => n.text === "hello ")?.marks?.length && paragraphs === 1 && back,
+      `active=${steps.join(",")} size=${size} paragraphs=${paragraphs} back=${back}`
+    );
+  }
 
   // B2. 표는 커서가 있는 블록 뒤에 들어간다(문서 맨 위가 아니다)
   await h.fresh();
@@ -758,7 +806,7 @@ await editingRegressions(page, H, "chromium");
     await setMock("postRevision=1.1");
   }
 }
-// F1·F2. 선택 툴바: 글자를 선택하면 선택 영역 위에 서식 메뉴가 뜨고, 굵게·글자 색이 선택한 글자에만 적용된다.
+// F1·F2. 선택 툴바: 글자를 선택하면 선택 영역 위에 서식 메뉴가 뜨고, 굵게·글자 크기(pt)·글자 색이 선택한 글자에만 적용된다.
 // 커서를 옮겨 선택이 풀리면 사라진다. 손가락 입력(모바일)에서는 띄우지 않고 고정 툴바를 쓴다.
 F1: {
   await H.fresh();
@@ -790,15 +838,24 @@ F1: {
   const boldWhy = await stableClick(page, menu.getByRole("button", { name: "굵게" }), async () => (await selectedWord()) === "world");
   check("F1. menu bold reachable with \"world\" selected", boldWhy === null, boldWhy ?? "");
   if (boldWhy) break F1;
-  // #119 O3·O4: 선택 메뉴에는 글자 크기가 없고, 글자 색은 색 이름으로 고른다
-  check("F1. menu has no font size control (#119 O3)", (await menu.getByLabel("글자 크기").count()) === 0);
+  // 리뷰 round2 M2: 실제로 목록을 눌러 포커스가 메뉴로 옮겨 가도 메뉴·선택이 남고, 키보드로 고른 크기가 선택한 글자에 적용된다(#119 R3)
+  const size = menu.getByLabel("글자 크기");
+  const sizeWhy = await stableClick(page, size, async () => (await selectedWord()) === "world");
+  check("F1. menu size list reachable with \"world\" selected", sizeWhy === null, `${sizeWhy ?? ""} selected=${await selectedWord()}`);
+  if (sizeWhy) break F1;
+  check("F1. clicking the size list keeps the menu open", (await menu.count()) === 1);
+  for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  await page.waitForFunction(() => document.activeElement?.classList.contains("ProseMirror"), null, { timeout: 5000 }).catch(() => {});
+  // #119 O4: 글자 색은 색 이름으로 고른다
   const redWhy = await stableClick(page, menu.getByRole("button", { name: "글자 색 빨강" }), async () => (await selectedWord()) === "world");
   check("F1. menu color (named) reachable with \"world\" selected", redWhy === null, redWhy ?? "");
   await page.waitForTimeout(200);
   const runs = (await H.doc()).content[0].content;
   const w = runs.find((n) => n.text === "world");
   const h = runs.find((n) => n.text === "hello ");
-  check("F1. bold and color apply to the selected word only", !!w && w.marks?.some((m) => m.type === "bold") && w.marks?.some((m) => m.type === "textStyle" && m.attrs.color === "#DC2626") && !h?.marks?.length, JSON.stringify(runs));
+  check("F1·F2. bold, 18pt and color apply to the selected word only", !!w && w.marks?.some((m) => m.type === "bold") && w.marks?.some((m) => m.type === "textStyle" && m.attrs.color === "#DC2626" && m.attrs.fontSize === 18) && !h?.marks?.length, JSON.stringify(runs));
   check("F1. the menu stays while the text is still selected", (await menu.count()) === 1);
   await page.waitForFunction(() => document.activeElement?.classList.contains("ProseMirror"), null, { timeout: 5000 }).catch(() => {});
   await page.keyboard.press("ArrowRight");
@@ -806,7 +863,13 @@ F1: {
   check("F1. collapsing the selection hides the menu", (await menu.count()) === 0, JSON.stringify(await page.evaluate(() => ({ active: `${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 30)}`, sel: String(getSelection()), pm: document.querySelector("main .ProseMirror").editor.state.selection.toJSON() }))));
   const saved = await H.blocks();
   const sr = saved.doc?.blocks?.[0]?.runs ?? [];
-  check("F2. saved run carries bold + color", saved.problem === 0 && JSON.stringify(sr) === JSON.stringify([{ text: "hello ", marks: [] }, { text: "world", marks: ["bold", { color: "#DC2626" }] }]), JSON.stringify(sr));
+  const wr = sr.find((r) => r.text === "world");
+  check(
+    "F2. saved run carries bold + color + the contract mark {fontSize: 18}",
+    saved.problem === 0 && sr.length === 2 && JSON.stringify(sr[0]) === JSON.stringify({ text: "hello ", marks: [] }) && !!wr && wr.marks.includes("bold") && wr.marks.some((m) => m?.color === "#DC2626") && wr.marks.some((m) => m?.fontSize === 18),
+    JSON.stringify(sr)
+  );
+  check("F2. editor shows 18pt as 24px", (await H.editor.locator('[data-font-size="18"]').evaluate((el) => getComputedStyle(el).fontSize).catch(() => "")) === "24px");
 
   const mctx = await browser.newContext({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
   const mp = await mctx.newPage();
@@ -822,7 +885,7 @@ F1: {
   await mp.keyboard.type("touch text");
   await mp.keyboard.press("Shift+Home");
   await mp.waitForTimeout(300);
-  check("F1. touch device: no floating menu, the fixed toolbar keeps formatting", (await mh.main.getByRole("toolbar", { name: "선택한 글자 서식" }).count()) === 0 && (await mh.tb.getByRole("button", { name: "굵게" }).count()) === 1);
+  check("F1. touch device: no floating menu, the fixed toolbar keeps formatting and font size", (await mh.main.getByRole("toolbar", { name: "선택한 글자 서식" }).count()) === 0 && (await mh.tb.getByRole("button", { name: "굵게" }).count()) === 1 && (await mh.tb.getByLabel("글자 크기").count()) === 1);
   await mctx.close();
 }
 
@@ -961,6 +1024,7 @@ await H.fresh();
 await page.keyboard.type("굵은 ");
 await page.keyboard.press("Shift+Home");
 await H.tb.getByRole("button", { name: "굵게" }).click();
+await H.tb.getByLabel("글자 크기").selectOption("18");
 await page.keyboard.press("End");
 nextPrompt = ["https://youtu.be/dQw4w9WgXcQ"];
 await (await more(H.tb)).getByRole("button", { name: "YouTube 영상" }).click();
@@ -971,7 +1035,7 @@ const preview = H.main.locator(".prose").first();
 await preview.waitFor({ timeout: 15000 });
 check("R1. saved post renders bold as <strong> and the inactive YouTube card", (await preview.locator("strong").first().innerText().catch(() => "")).trim() === "굵은" && (await preview.getByRole("button", { name: /눌러서 재생/ }).count()) === 1);
 check("R1. no YouTube request before activation (editor + rendered post)", external.length === 0, external.slice(0, 3).join(" "));
-// #119 O3: 크기 선택은 없앴다. 저장된 크기(pt)를 그리는 규칙은 renderer 단위 테스트(blocks.test)가 지킨다(D5).
+check("F2. renderer draws 18pt as exactly 24px", (await preview.locator("strong span").first().evaluate((el) => el.style.fontSize).catch(() => "")) === "24px");
 const firstYt = page.waitForRequest((r) => YT_HOSTS.test(new URL(r.url()).hostname), { timeout: 5000 }).catch(() => null);
 await preview.getByRole("button", { name: /눌러서 재생/ }).click();
 const frame = preview.locator("iframe");

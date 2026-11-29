@@ -7,7 +7,7 @@ import { postErrorMessage } from "@/lib/posts/errors";
 import { useMutation } from "@/lib/research/hooks";
 import { uuidV4 } from "@/lib/research/idempotency";
 import { TextSelection } from "@tiptap/pm/state";
-import { CODE_LANGUAGES, type Align } from "@/lib/blocks/types";
+import { CODE_LANGUAGES, FONT_SIZES, type Align } from "@/lib/blocks/types";
 import { textColorStyle } from "@/lib/blocks/userColor";
 import { blockExtensions, isAllowedLink, youtubeIdFrom } from "./schema";
 import { EmbedWithView, PostImageWithView } from "./nodeViews";
@@ -67,10 +67,10 @@ function Btn({ label, onClick, active, disabled, children }: { label: string; on
 const Sep = () => <span aria-hidden className="mx-1 h-5 w-px bg-stone-200" />;
 
 /**
- * 글자 서식(굵게·기울임·밑줄·취소선·코드·링크·글자 색). 고정 툴바와 선택 툴바(F1)가 같은 버튼을 쓴다.
+ * 글자 서식(굵게·기울임·밑줄·취소선·코드·링크·글자 크기·글자 색). 고정 툴바와 선택 툴바(F1)가 같은 버튼을 쓴다.
  * 코드 블록 안에서는 서식을 쓸 수 없고, 이미지·영상 설명에는 링크를 걸 수 없다(계약).
- * #119 O3: 글자 크기(pt) 선택은 없앴다(제목 2·3·4를 쓴다). 이미 크기가 있는 글은 그대로 그린다(D5).
- * part: 고정 툴바는 자주 쓰는 것(primary: 굵게·기울임·링크)과 더보기(more)로 나눠 그린다. 선택 툴바는 전부(all).
+ * part: 고정 툴바는 늘 보이는 것(primary: 굵게·기울임·링크·글자 크기)과 더보기(more)로 나눠 그린다. 선택 툴바는 전부(all).
+ * #119 R3: 글자 크기(pt, #36)는 늘 보이는 툴바의 링크 다음에 둔다(동작은 main과 같다).
  */
 function FormatButtons({ editor, compact, part = "all" }: { editor: Editor; compact?: boolean; part?: "all" | "primary" | "more" }) {
   const s = useEditorState({
@@ -84,9 +84,11 @@ function FormatButtons({ editor, compact, part = "all" }: { editor: Editor; comp
       link: e.isActive("link"),
       inCode: e.isActive("codeBlock"),
       inCaption: e.isActive("postImage") || e.isActive("embed"),
+      fontSize: (e.getAttributes("textStyle").fontSize as number | null | undefined) ?? null,
     }),
   });
   const c = () => editor.chain().focus();
+  const sizeByPointer = useRef(false);
   function setLink() {
     if (s.link) {
       c().unsetLink().run();
@@ -106,6 +108,34 @@ function FormatButtons({ editor, compact, part = "all" }: { editor: Editor; comp
       <Btn label="굵게" active={s.bold} disabled={off} onClick={() => c().toggleBold().run()}><b>B</b></Btn>
       <Btn label="기울임" active={s.italic} disabled={off} onClick={() => c().toggleItalic().run()}><i>I</i></Btn>
       <Btn label={s.link ? "링크 해제" : "링크"} active={s.link} disabled={off || s.inCaption} onClick={setLink}>🔗</Btn>
+      <select
+        aria-label="글자 크기"
+        value={s.fontSize ?? ""}
+        disabled={off}
+        // 목록에 포커스가 가도 편집기 선택은 state에 남아 크기는 그 선택에 바로 적용된다.
+        // 키보드로 고르는 동안(WebKit은 방향키마다 change)은 포커스를 목록에 두고, Enter·Escape로 끝낼 때 편집기로 돌아간다(리뷰 full round6).
+        // 마우스로 목록을 열어 고른 경우만 고르자마자 편집기로 돌아간다.
+        onPointerDown={() => (sizeByPointer.current = true)}
+        onKeyDown={() => (sizeByPointer.current = false)}
+        // 확정·취소 키를 뗄 때 편집기로 돌아간다(누를 때 막으면 열린 목록의 선택 확정까지 막힐 수 있다)
+        onKeyUp={(e) => {
+          if (e.key === "Enter" || e.key === "Escape") editor.commands.focus();
+        }}
+        onChange={(e) => {
+          const chain = sizeByPointer.current ? c() : editor.chain();
+          sizeByPointer.current = false;
+          if (e.target.value) chain.setTextSize(Number(e.target.value)).run();
+          else chain.unsetTextSize().run();
+        }}
+        className="rounded border border-stone-300 px-1 py-1 text-sm"
+      >
+        <option value="">크기 기본</option>
+        {FONT_SIZES.map((pt) => (
+          <option key={pt} value={pt}>
+            {pt}pt
+          </option>
+        ))}
+      </select>
     </>
   );
   const more = (

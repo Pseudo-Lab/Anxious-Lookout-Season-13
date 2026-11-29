@@ -393,8 +393,11 @@ async function editorScreens(page, scheme, send, csrf) {
       .catch(() => false);
     const bg = shown ? await menu.evaluate((el) => window.__lum(window.__rgb(getComputedStyle(el).backgroundColor))) : null;
     check(`F1. ${tag}: selection toolbar shown with a ${scheme} surface`, shown && (scheme === "light" ? bg > 0.9 : bg < 0.05), `shown=${shown} lum=${bg} ${JSON.stringify(await editorState())}`);
-    // #119 O3: 글자 크기 목록은 없다. 색 견본은 지금 모드에서 글자가 보일 색이다
-    check(`O3. ${tag}: no font-size list in toolbar or selection menu`, (await page.locator('select[aria-label="글자 크기"]').count()) === 0);
+    // 크기 목록(고정 툴바·선택 툴바, #119 R3)과 색 견본: 글자 대비, 견본은 지금 모드에서 글자가 보일 색
+    const selects = await page.evaluate(() =>
+      [...document.querySelectorAll('select[aria-label="글자 크기"]')].filter((s) => s.checkVisibility()).map((s) => Number(window.__ratio(window.__rgb(getComputedStyle(s).color), window.__under(s)).toFixed(2)))
+    );
+    check(`F2. ${tag}: font-size lists (toolbar and selection menu) have AA text`, selects.length === 2 && selects.every((r) => r >= 4.5), JSON.stringify(selects));
     const swatches = await toolbar.evaluate((t) => [...t.querySelectorAll(".pb-swatch")].map((b) => [b.getAttribute("aria-label"), window.__rgb(getComputedStyle(b).backgroundColor).slice(0, 3).join(","), b.style.getPropertyValue("--pb-c").trim(), b.style.getPropertyValue("--pb-cd").trim()]));
     check(`D. ${tag}: colour swatches show the colour text will be drawn in`, swatches.length === PICKER.length && swatches.every(([, got, c, cd]) => got === hexRgb(scheme === "dark" ? cd : c)), JSON.stringify(swatches));
     if (shown) await scan(page, `${tag} selection toolbar`, scheme);
