@@ -436,6 +436,7 @@ def test_proxy_environment_is_ignored(monkeypatch):
 
 
 def test_per_account_rate_and_process_concurrency():
+    assert (um.PER_MINUTE, um.CONCURRENT) == (20, 4)  # #119 R4: 20 per account per minute, 4 per process
     now = [0.0]
     limits = um.Limits(clock=lambda: now[0])
     owner = uuid4()

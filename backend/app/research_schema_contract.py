@@ -130,11 +130,8 @@ def validate_research(connection, check_privileges=True):
                 expected[name][field].update(values)
     audit = None
     if since(marker, '0011_ui_feedback'):
-        additions = json.loads((Path(__file__).resolve().parent.parent / 'db/research_0011_ui_feedback_contract.json').read_text())
-        for name, changes in additions.items():
-            for field, values in changes.items():
-                expected[name][field].update(values)
-        audit = reviewed_function(connection, AUDIT_FUNCTION, 'research_0011_ui_feedback.sql', '$audit$')
+        # #119 R2: 0011 changes no table (credentials stays as #104 D2 left it); it adds only the audit function.
+        audit =reviewed_function(connection, AUDIT_FUNCTION, 'research_0011_ui_feedback.sql', '$audit$')
     actual = table_contracts(connection, expected)
     for name, contract in expected.items():
         if canonical(actual[name]) != canonical(contract):

@@ -1,4 +1,4 @@
-"""#119: PAT access scope column and the administrator membership audit read function (additive)."""
+"""#119: the administrator membership audit read function (additive; no table changes)."""
 from pathlib import Path
 from alembic import op
 
@@ -14,6 +14,6 @@ def upgrade():
 
 
 def downgrade():
-    # Rollback is a forward-fix with a 0011-compatible image that enforces credentials.access; an 0010 image
-    # does not serve an 0011 database (exact research revision), so read-only tokens can never become writers.
-    raise RuntimeError('Retain PAT access scopes and the audit function; use a compatible application image')
+    # Rollback is a forward-fix with a 0011-compatible image; an 0010 image does not serve an 0011 database
+    # (exact research revision).
+    raise RuntimeError('Retain the audit function; use a compatible application image')

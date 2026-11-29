@@ -1,4 +1,4 @@
-"""#119 L1/L3/M2 and migration 0011 without a database."""
+"""#119 L1/L3, the R2 revert of M2, and migration 0011 without a database."""
 import base64
 import json
 import re
@@ -15,7 +15,7 @@ from app import membership
 from app import research_pats as pats
 from app.research import ResearchError
 from app.research_receipts import MUTATIONS
-from config_tests.test_research_pats import FakeDB, management, principal
+from config_tests.test_research_pats import principal
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL = (ROOT / 'db/research_0011_ui_feedback.sql').read_text()
@@ -45,15 +45,12 @@ def test_every_api_readiness_check_requires_exactly_0011():
         assert "'0011_ui_feedback'" in (ROOT / 'app' / name).read_text(), name
 
 
-def test_additive_contract_matches_the_sql():
-    base = json.loads((ROOT / 'db/009_research_pats_contract.json').read_text())
-    additions = json.loads((ROOT / 'db/research_0011_ui_feedback_contract.json').read_text())
-    assert set(additions) == {'credentials'} and 'access' not in base['credentials']['columns']
-    assert additions['credentials']['columns'] == {'access': ['VARCHAR(8)', True, None]}
-    check = additions['credentials']['checks']['credentials_access_check']
-    assert f'ADD CONSTRAINT credentials_access_check CHECK ({check});' in SQL
-    assert 'ALTER TABLE research.credentials ADD COLUMN access varchar(8);' in SQL
-    assert 'UPDATE ' not in SQL.split('$audit$')[0] and 'DEFAULT' not in SQL  # no backfill, NULL = current authority
+def test_0011_changes_no_table():
+    """#119 R2: 0011 adds only the audit function; credentials keeps the #104 D2 shape (no access column)."""
+    assert not (ROOT / 'db/research_0011_ui_feedback_contract.json').exists()
+    ddl = SQL.split('$audit$')[0] + SQL.split('$audit$')[2]
+    assert 'ALTER TABLE' not in ddl and 'CREATE TABLE' not in ddl and 'access' not in ddl.replace('ACCESS', '')
+    assert 'research_0011_ui_feedback_contract' not in (ROOT / 'app/research_schema_contract.py').read_text()
 
 
 def test_audit_function_is_definer_pinned_and_executable_by_the_api_only():
@@ -81,98 +78,24 @@ def test_restore_reapplies_exactly_the_0011_grant_statements():
     assert "inputs.append('research_0011_ui_feedback.sql')" in (ROOT / 'app/restore_research.py').read_text()
 
 
-# --- M2 access ------------------------------------------------------------------------------------------------------
+# --- R2: PATs stay one authority (#104 D2) -------------------------------------------------------------------------
 
-def test_tokens_issued_before_0011_keep_write_authority():
-    """D7: access NULL (every pre-0011 row, including old DB scope=read rows) is write, exactly as today."""
-    for old_scope in ('read', 'write'):
-        row, token, account = principal(); row.scope = old_scope
-        assert row.access is None
-        checked = pats.resolve(row, token, account)
-        assert checked.access == 'write'
-        pats.allowed(checked, 'research_document_save', MUTATIONS)
-
-
-@pytest.mark.parametrize('operation', sorted(pats.READS))
-def test_read_only_token_reads(operation):
-    row, token, account = principal(); row.access = 'read'
-    pats.allowed(pats.resolve(row, token, account), operation, MUTATIONS)
-
-
-@pytest.mark.parametrize('operation', sorted(MUTATIONS))
-def test_read_only_token_cannot_save(operation):
-    row, token, account = principal(); row.access = 'read'
-    with pytest.raises(ResearchError) as caught:
-        pats.allowed(pats.resolve(row, token, account), operation, MUTATIONS)
-    assert caught.value.args[:3] == ('forbidden', 'Read-only token', 403)
-
-
-def test_read_only_token_never_gains_role_authority():
-    row, token, account = principal(); row.access = 'read'; account.role = 'commenter'
-    with pytest.raises(ResearchError) as caught:
-        pats.allowed(pats.resolve(row, token, account), 'research_get', MUTATIONS)
-    assert caught.value.args[1] == 'Private research is unavailable for this role'
-
-
-def issue(client, body, key=None):
-    headers = {'Origin': 'https://platform.example', 'X-CSRF-Token': 'csrf', 'Idempotency-Key': key or str(uuid4())}
-    return client.post('/api/research/pats', json=body, headers=headers)
-
-
-@pytest.fixture
-def api(monkeypatch):
-    monkeypatch.setattr('app.research_api.require_schema', lambda connection: None)
-    monkeypatch.setattr(FakeDB, 'connection', lambda self: None, raising=False)
-    return management()
-
-
-def test_issue_read_only_and_default_write(api):
-    db, client = api
-    read = issue(client, {'name': 'Reader', 'access': 'read'})
-    write = issue(client, {'name': 'Writer'})
-    assert read.status_code == write.status_code == 201
-    assert read.json()['credential']['access'] == 'read' and write.json()['credential']['access'] == 'write'
-    assert sorted(row.access for row in db.rows.values()) == ['read', 'write']
-    assert all(row.scope == 'write' for row in db.rows.values())  # legacy column unchanged
-    from pydantic import ValidationError
+def test_no_read_only_tokens_after_0011():
+    """#119 R2 reverts M2: no access attribute, field or read-only check; every PAT is checked as in #104 D2."""
     from app.pat_management import Create
-    for value in ('admin', None, 1):
+    from app.pat_models import Credential
+    from pydantic import ValidationError
+    assert 'access' not in Credential.__table__.columns and 'access' not in pats.Principal.__dataclass_fields__
+    for value in ('read', 'write'):
         with pytest.raises(ValidationError):
             Create.model_validate({'name': 'x', 'access': value})
-
-
-def test_retry_never_turns_a_read_issue_into_a_write_one_or_back(api):
-    db, client = api
-    key = str(uuid4())
-    first = issue(client, {'name': 'Reader', 'access': 'read'}, key)
-    assert first.status_code == 201
-    replay = issue(client, {'name': 'Reader', 'access': 'read'}, key)
-    assert replay.status_code == 200 and replay.json()['replayed'] and replay.json()['credential']['access'] == 'read'
-    for other in ({'name': 'Reader'}, {'name': 'Reader', 'access': 'write'}, {'name': 'Reader', 'scope': 'read'}):
-        assert issue(client, other, key).status_code == 409
-    key = str(uuid4())
-    assert issue(client, {'name': 'Writer', 'scope': 'read'}, key).status_code == 201
-    assert issue(client, {'name': 'Writer', 'access': 'read'}, key).status_code == 409
-    assert issue(client, {'name': 'Writer', 'access': 'write'}, key).status_code == 200
-    assert len(db.rows) == 2
-
-
-def test_write_issue_keeps_the_pre_0011_fingerprint_and_read_has_its_own(api):
-    from app.research import mutation_fingerprint
-    db, client = api
-    assert issue(client, {'name': 'n', 'access': 'write'}).status_code == 201
-    assert issue(client, {'name': 'r', 'access': 'read'}).status_code == 201
-    stored = {db.rows[row.credential_id].name: row.fingerprint for row in db.issuances.values()}
-    assert stored['n'] == mutation_fingerprint('pat:create', {'name': 'n', 'expiryDays': 30, 'scope': 'write'})
-    assert stored['r'] == mutation_fingerprint('pat:create', {'name': 'r', 'expiryDays': 30, 'access': 'read'})
-
-
-def test_list_value_reports_legacy_rows_as_write():
-    row = SimpleNamespace(id=uuid4(), name='n', access=None, created_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+    assert 'Read-only token' not in (ROOT / 'app/research_pats.py').read_text()
+    for old_scope in ('read', 'write'):
+        row, token, account = principal(); row.scope = old_scope
+        pats.allowed(pats.resolve(row, token, account), 'research_document_save', MUTATIONS)
+    row = SimpleNamespace(id=uuid4(), name='n', created_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
                           expires_at=datetime(2026, 12, 1, tzinfo=timezone.utc), revoked_at=None, last_used_at=None)
-    assert pats.value(row, None)['access'] == 'write'
-    row.access = 'read'
-    assert pats.value(row, None)['access'] == 'read'
+    assert set(pats.value(row, None)) == {'id', 'name', 'issuedAt', 'expiresAt', 'revokedAt', 'lastUsedAt'}
 
 
 # --- L1 admin filters, L3 audit -------------------------------------------------------------------------------------

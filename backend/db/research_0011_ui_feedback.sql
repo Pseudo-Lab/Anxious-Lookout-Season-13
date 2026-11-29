@@ -1,8 +1,4 @@
--- #119 additive: PAT access scope (M2) and the administrator membership audit read (L3).
--- Existing credentials keep access NULL, which means their current authority (D7). No backfill.
-ALTER TABLE research.credentials ADD COLUMN access varchar(8);
-ALTER TABLE research.credentials ADD CONSTRAINT credentials_access_check CHECK (access = 'read' OR access = 'write');
-
+-- #119 additive: the administrator membership audit read (L3). No table changes (R2: PATs stay as #104 D2).
 -- anxious_api has no grant on auth.permission_audit. This definer function re-checks the caller's own
 -- session (same proof as research.set_membership) and approved-admin role, then returns audit rows only.
 CREATE FUNCTION research.membership_audit(actor_cookie text, actor_origin text, target_id uuid,

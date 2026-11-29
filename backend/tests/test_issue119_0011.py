@@ -1,4 +1,4 @@
-"""#119 0011 on PostgreSQL: admin filters, membership audit definer boundary (L1/L3), read-only PATs (M2)."""
+"""#119 0011 on PostgreSQL: admin filters, membership audit definer boundary (L1/L3), PATs unchanged (R2)."""
 import uuid
 
 import pytest
@@ -129,20 +129,18 @@ def test_tampered_audit_function_fails_readiness_closed(client, admin):
     assert client.get('/api/research/health').status_code == 200
 
 
-def test_read_only_pat_reads_but_never_saves_and_old_tokens_keep_write(pat_client, admin):
-    _, auth = identity(pat_client, admin)
-    reader = pat_client.post('/api/research/pats', json={'name': 'Reader', 'access': 'read'}, headers=headers(auth))
-    assert reader.status_code == 201 and reader.json()['credential']['access'] == 'read'
-    token = reader.json()['token']
-    assert call(pat_client, token).status_code == 200
-    save = call(pat_client, token, 'research_document_save', {'mutationId': str(uuid.uuid4()), 'title': 'x', 'content': 'y'})
-    assert save.status_code == 403 and save.json()['error']['code'] == 'forbidden'
+def test_0011_pats_keep_the_104_d2_shape_and_authority(pat_client, admin):
+    """#119 R2: after 0011 the credentials table, the PAT wire shape and authority are exactly #104 D2."""
     with admin.connect() as db:
-        assert db.execute(text("SELECT count(*) FROM research.items")).scalar_one() == 0
-    legacy = issue(pat_client, auth, scope='read', name='Before 0011')
-    with admin.begin() as db:  # a row as issued before 0011 (#104 stored scope=read rows, no access column value)
-        db.execute(text("UPDATE research.credentials SET access=NULL, scope='read' WHERE id=:id"), {'id': legacy['credential']['id']})
-    listed = {v['id']: v['access'] for v in pat_client.get('/api/research/pats').json()['items']}
-    assert listed[legacy['credential']['id']] == 'write'
-    saved = call(pat_client, legacy['token'], 'research_document_save', {'mutationId': str(uuid.uuid4()), 'title': 'x', 'content': 'y'})
-    assert saved.status_code == 200, saved.text
+        columns = set(db.execute(text("SELECT column_name FROM information_schema.columns "
+                                      "WHERE table_schema='research' AND table_name='credentials'")).scalars())
+        checks = set(db.execute(text("SELECT conname FROM pg_constraint WHERE conrelid='research.credentials'::regclass")).scalars())
+    assert 'access' not in columns and 'credentials_access_check' not in checks
+    _, auth = identity(pat_client, admin)
+    refused = pat_client.post('/api/research/pats', json={'name': 'Reader', 'access': 'read'}, headers=headers(auth))
+    assert refused.status_code == 422
+    for scope in ('read', 'write'):  # the legacy wire scope still grants nothing extra and takes nothing away
+        created = issue(pat_client, auth, scope=scope, name='Token '+scope)
+        assert set(created['credential']) == {'id', 'name', 'issuedAt', 'expiresAt', 'revokedAt', 'lastUsedAt'}
+        saved = call(pat_client, created['token'], 'research_document_save', {'mutationId': str(uuid.uuid4()), 'title': scope, 'content': 'y'})
+        assert saved.status_code == 200, saved.text
