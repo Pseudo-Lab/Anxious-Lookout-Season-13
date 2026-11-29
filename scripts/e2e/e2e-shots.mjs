@@ -156,6 +156,25 @@ for (const scheme of ["light", "dark"]) {
       const low = ratios.filter((r) => r.ratio < 4.5);
       check(`${scheme} ${tag} ${name}: secondary text ≥ 4.5:1 (B6)`, low.length === 0, low.length ? JSON.stringify(low.slice(0, 3)) : `min ${Math.min(...ratios.map((r) => r.ratio), 99)}`);
     }
+    // #121: 글 목록 태그 후보 목록(열린 상태) — 칸 바로 아래 칸 폭, 안에서 스크롤
+    // 태그가 많을 때 모습(최대 높이 안 스크롤)을 보이려고 후보 응답만 40개로 바꾼다
+    const TAGS = /\/api\/public\/post-tags(\?|$)/;
+    await page.route(TAGS, (route) => route.fulfill({ json: { items: Array.from({ length: 40 }, (_, i) => ({ tag: `태그${String(i).padStart(2, "0")}`, count: 40 - i })), nextCursor: null } }));
+    await page.goto(U("/posts/"), { waitUntil: "domcontentloaded" });
+    {
+      const input = page.locator("main").getByRole("combobox", { name: "태그" });
+      const list = page.locator("main").getByRole("listbox", { name: "태그 후보" });
+      await input.click().catch(() => {});
+      await list.getByRole("option").first().waitFor({ timeout: 5000 }).catch(() => {});
+      const [i, l] = [await input.boundingBox(), await list.boundingBox()];
+      const g = i && l ? { gap: Math.round(l.y - (i.y + i.height)), dx: Math.round(Math.abs(l.x - i.x)), dw: Math.round(Math.abs(l.width - i.width)) } : null;
+      check(`${scheme} ${tag} #121 tag list below the field at its width`, !!g && g.gap >= 0 && g.gap <= 8 && g.dx <= 1 && g.dw <= 1, JSON.stringify(g));
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/121-${scheme}-${tag}-posts-tags.png` }).catch(() => {});
+      const scroll = await list.evaluate((el) => el.scrollHeight > el.clientHeight + 10).catch(() => false);
+      check(`${scheme} ${tag} #121 tag list scrolls inside`, scroll);
+      await page.keyboard.press("Escape");
+    }
+    await page.unroute(TAGS);
     // 대화창(열린 상태)
     await page.goto(U("/"), { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "대화창 열기" }).click().catch(() => {});

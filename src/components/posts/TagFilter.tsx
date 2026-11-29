@@ -1,0 +1,146 @@
+"use client";
+
+import { useDeferredValue, useEffect, useId, useState, type KeyboardEvent } from "react";
+import { listPostTags } from "@/lib/posts/api";
+import { useLoad } from "@/lib/research/hooks";
+import { inputClass } from "@/components/research/ItemForms";
+
+/**
+ * #121: 글 목록의 태그 필터. 브라우저 <datalist> 대신 칸 바로 아래에 칸 폭으로 겹쳐 뜨는 목록(ARIA 1.2 combobox + listbox).
+ * 후보는 입력한 글자로 서버에서 찾는다(post-tags ?q=, #119 A7·O10). ↑/↓로 옮기고 Enter로 고르며 Escape·바깥 누름·초점 이동으로 닫는다.
+ * 고르면 바로 적용(onApply)하고, 칸을 비우면 태그 조건을 뺀다. 후보를 고르지 않고 Enter를 누르면 바깥 폼 제출(쓴 글자를 태그로)로 간다.
+ */
+export default function TagFilter({ value, onChange, onApply }: { value: string; onChange: (v: string) => void; onApply: (tag: string) => void }) {
+  const id = useId();
+  const listId = `${id}-list`;
+  const [open, setOpen] = useState(false);
+  // -1: 아직 후보를 고르지 않음(Enter는 폼 제출)
+  const [active, setActive] = useState(-1);
+  const query = useDeferredValue(value.trim().slice(0, 50));
+  const tags = useLoad(`post-browser-tags:${query}`, () => listPostTags(null, query || undefined));
+  const options = tags.result?.ok ? tags.result.data.items : [];
+  const loaded = !!tags.result;
+  const failed = !!tags.result && !tags.result.ok;
+  const activeIndex = active < options.length ? active : -1;
+  const optionId = (i: number) => `${listId}-${i}`;
+
+  // 키보드로 옮긴 후보가 목록 상자 밖이면 보이게 스크롤한다
+  useEffect(() => {
+    if (open && activeIndex >= 0) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex, listId]);
+
+  function choose(i: number) {
+    const t = options[i];
+    if (!t) return;
+    onChange(t.tag);
+    onApply(t.tag);
+    setOpen(false);
+    setActive(-1);
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      setActive((a) => Math.min((a < options.length ? a : -1) + 1, options.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      setActive((a) => (a <= 0 ? (options.length ? options.length - 1 : -1) : Math.min(a, options.length) - 1));
+    } else if (e.key === "Enter" && open && activeIndex >= 0) {
+      e.preventDefault();
+      choose(activeIndex);
+    } else if (e.key === "Enter") {
+      // 후보를 고르지 않은 Enter는 폼 제출(쓴 글자를 태그로 적용)에 맡기고 목록만 닫는다
+      setOpen(false);
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      setActive(-1);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2 text-sm text-stone-700">
+      <label htmlFor={id} className="shrink-0">
+        태그
+      </label>
+      <div className="relative min-w-0 flex-1">
+        <input
+          id={id}
+          type="text"
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={open && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          value={value}
+          maxLength={100}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => {
+            const v = e.target.value;
+            onChange(v);
+            setActive(-1);
+            setOpen(true);
+            if (v === "") onApply("");
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => {
+            setOpen(false);
+            setActive(-1);
+          }}
+          onKeyDown={onKeyDown}
+          placeholder="태그 찾기"
+          className={`${inputClass} w-full`}
+        />
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label="태그 후보"
+          hidden={!open}
+          className="absolute inset-x-0 top-full z-20 mt-1 max-h-60 overflow-y-auto overscroll-contain rounded-lg bg-white py-1 shadow-lg ring-1 ring-stone-200"
+        >
+          {options.map((t, i) => (
+            <li
+              key={t.tag}
+              id={optionId(i)}
+              role="option"
+              aria-selected={i === activeIndex}
+              aria-label={`${t.tag} 글 ${t.count}편`}
+              // 초점이 칸에서 빠지기(blur) 전에 고르도록 mousedown에서 처리한다
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(i);
+              }}
+              onMouseEnter={() => setActive(i)}
+              className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-2 ${i === activeIndex ? "bg-indigo-50 text-indigo-800" : "text-stone-900"}`}
+            >
+              <span className="min-w-0 break-words">{t.tag}</span>
+              <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-stone-600">
+                {t.count}
+              </span>
+            </li>
+          ))}
+          {failed && (
+            <li role="presentation" className="px-3 py-2 text-amber-800">
+              태그를 불러오지 못했습니다
+            </li>
+          )}
+          {loaded && !failed && options.length === 0 && (
+            <li role="presentation" className="px-3 py-2 text-stone-600">
+              {query ? "맞는 태그가 없습니다" : "아직 태그가 없습니다"}
+            </li>
+          )}
+          {!loaded && (
+            <li role="presentation" className="px-3 py-2 text-stone-600">
+              찾는 중...
+            </li>
+          )}
+        </ul>
+      </div>
+    </div>
+  );
+}

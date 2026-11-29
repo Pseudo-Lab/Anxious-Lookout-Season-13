@@ -1,9 +1,9 @@
 "use client";
 
-import { Suspense, useDeferredValue, useId, useState } from "react";
+import { Suspense, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { API_ENABLED } from "@/lib/constants";
-import { listPostAuthors, listPostTags, listPublicPosts } from "@/lib/posts/api";
+import { listPostAuthors, listPublicPosts } from "@/lib/posts/api";
 import { useLoad } from "@/lib/research/hooks";
 import { usePagedList } from "@/lib/research/usePagedList";
 import ErrorNotice from "@/components/research/ErrorNotice";
@@ -12,6 +12,7 @@ import { inputClass } from "@/components/research/ItemForms";
 import PostList, { EmptyPosts } from "./PostList";
 import { PostListSkeleton } from "./PostSkeleton";
 import { NO_API_POSTS } from "./PublicPostFeed";
+import TagFilter from "./TagFilter";
 
 // #119 A7: 글 목록 찾기(제목·본문 검색, 태그·작성자 필터, 10편씩 나눠 보기, 전체 건수). 조건은 주소(?q=&tag=&author=)에 남아 공유된다.
 const PAGE = 10;
@@ -39,10 +40,7 @@ function Filters() {
     setSeenTag(current.tag);
     setTagText(current.tag);
   }
-  const tagQuery = useDeferredValue(tagText.trim().slice(0, 50));
-  const tags = useLoad(`post-browser-tags:${tagQuery}`, () => listPostTags(null, tagQuery || undefined));
   const authors = useLoad("post-browser-authors", () => listPostAuthors());
-  const tagListId = useId();
 
   function apply(next: Partial<typeof current>) {
     const merged = { ...current, ...next };
@@ -54,7 +52,6 @@ function Filters() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
-  const tagOptions = tags.result?.ok ? tags.result.data.items : [];
   const authorOptions = authors.result?.ok ? authors.result.data : [];
   const any = current.q || current.tag || current.author;
 
@@ -85,30 +82,8 @@ function Filters() {
           찾기
         </button>
       </div>
-      <label className="flex items-center gap-2 text-sm text-stone-700">
-        <span className="shrink-0">태그</span>
-        <input
-          type="search"
-          list={tagListId}
-          value={tagText}
-          maxLength={100}
-          onChange={(e) => {
-            const v = e.target.value;
-            setTagText(v);
-            // 제안 목록에서 고르면(정확히 같은 태그) 바로 적용하고, 지우면 태그 조건을 뺀다
-            if (v === "" || tagOptions.some((t) => t.tag === v)) apply({ q: q.trim(), tag: v });
-          }}
-          placeholder="태그 찾기"
-          className={inputClass}
-        />
-        <datalist id={tagListId}>
-          {tagOptions.map((t) => (
-            <option key={t.tag} value={t.tag}>
-              {t.tag} ({t.count})
-            </option>
-          ))}
-        </datalist>
-      </label>
+      {/* #121: 후보는 칸 바로 아래 칸 폭의 목록. 고르면 바로 적용, 비우면 태그 조건을 뺀다 */}
+      <TagFilter value={tagText} onChange={setTagText} onApply={(tag) => apply({ q: q.trim(), tag })} />
       <label className="flex items-center gap-2 text-sm text-stone-700">
         <span className="shrink-0">작성자</span>
         <select value={current.author} onChange={(e) => apply({ author: e.target.value })} className={inputClass}>
