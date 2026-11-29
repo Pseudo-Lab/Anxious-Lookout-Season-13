@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useDeferredValue, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { listPostTags } from "@/lib/posts/api";
 import { useLoad } from "@/lib/research/hooks";
 import { inputClass } from "@/components/research/ItemForms";
@@ -9,11 +9,16 @@ import { inputClass } from "@/components/research/ItemForms";
  * #121: 글 목록의 태그 필터. 브라우저 <datalist> 대신 칸 바로 아래에 칸 폭으로 겹쳐 뜨는 목록(ARIA 1.2 combobox + listbox).
  * 후보는 입력한 글자로 서버에서 찾는다(post-tags ?q=, #119 A7·O10). ↑/↓로 옮기고 Enter로 고르며 Escape·바깥 누름·초점 이동으로 닫는다.
  * 고르면 바로 적용(onApply)하고, 칸을 비우면 태그 조건을 뺀다. 후보를 고르지 않고 Enter를 누르면 바깥 폼 제출(쓴 글자를 태그로)로 간다.
+ * 리뷰 round1: 목록 안(스크롤바 포함)을 누르는 동안 생기는 blur로는 닫지 않고 손을 떼면 칸으로 초점을 돌린다. 후보는 기본 버튼 click
+ * (보조 기술의 click 활성화 포함)으로만 고른다. Escape로 닫은 뒤 칸을 다시 누르면 열린다.
  */
 export default function TagFilter({ value, onChange, onApply }: { value: string; onChange: (v: string) => void; onApply: (tag: string) => void }) {
   const id = useId();
   const listId = `${id}-list`;
   const [open, setOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // 목록 안을 누르고 있는 동안(스크롤바 끌기 포함) 칸의 blur로 닫지 않는다
+  const pressInList = useRef(false);
   // -1: 아직 후보를 고르지 않음(Enter는 폼 제출)
   const [active, setActive] = useState(-1);
   const query = useDeferredValue(value.trim().slice(0, 50));
@@ -69,6 +74,7 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
       </label>
       <div className="relative min-w-0 flex-1">
         <input
+          ref={inputRef}
           id={id}
           type="text"
           role="combobox"
@@ -88,7 +94,9 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
             if (v === "") onApply("");
           }}
           onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onBlur={() => {
+            if (pressInList.current) return;
             setOpen(false);
             setActive(-1);
           }}
@@ -101,6 +109,18 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
           role="listbox"
           aria-label="태그 후보"
           hidden={!open}
+          onPointerDown={() => {
+            pressInList.current = true;
+            const release = () => {
+              pressInList.current = false;
+              document.removeEventListener("pointerup", release, true);
+              document.removeEventListener("pointercancel", release, true);
+              // 스크롤바를 끄는 동안 칸에서 빠진 초점을 돌려 키보드로 이어 쓸 수 있게 한다
+              if (document.activeElement !== inputRef.current) inputRef.current?.focus({ preventScroll: true });
+            };
+            document.addEventListener("pointerup", release, true);
+            document.addEventListener("pointercancel", release, true);
+          }}
           className="absolute inset-x-0 top-full z-20 mt-1 max-h-60 overflow-y-auto overscroll-contain rounded-lg bg-white py-1 shadow-lg ring-1 ring-stone-200"
         >
           {options.map((t, i) => (
@@ -110,11 +130,9 @@ export default function TagFilter({ value, onChange, onApply }: { value: string;
               role="option"
               aria-selected={i === activeIndex}
               aria-label={`${t.tag} 글 ${t.count}편`}
-              // 초점이 칸에서 빠지기(blur) 전에 고르도록 mousedown에서 처리한다
-              onMouseDown={(e) => {
-                e.preventDefault();
-                choose(i);
-              }}
+              // 누를 때는 칸의 초점만 지키고, 고르기는 기본 버튼 click(보조 기술의 click 활성화 포함)에서 한다
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => choose(i)}
               onMouseEnter={() => setActive(i)}
               className={`flex cursor-pointer items-baseline justify-between gap-3 px-3 py-2 ${i === activeIndex ? "bg-indigo-50 text-indigo-800" : "text-stone-900"}`}
             >

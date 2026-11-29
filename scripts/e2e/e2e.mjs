@@ -428,15 +428,37 @@ check("J. tab title is the post title (#119 A3)", (await page.title()).startsWit
     await page.keyboard.press("Enter");
     await page.waitForURL(new RegExp(`[?&]tag=${encodeURIComponent(chosen)}(&|$)`), { timeout: 5000 }).catch(() => {});
     check("P. #121: Enter applies the active candidate", new URL(page.url()).searchParams.get("tag") === chosen && (await tagInput.getAttribute("aria-expanded")) === "false", `${chosen} ${page.url()}`);
-    // 바깥을 누르거나 초점이 나가면 닫힌다
+    // 리뷰 round1: Escape로 닫은 뒤 칸을 다시 누르면 열린다(초점은 칸에 그대로 있다)
+    await page.keyboard.press("Escape");
+    const isOpen = async () => (await tagInput.getAttribute("aria-expanded")) === "true" && (await tagList.isVisible());
+    check("P. #121: setup — Escape closed the list with focus kept in the field", !(await isOpen()) && (await tagInput.evaluate((el) => el === document.activeElement)));
     await tagInput.click();
-    await tagList.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
+    check("P. #121: clicking the focused field again reopens the list", await isOpen());
+    // 바깥을 누르거나 초점이 나가면 닫힌다(먼저 실제로 열렸는지 단언한다)
+    check("P. #121: setup — list open before the outside click", await isOpen());
     await main.locator("h1").first().click();
-    check("P. #121: clicking outside closes the list", !(await tagList.isVisible()));
-    await tagInput.focus();
-    await tagList.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
+    check("P. #121: clicking outside closes the list", !(await isOpen()));
+    await tagInput.click();
+    check("P. #121: setup — list open before Tab", await isOpen());
     await page.keyboard.press("Tab");
-    check("P. #121: moving focus away closes the list", !(await tagList.isVisible()));
+    check("P. #121: moving focus away closes the list", !(await isOpen()));
+    // 리뷰 round1: 오른쪽 버튼은 고르지 않고, 기본 버튼 click(보조 기술의 click 활성화와 같은 DOM click)은 고른다
+    {
+      const tagNow = () => new URL(page.url()).searchParams.get("tag");
+      const before = tagNow();
+      await tagInput.click();
+      const first = tagList.getByRole("option").first();
+      await first.waitFor({ timeout: 5000 }).catch(() => {});
+      const label = ((await first.getAttribute("aria-label")) ?? "").replace(/ 글 \d+편$/, "");
+      await first.click({ button: "right" });
+      await page.waitForTimeout(300);
+      check("P. #121: right button does not apply a candidate", tagNow() === before && (await isOpen()), `${before} → ${tagNow()}`);
+      await page.keyboard.press("Escape");
+      await tagInput.click();
+      await first.evaluate((el) => el.click());
+      await page.waitForURL((u) => u.searchParams.get("tag") === label, { timeout: 5000 }).catch(() => {});
+      check("P. #121: a click-only activation (no mousedown) applies the candidate", tagNow() === label && !(await isOpen()), `${label} ${page.url()}`);
+    }
     await main.getByRole("button", { name: "조건 지우기" }).click();
     await page.waitForURL(U("/posts/"));
     // 태그가 많을 때: 최대 높이 안에서 스크롤되고 페이지는 그대로(모의 응답 40개)
@@ -447,6 +469,24 @@ check("J. tab title is the post title (#119 A3)", (await page.title()).startsWit
     await tagList.getByRole("option", { name: /^태그39/ }).waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
     const scroll = await tagList.evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight }));
     check("P. #121: many tags scroll inside the list", scroll.sh > scroll.ch + 10, JSON.stringify(scroll));
+    // 리뷰 round1 blocker: 목록 스크롤바(오른쪽 가장자리)를 눌러 끌어도 닫히지 않고, 손을 떼면 칸으로 초점이 돌아온다
+    {
+      const b = await tagList.boundingBox();
+      const bar = await tagList.evaluate((el) => el.offsetWidth - el.clientWidth);
+      const x = b.x + b.width - Math.max(2, Math.floor(bar / 2) || 2);
+      await page.mouse.move(x, b.y + 12);
+      await page.mouse.down();
+      const openWhilePressed = (await tagInput.getAttribute("aria-expanded")) === "true";
+      await page.mouse.move(x, b.y + b.height - 12, { steps: 5 });
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      const after = await tagList.evaluate((el) => el.scrollTop);
+      check(
+        "P. #121: pressing/dragging inside the list (scrollbar edge) keeps it open and returns focus to the field",
+        openWhilePressed && (await tagList.isVisible()) && (await tagInput.evaluate((el) => el === document.activeElement)),
+        `scrollbar=${bar}px scrollTop=${after}`
+      );
+    }
     for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
     const inView = await page.evaluate(() => {
       const input = document.querySelector('input[role="combobox"]');
