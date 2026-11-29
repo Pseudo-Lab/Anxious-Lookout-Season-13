@@ -379,15 +379,188 @@ check("J. tab title is the post title (#119 A3)", (await page.title()).startsWit
     check("P. A7: title/body search (case-insensitive) narrows the list", (await appears(main.getByText("찾은 글 1편", { exact: false }))) && (await main.getByRole("link", { name: /Transformer 아키텍처/ }).count()) === 1);
     await main.getByRole("button", { name: "조건 지우기" }).click();
     await page.waitForURL(U("/posts/"));
-    const tagInput = main.getByPlaceholder("태그 찾기");
+    // #121: 태그 후보는 <datalist>가 아니라 칸 바로 아래 칸 폭의 목록(combobox + listbox). 겹쳐 뜨고 안에서 스크롤된다.
+    const tagInput = main.getByRole("combobox", { name: "태그" });
+    const tagList = main.getByRole("listbox", { name: "태그 후보" });
+    check("P. #121: no browser datalist for the tag filter", (await main.locator("datalist").count()) === 0 && (await tagInput.getAttribute("list")) === null);
+    const form = main.getByRole("search", { name: "글 찾기" });
+    const formBefore = await form.boundingBox();
+    await tagInput.click();
+    await tagList.getByRole("option").first().waitFor({ timeout: 5000 }).catch(() => {});
+    check("P. #121: focus opens the list (aria-expanded)", (await tagInput.getAttribute("aria-expanded")) === "true" && (await tagList.isVisible()));
+    const geom = async () => {
+      const [i, l] = [await tagInput.boundingBox(), await tagList.boundingBox()];
+      return i && l ? { gap: Math.round(l.y - (i.y + i.height)), dx: Math.round(Math.abs(l.x - i.x)), dw: Math.round(Math.abs(l.width - i.width)) } : null;
+    };
+    {
+      const g = await geom();
+      check("P. #121: list opens right below the field with the field's width", !!g && g.gap >= 0 && g.gap <= 8 && g.dx <= 1 && g.dw <= 1, JSON.stringify(g));
+      const formOpen = await form.boundingBox();
+      check("P. #121: the open list overlays, it does not push the page", !!formBefore && !!formOpen && Math.abs(formOpen.height - formBefore.height) <= 1, `${formBefore?.height} → ${formOpen?.height}`);
+      const style = await tagList.evaluate((el) => ({ maxHeight: getComputedStyle(el).maxHeight, overflowY: getComputedStyle(el).overflowY }));
+      check("P. #121: list has a max height and scrolls inside", style.maxHeight !== "none" && style.overflowY === "auto", JSON.stringify(style));
+      check("P. #121: options show tag name and post count", await appears(tagList.getByRole("option", { name: "Docker 글 1편" })));
+    }
     await tagInput.fill("ock");
     await page.waitForTimeout(400);
     check("P. A7: tag suggestions come from post-tags ?q=", apiCalls.some((c) => c.startsWith(`${BASE}/api/public/post-tags?`) && c.includes("q=ock")), apiCalls.join(","));
-    await tagInput.fill("Docker");
+    check("P. #121: typing narrows the candidates", (await tagList.getByRole("option").count()) === 1 && (await appears(tagList.getByRole("option", { name: /^Docker/ }))));
+    // 마우스로 고르면 바로 적용되고 목록이 닫힌다
+    await tagList.getByRole("option", { name: /^Docker/ }).click();
     await page.waitForURL(/[?&]tag=Docker/);
     check("P. A7: tag filter applied", (await appears(main.getByText("찾은 글 1편", { exact: false }))) && (await main.getByRole("link", { name: /개발자를 위한 Docker 기초/ }).count()) === 1);
+    check("P. #121: choosing closes the list and fills the field", (await tagInput.getAttribute("aria-expanded")) === "false" && (await tagInput.inputValue()) === "Docker");
+    // 칸을 비우면 태그 조건이 빠진다
+    await tagInput.fill("");
+    await page.waitForURL(U("/posts/"));
+    check("P. #121: clearing the field removes the tag filter", await appears(main.getByText("전체 3편", { exact: false })));
+    // 키보드: ↓로 옮기고(activedescendant) Enter로 고른다. Escape로 닫는다.
+    await tagInput.focus();
+    await tagInput.fill("A");
+    await tagList.getByRole("option", { name: /^AI/ }).waitFor({ timeout: 5000 }).catch(() => {});
+    await page.keyboard.press("Escape");
+    check("P. #121: Escape closes the list", (await tagInput.getAttribute("aria-expanded")) === "false" && !(await tagList.isVisible()));
+    await page.keyboard.press("ArrowDown");
+    const activeId = await tagInput.getAttribute("aria-activedescendant");
+    const activeText = activeId ? ((await page.locator(`[id="${activeId}"]`).getAttribute("aria-label")) ?? "") : "";
+    check("P. #121: ArrowDown reopens and marks the first candidate active", (await tagList.isVisible()) && !!activeId && (await page.locator(`[id="${activeId}"]`).getAttribute("aria-selected")) === "true", `${activeId} ${activeText}`);
+    const chosen = activeText.replace(/ 글 \d+편$/, "");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(new RegExp(`[?&]tag=${encodeURIComponent(chosen)}(&|$)`), { timeout: 5000 }).catch(() => {});
+    check("P. #121: Enter applies the active candidate", new URL(page.url()).searchParams.get("tag") === chosen && (await tagInput.getAttribute("aria-expanded")) === "false", `${chosen} ${page.url()}`);
+    // 리뷰 round1: Escape로 닫은 뒤 칸을 다시 누르면 열린다(초점은 칸에 그대로 있다)
+    await page.keyboard.press("Escape");
+    const isOpen = async () => (await tagInput.getAttribute("aria-expanded")) === "true" && (await tagList.isVisible());
+    check("P. #121: setup — Escape closed the list with focus kept in the field", !(await isOpen()) && (await tagInput.evaluate((el) => el === document.activeElement)));
+    await tagInput.click();
+    check("P. #121: clicking the focused field again reopens the list", await isOpen());
+    // 바깥을 누르거나 초점이 나가면 닫힌다(먼저 실제로 열렸는지 단언한다)
+    check("P. #121: setup — list open before the outside click", await isOpen());
+    await main.locator("h1").first().click();
+    check("P. #121: clicking outside closes the list", !(await isOpen()));
+    await tagInput.click();
+    check("P. #121: setup — list open before Tab", await isOpen());
+    await page.keyboard.press("Tab");
+    check("P. #121: moving focus away closes the list", !(await isOpen()));
+    // 리뷰 round1: 오른쪽 버튼은 고르지 않고, 기본 버튼 click(보조 기술의 click 활성화와 같은 DOM click)은 고른다
+    {
+      const tagNow = () => new URL(page.url()).searchParams.get("tag");
+      const before = tagNow();
+      await tagInput.click();
+      const first = tagList.getByRole("option").first();
+      await first.waitFor({ timeout: 5000 }).catch(() => {});
+      const label = ((await first.getAttribute("aria-label")) ?? "").replace(/ 글 \d+편$/, "");
+      await first.click({ button: "right" });
+      await page.waitForTimeout(300);
+      check("P. #121: right button does not apply a candidate", tagNow() === before && (await isOpen()), `${before} → ${tagNow()}`);
+      await page.keyboard.press("Escape");
+      await tagInput.click();
+      await first.evaluate((el) => el.click());
+      await page.waitForURL((u) => u.searchParams.get("tag") === label, { timeout: 5000 }).catch(() => {});
+      check("P. #121: a click-only activation (no mousedown) applies the candidate", tagNow() === label && !(await isOpen()), `${label} ${page.url()}`);
+    }
     await main.getByRole("button", { name: "조건 지우기" }).click();
     await page.waitForURL(U("/posts/"));
+    // 태그가 많을 때: 최대 높이 안에서 스크롤되고 페이지는 그대로(모의 응답 40개)
+    await page.route(/\/api\/public\/post-tags(\?|$)/, (route) =>
+      route.fulfill({ json: { items: Array.from({ length: 40 }, (_, i) => ({ tag: `태그${String(i).padStart(2, "0")}`, count: 40 - i })), nextCursor: null } })
+    );
+    await tagInput.fill("태그");
+    await tagList.getByRole("option", { name: /^태그39/ }).waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
+    const scroll = await tagList.evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight }));
+    check("P. #121: many tags scroll inside the list", scroll.sh > scroll.ch + 10, JSON.stringify(scroll));
+    // 리뷰 round1 blocker: 목록 스크롤바(오른쪽 가장자리)를 눌러 끌어도 닫히지 않고, 손을 떼면 칸으로 초점이 돌아온다
+    {
+      const b = await tagList.boundingBox();
+      const bar = await tagList.evaluate((el) => el.offsetWidth - el.clientWidth);
+      const x = b.x + b.width - Math.max(2, Math.floor(bar / 2) || 2);
+      await page.mouse.move(x, b.y + 12);
+      await page.mouse.down();
+      const openWhilePressed = (await tagInput.getAttribute("aria-expanded")) === "true";
+      await page.mouse.move(x, b.y + b.height - 12, { steps: 5 });
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      const after = await tagList.evaluate((el) => el.scrollTop);
+      check(
+        "P. #121: pressing/dragging inside the list (scrollbar edge) keeps it open and returns focus to the field",
+        openWhilePressed && (await tagList.isVisible()) && (await tagInput.evaluate((el) => el === document.activeElement)),
+        `scrollbar=${bar}px scrollTop=${after}`
+      );
+    }
+    // 리뷰 round2: 위 드래그가 후보 위를 지나면(오버레이 스크롤바 등) 활성 후보가 생긴다. 포인터를 목록 밖으로 옮기고 Escape로 닫았다가
+    // 다시 열어 활성 후보를 비운 뒤 키보드로 내려간다.
+    {
+      const f = await form.boundingBox();
+      await page.mouse.move(f.x + 2, Math.max(1, f.y - 20));
+      await page.keyboard.press("Escape");
+      await tagInput.click();
+      await tagList.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
+      check("P. #121: setup — list reopened with no active candidate", (await tagList.isVisible()) && (await tagInput.getAttribute("aria-activedescendant")) === null);
+    }
+    for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
+    const inView = await page.evaluate(() => {
+      const input = document.querySelector('input[role="combobox"]');
+      const opt = document.getElementById(input?.getAttribute("aria-activedescendant") ?? "");
+      const box = opt?.closest('[role="listbox"]');
+      if (!opt || !box) return null;
+      const [o, b] = [opt.getBoundingClientRect(), box.getBoundingClientRect()];
+      return { text: opt.getAttribute("aria-label"), inside: o.top >= b.top - 1 && o.bottom <= b.bottom + 1 };
+    });
+    check("P. #121: the keyboard-active candidate is scrolled into view", !!inView?.inside && inView.text.startsWith("태그29"), JSON.stringify(inView));
+    await page.keyboard.press("Escape");
+    await page.unroute(/\/api\/public\/post-tags(\?|$)/);
+    await tagInput.fill("");
+    await page.waitForURL(U("/posts/"));
+    // 리뷰 round3(axe aria-required-children): 0건·조회 실패에는 listbox를 두지 않고 같은 자리의 상태 줄(role=status)로 알린다.
+    // 빈 상태에서도 Escape·Tab으로 닫히고, 직접 쓴 글자는 Enter로 적용된다.
+    {
+      const status = main.locator('[data-tag-status][role="status"]');
+      const below = async (loc) => {
+        const [i, l] = [await tagInput.boundingBox(), await loc.boundingBox()];
+        return !!i && !!l && l.y - (i.y + i.height) >= 0 && l.y - (i.y + i.height) <= 8 && Math.abs(l.x - i.x) <= 1 && Math.abs(l.width - i.width) <= 1;
+      };
+      await tagInput.fill("없는태그zz");
+      await status.getByText("맞는 태그가 없습니다", { exact: true }).waitFor({ timeout: 5000 }).catch(() => {});
+      check(
+        "P. #121: no matches — status line below the field, no listbox, aria-expanded false",
+        (await status.isVisible()) && (await status.innerText()) === "맞는 태그가 없습니다" && (await below(status)) &&
+          (await main.getByRole("listbox").count()) === 0 && (await tagInput.getAttribute("aria-expanded")) === "false" && (await tagInput.getAttribute("aria-controls")) === null
+      );
+      await page.keyboard.press("Escape");
+      check("P. #121: no matches — Escape hides the status line", !(await status.isVisible()));
+      await page.keyboard.press("Enter");
+      await page.waitForURL((u) => u.searchParams.get("tag") === "없는태그zz", { timeout: 5000 }).catch(() => {});
+      check("P. #121: no matches — Enter applies the typed text", new URL(page.url()).searchParams.get("tag") === "없는태그zz", page.url());
+      await page.route(/\/api\/public\/post-tags(\?|$)/, (route) => route.fulfill({ status: 503, json: { error: { code: "not_ready", message: "x" } } }));
+      await tagInput.fill("실패");
+      await status.getByText("태그를 불러오지 못했습니다", { exact: true }).waitFor({ timeout: 5000 }).catch(() => {});
+      check(
+        "P. #121: post-tags 503 — status line, no listbox, aria-expanded false",
+        (await status.isVisible()) && (await main.getByRole("listbox").count()) === 0 && (await tagInput.getAttribute("aria-expanded")) === "false"
+      );
+      await page.keyboard.press("Tab");
+      check("P. #121: post-tags 503 — Tab away hides the status line", !(await status.isVisible()));
+      await page.unroute(/\/api\/public\/post-tags(\?|$)/);
+      await tagInput.fill("");
+      await page.waitForURL(U("/posts/"));
+    }
+  }
+  // #121: 375px에서도 칸 바로 아래 칸 폭
+  {
+    const mctx = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+    const mp = await mctx.newPage();
+    await mp.goto(U("/posts/"));
+    const mi = mp.locator("main").getByRole("combobox", { name: "태그" });
+    const ml = mp.locator("main").getByRole("listbox", { name: "태그 후보" });
+    await mi.tap();
+    await ml.getByRole("option").first().waitFor({ timeout: 5000 }).catch(() => {});
+    const [i, l] = [await mi.boundingBox(), await ml.boundingBox()];
+    const g = i && l ? { gap: Math.round(l.y - (i.y + i.height)), dx: Math.round(Math.abs(l.x - i.x)), dw: Math.round(Math.abs(l.width - i.width)), right: Math.round(l.x + l.width) } : null;
+    check("P. #121: 375px list right below the field with the field's width, inside the screen", !!g && g.gap >= 0 && g.gap <= 8 && g.dx <= 1 && g.dw <= 1 && g.right <= 375, JSON.stringify(g));
+    await ml.getByRole("option", { name: /^Docker/ }).tap();
+    await mp.waitForURL(/[?&]tag=Docker/);
+    check("P. #121: 375px tap on a candidate applies it", await appears(mp.locator("main").getByText("찾은 글 1편", { exact: false })));
+    await mctx.close();
   }
   await page.getByRole("link", { name: /개발자를 위한 Docker 기초/ }).first().click();
   await page.waitForURL(U("/posts/docker-basics-for-developers/"));
