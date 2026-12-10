@@ -1,5 +1,7 @@
 # #22 writing editor backend
 
+> **#124 B3:** the proposal API (`/api/research/post-proposals*`, `/api/research/document-proposals*`, `/api/research/documents/{id}/proposals*`) is removed; proposal sections below are historical. Existing rows stay (image retention, restore) until migration 0012 drops the tables.
+
 > **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
 
 Server drafts are mutable private working copies. Only explicit draft commit or

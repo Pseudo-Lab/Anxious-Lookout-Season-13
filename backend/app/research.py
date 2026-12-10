@@ -695,7 +695,7 @@ def register_research(app, sessions, settings, current_session, error):
     def write(store, request, model, body, action, status=200):
         from .research_credentials import reject_token_input
         reject_token_input(body)
-        post_route = any(segment in request.url.path for segment in ("/post-drafts", "/post-proposals", "/posts/"))
+        post_route = any(segment in request.url.path for segment in ("/post-drafts", "/posts/"))
         if post_route:
             from .posts import validate_retry_encoding
             validate_retry_encoding(body, model)
@@ -794,10 +794,6 @@ def register_research(app, sessions, settings, current_session, error):
     register_post_materials(app, authorized, settings, response)
     from .post_images import register as register_images
     register_images(app, authorized, sessions, settings, response, write)
-    from .post_proposals import register as register_post_proposals
-    register_post_proposals(app, authorized, settings, response, write)
-    from .document_proposals import register as register_document_proposals
-    register_document_proposals(app, authorized, settings, response, write)
     from .post_publications import register as register_post_publications
     register_post_publications(app, authorized, sessions, settings, response, write)
     from .publications import register_publications

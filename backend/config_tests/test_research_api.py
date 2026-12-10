@@ -46,7 +46,7 @@ def test_schema_drift_maps_to_fixed_503_without_exception_text(monkeypatch, revi
 def test_real_content_errors_keep_http_pointer_and_safe_failure_receipt(boundary, reason, status, path):
     from app.post_blocks import canonicalize
     from app.post_block_markdown import convert
-    from app.post_proposals import MarkdownInput
+    from app.post_inputs import MarkdownInput
     from app.research_api import operation_failure
     with pytest.raises(ResearchError) as caught:
         if boundary == 'surrogate':
@@ -79,7 +79,7 @@ def test_unknown_domain_error_fails_closed_without_copying_private_details():
 
 def test_pydantic_input_error_keeps_422_without_raw_input():
     from pydantic import ValidationError
-    from app.post_proposals import MarkdownInput
+    from app.post_inputs import MarkdownInput
     from app.research_api import operation_failure
     with pytest.raises(ValidationError) as caught:
         MarkdownInput.model_validate({'format': 'private-invalid-format', 'text': 'private raw body'})

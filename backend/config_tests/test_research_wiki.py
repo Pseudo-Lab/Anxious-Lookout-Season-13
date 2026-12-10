@@ -127,15 +127,10 @@ def test_new_items_start_without_summary_or_bibliography():
     assert (store.db.added[0].summary, store.db.added[0].bibliography) == (None, None)
 
 
-def test_draft_commit_summary_is_optional_and_proposals_keep_it():
-    from app.writing import DraftCommit, ProposalAccept
+def test_draft_commit_summary_is_optional():
+    from app.writing import DraftCommit
     assert 'summary' not in DraftCommit(expectedDraftRevision=1).model_fields_set
     assert DraftCommit(expectedDraftRevision=1, summary=' s ').summary == 's'
-    base = {'title': 't', 'content': 'c', 'expectedVersion': 1, 'expectedProposalVersion': 1,
-            'resolvedBaseVersionId': str(uuid4())}
-    ProposalAccept(**base)
-    with pytest.raises(ValidationError):
-        ProposalAccept(**base, summary='s')
 
 
 # Relations ------------------------------------------------------------------

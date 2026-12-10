@@ -1,7 +1,7 @@
 """Research tool operations of the agent API. Authority comes from the PAT principal, never tool input."""
 from pydantic import Field
 from sqlalchemy import select
-from .post_proposals import DraftLookup
+from .post_inputs import DraftLookup
 from .agent_saves import SavePost
 
 from .research import (DocumentInput, MaterialInput, DocumentChange, MaterialChange,
@@ -106,7 +106,7 @@ def dispatch(store, name, arguments):
     if kind is not None and kind not in {"material", "document", "relation", "post"}:
         fail("validation_error", "Invalid resource type", 422)
     if name == 'research_post_draft_get':
-        from .post_proposals import read_draft
+        from .post_inputs import read_draft
         return read_draft(store, body)
     if kind == 'post':
         from . import posts

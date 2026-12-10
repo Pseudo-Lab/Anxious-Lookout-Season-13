@@ -65,7 +65,6 @@ def test_posts_restore_retains_versions_and_drafts(admin, monkeypatch):
     from app.migrate import migrate
     from app.research import Store
     from app.posts import CreateDraft, create_draft, commit_draft
-    from app.post_proposals import Propose, create as create_proposal
     from app.writing import DraftCommit
     from app.research_schema_contract import validate_research
     database = 'restore_posts_' + uuid.uuid4().hex
@@ -88,7 +87,10 @@ def test_posts_restore_retains_versions_and_drafts(admin, monkeypatch):
             post = commit_draft(store, initial['id'], DraftCommit(expectedDraftRevision=1))['post']
             body['content'] = convert('Unsaved words','fixture')[0]
             active = create_draft(store, CreateDraft(**body, postId=post['id'], basePostVersion=1, baseVersionId=post['latestVersion']['id']))
-            proposal = create_proposal(store, Propose(**{k:v for k,v in body.items() if k!='content'}, contentInput={'format':'markdown','text':'Unsaved words'}, postId=post['id'], expectedVersion=1, mutationId=str(uuid.uuid4())))
+            # #124: no code path creates proposals; a retained pre-#124 row must survive restore until 0012.
+            proposal = {'id': db.execute(text("INSERT INTO research.post_proposals(owner_id,post_id,base_post_version,base_version_id,payload) "
+                "VALUES(:owner,:post,1,:version,jsonb_build_object('textProjection','Unsaved words')) RETURNING id"),
+                {'owner': owner, 'post': post['id'], 'version': post['latestVersion']['id']}).scalar_one()}
         with candidate.begin() as db:
             db.execute(text('REVOKE UPDATE ON research.post_drafts FROM anxious_api'))
         assert restore_candidate(url.render_as_string(hide_password=False), os.environ['API_DATABASE_PASSWORD'], database) == '0011_ui_feedback'

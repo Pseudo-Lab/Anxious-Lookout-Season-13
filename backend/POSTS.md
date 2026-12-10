@@ -1,5 +1,7 @@
 # Posts implementation checkpoints (#28)
 
+> **#124 B3:** the proposal API (`/api/research/post-proposals*`, `/api/research/document-proposals*`, `/api/research/documents/{id}/proposals*`) is removed; proposal sections below are historical. Existing rows stay (image retention, restore) until migration 0012 drops the tables.
+
 The shared contract is `agent-worktree-comm/api-contracts/issue28-posts.md`.
 This branch is under development: partial review checkpoints are not rollout
 approval. Do not apply its provisional 0006 migration to a live database before

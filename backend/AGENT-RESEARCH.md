@@ -65,8 +65,39 @@ their savepoint before a fixed failure receipt; unknown commit is never success.
 Current and retired research token syntax (`rpat1.`, `rturn1.`) is always redacted.
 
 Back runs Docker pure unit tests only. Review owns PostgreSQL/API concurrency,
-full regressions, kernel/TLS/network/secret isolation, F2/e2e and recovery compatible
-with the final migrated schema. Earlier MCP unit/latency evidence is not r2 evidence.
+full regressions, TLS/network/secret isolation, e2e and recovery compatible
+with the final migrated schema.
+
+## Operating the PAT API
+
+Carried over from the #97 production/dev procedures (`infra/hosting/m3/agent-research/`,
+removed in #124; their record is #97 and PR #103). Runner-only parts (runner egress,
+Traefik Service pin, kernel inode probe, dev HTTPS fixture) are gone with the runner.
+
+- **Origin and flag.** `RESEARCH_AGENT_API_ENABLE=true` is refused at startup unless
+  `AUTH_ORIGIN` is `https` on port 443 (`app/research.py`), so it is enabled only behind
+  the #7 root HTTPS route, never on the plain-HTTP renderer. Disable = set it false
+  and roll the API (the agent route answers 404; issued PATs, authors and audit stay).
+- **Public route.** PAT clients use the public HTTPS origin only. The production route
+  is the #7 root HTTPS IngressRoute (`infra/hosting/m3/https_prepare.py`): API to
+  api8080, the `/api/internal` prefix excluded, encoded-character middleware. Never
+  add a direct API8080 path, a TLS bypass (`-k`, temporary CA) or an origin change to
+  make a check pass. The shared Traefik also serves other applications: before a
+  route change, inventory every Host/path → middleware → Service on the shared
+  entrypoints and stop on an unknown restriction or bypass.
+- **Checks with no real credential.** In production use only no credential or fixed
+  fake `rpat1.` strings: expect 401 for missing/malformed/unknown PATs on
+  `POST /api/research/agent/v1/research_list`, 404 for `/api/internal/...`, and
+  `GET /api/research/llm.md` 200. Wrong purpose/expired/revoked/foreign credentials are
+  review's local Docker/DB gate, not a production test. Diagnose 401 as the credential
+  boundary and 503 as API readiness/schema/DB; do not open another port to retry.
+- **Rate limits.** Per PAT 60/min (persisted before the action, never refunded);
+  anonymous public/agent attempts 120/IP/min and 600/process/min, XFF read only from
+  `AUTH_TRUSTED_PROXY_CIDRS` peers (see External PATs below).
+- **Image and schema.** Deploy only an image compatible with the migrated research
+  schema; recover forward, never by schema downgrade, provenance deletion or an older
+  backup. After an image switch, check with a synthetic browser session: owner read →
+  human save (CAS) → readback shows a new `human` version with prior history intact.
 
 ## External PATs (B8/F5)
 

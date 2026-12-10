@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.migrate import migrate
 from app import post_images
 from tests.test_research import identity, headers
-from tests.test_posts import make_draft, commit, content, proposal_content
+from tests.test_posts import make_draft, commit, content
 from tests.test_post_publications import publish, preview
 
 
@@ -158,16 +158,19 @@ def test_concurrent_quota_and_delete_reference_serialization(client, admin, monk
         assert client.get(image['url']).status_code == 200
 
 
+def retained_proposal(admin, owner, image_id):
+    """#124: no code path creates post proposals any more; a closed pre-#124 row still protects its images until 0012."""
+    with admin.begin() as db:
+        return db.execute(text("INSERT INTO research.post_proposals(owner_id,payload,image_ids,status) "
+                               "VALUES(:owner,'{}'::jsonb,ARRAY[CAST(:image AS uuid)],'discarded') RETURNING id"),
+                          {'owner': owner, 'image': image_id}).scalar_one()
+
+
 def test_proposal_retention_and_symlink_fail_closed(client, admin):
-    from sqlalchemy.orm import Session
-    from app.research import Store
-    from app.post_proposals import Propose, create as propose
     owner, auth = identity(client, admin)
     image = upload(client, auth).json()
-    with Session(admin) as db, db.begin():
-        proposed = propose(Store(db, owner), Propose(**proposal_content(content='![x]('+image['url']+')'), mutationId=str(uuid.uuid4())))
-    result = client.post('/api/research/post-proposals/'+proposed['id']+'/discard', json={'expectedProposalVersion':1}, headers=headers(auth))
-    assert result.status_code == 200, result.text
+    retained_proposal(admin, owner, image['id'])
+    assert client.get('/api/research/post-proposals').status_code == 404  # #124: proposal API removed
     assert delete(client, auth, image).status_code == 409
     path = post_images.root()/image['id']
     path.unlink(); path.symlink_to('/etc/passwd')
@@ -200,9 +203,6 @@ def test_nested_alt_does_not_publish_hidden_image(client, admin):
 
 
 def test_usage_lists_all_retained_kinds_without_duplicates(client,admin):
-    from sqlalchemy.orm import Session
-    from app.research import Store
-    from app.post_proposals import Propose, create as propose
     owner,auth=identity(client,admin)
     image=upload(client,auth).json()
     unused=upload(client,auth).json()
@@ -216,11 +216,8 @@ def test_usage_lists_all_retained_kinds_without_duplicates(client,admin):
     assert usages()[image['id']]==['draft']
     assert client.request('DELETE','/api/research/post-drafts/'+duplicate['id'],
         json={'expectedDraftRevision':1},headers=headers(auth)).status_code==200
-    with Session(admin) as db,db.begin():
-        proposal=propose(Store(db,owner),Propose(**proposal_content(coverImageId=image['id']),mutationId=str(uuid.uuid4())))
+    retained_proposal(admin,owner,image['id'])
     assert usages()[image['id']]==['draft','proposal']
-    assert client.post('/api/research/post-proposals/'+proposal['id']+'/discard',
-        json={'expectedProposalVersion':1},headers=headers(auth)).status_code==200
     post=commit(client,auth,draft)
     assert usages()[image['id']]==['draft','proposal','version']
     publish(client,auth,post)
