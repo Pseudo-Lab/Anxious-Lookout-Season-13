@@ -6,6 +6,8 @@ Probe configuration lives in probes.env. API exec deadlines are 10s (startup10s√
 
 For active-OAuth compatible release changes, RELEASE-ROUNDTRIP.md uses render-image-patch.sh to modify only one named app container image, retaining operational configuration/data/probes. verify-release-roundtrip.sh exercises actual distinct old/candidate digests, mixed-version sequential stages, approved administrator/session/DB preservation, candidate Chromium and exact original-image recovery in a fresh Docker project. It does not apply the initial disabled-OAuth renderer to a live service.
 
+#124 (removing the chatbot from a running site): [REMOVE-CHATBOT.md](REMOVE-CHATBOT.md). It covers the api Deployment patch (render-api-env.sh), the image switch, the paired DB/image backup and candidate check, the single approval gate before research revision 0012, and runner cleanup. Like every renderer here, its scripts only emit.
+
 ## Build and release
 
 Set actual RELEASE_SHA and RELEASE_BUILT_AT in an ignored worktree `.env` copied from `.env.example`. Compose project is `anxious-s13-back`, loopback API/web/gateway ports default to 28080/23000/28000. Root Compose commits no container_name, mounts no Docker socket and exposes no PostgreSQL port.
