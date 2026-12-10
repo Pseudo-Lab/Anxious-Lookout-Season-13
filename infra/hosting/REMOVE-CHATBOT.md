@@ -57,6 +57,7 @@ Production: this step needs the user's approval because it reads the live cluste
      - A storage driver (OpenEBS LVM, or any other CSI driver) is removed in ④9 only if no protected object uses it at that time. While a protected PVC or PV of that driver remains, the driver and its StorageClass stay, and the gate shows why.
      - On the development VM, the old test namespaces (`csi-test`, `topolvm-system`, …) are disposed of by their own sheet before ④. Production ⓪ shows which non-runner namespaces exist; they are protected, not cleaned up.
    - systemd: `systemctl list-unit-files 'issue16-*'` and `systemctl list-units --all 'issue16-*'` (supply, controller, observer, restore, storage-root timers/services);
+   - systemd dependencies: `systemctl show k3s.service -p Requires,After,DropInPaths`, and for each `issue16-*` unit `-p ActiveState,SubState,MainPID,RequiredBy`. The runner installer wrote the drop-in `/etc/systemd/system/k3s.service.d/issue16.conf` (`Requires=` and `After=issue16-restore.service`), and `issue16-restore.service` requires `issue16-storage-root.service`. **Stopping either of those two stops k3s**, because systemd stops a unit when a unit it requires is stopped. Record whether the drop-in is there, its sha256 and its owner/mode (never edited here), and the two units' state. ③ and ④ depend on it.
    - node paths, **sizes only** (`du -sx`, never contents): `/etc/anxious-lookout/issue16`, `/var/lib/anxious-lookout/user-runners`, `/var/lib/anxious-lookout/issue16-d4`, `/var/lib/anxious-lookout/runner-rehearsal`;
    - containerd image refs for runner/broker images (`k3s ctr -n k8s.io images ls`).
 4. Database: `$K -n m2-hosting exec -i postgres-0 -c postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting < infra/hosting/issue124-removal-plan.sql > $W/live/plan.txt`. This is one read-only transaction. It prints:
@@ -126,7 +127,10 @@ The old image accepts only research revision `0011_ui_feedback`, so these exist 
 Writers stay stopped from the start of ③ until the resume point.
 
 1. **Stop every writer:**
-   - runner writers: `systemctl stop` the `issue16-*` timers listed in ⓪, then their services. Then `systemctl is-active` reports `inactive` for every unit in the ⓪ list (including `issue16-controller.timer` and `issue16-controller.service`). Units stay installed until ④.
+   - runner writers: the batch units, `issue16-{controller,observer,supply}`. `systemctl stop` their timers, then their services. Then `systemctl is-active` reports `inactive` for those six, including `issue16-controller.timer` and `issue16-controller.service`.
+     - **Never stop `issue16-restore.service` or `issue16-storage-root.service` here.** While ⓪ shows k3s requiring restore, stopping either one stops k3s, and with it PostgreSQL and the site.
+     - They are not writers. They are boot-order oneshots (`RemainAfterExit=yes`) that ran before k3s started, and the restore container has `--network=none`. ③ records them as `active`/`exited` with `MainPID=0`; any other state stops.
+     - All units stay installed until ④1.
    - Any runner-control Deployment from ⓪: `scale --replicas=0`.
    - Site writes: `$K -n m2-hosting scale deployment api --replicas=0`, then wait until no `app=hosting-api` Pod remains. The web stays up and shows that the API is unavailable; announce this.
    - Drained: in `postgres-0`, `SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()` is 0. Repeat after 30 s. Record the time as **Q**.
@@ -204,7 +208,11 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
 ## ④ Cleanup (after R; ✗ = irreversible, needs the gate)
 
 Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this order:
-1. ✗ Disable and remove the `issue16-*` units and their unit files (stopped since ③).
+1. ✗ The `issue16-*` units and their unit files (the batch units are stopped since ③). k3s stays up throughout, in this order:
+   1. If ⓪ found the k3s drop-in: check that the file still has its ⓪ sha256, then remove it and run `systemctl daemon-reload`. `systemctl show k3s.service -p Requires,DropInPaths` must no longer name `issue16-restore.service` or the drop-in, and k3s must stay `active`. Any difference stops before a unit is touched.
+   2. Disable and stop all `issue16-*` units. k3s is `active` with the same `MainPID` after each stop, and the node is still Ready.
+   3. Remove the unit files, `daemon-reload`, `reset-failed`. `list-unit-files 'issue16-*'` is empty.
+   - A unit removed while the drop-in remains would leave k3s requiring a missing unit, and k3s would then fail to start at the next boot.
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, whichever exist). **Immediately before**, read again and compare with the gate packet:
    - each PVC's UID → PV → reclaimPolicy → `volumeHandle` → LVMVolume (or other backing);
