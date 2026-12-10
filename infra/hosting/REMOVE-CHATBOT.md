@@ -53,20 +53,27 @@ Production: this step needs the user's approval because it reads the live cluste
      - every Pod in every namespace whose volumes name a PVC.
      - Each runner-namespace PVC is matched as PVC UID → PV → `volumeHandle` → LVMVolume (or other backing).
      - **A `Delete` PV is deleted, with its backing storage, as soon as its PVC goes**, which happens when its namespace is deleted. It is therefore a cleanup item of namespace deletion itself. A `Retain` PV stays and is deleted explicitly.
-     - A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate. A namespace that is neither a runner namespace nor `m2-hosting` is not in this runbook: production ⓪ must show none. On the development VM, test leftovers are disposed of by their own sheet before ④.
+     - **Protected objects:** `m2-hosting` and every other namespace that is not a runner namespace (`kube-system`, `cilium-secrets`, `default`, …), with all their PVCs, the PVs those claims are bound to, and those PVs' backing volumes. ⓪ records them as a list (namespace, PVC UID, PV, class, driver, reclaim policy), and this runbook never deletes any of them. The one exception is the namespace of a storage driver installed for the runner (`openebs`), which only ④9 may remove, under its own condition. A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate.
+     - A storage driver (OpenEBS LVM, or any other CSI driver) is removed in ④9 only if no protected object uses it at that time. While a protected PVC or PV of that driver remains, the driver and its StorageClass stay, and the gate shows why.
+     - On the development VM, the old test namespaces (`csi-test`, `topolvm-system`, …) are disposed of by their own sheet before ④. Production ⓪ shows which non-runner namespaces exist; they are protected, not cleaned up.
    - systemd: `systemctl list-unit-files 'issue16-*'` and `systemctl list-units --all 'issue16-*'` (supply, controller, observer, restore, storage-root timers/services);
    - node paths, **sizes only** (`du -sx`, never contents): `/etc/anxious-lookout/issue16`, `/var/lib/anxious-lookout/user-runners`, `/var/lib/anxious-lookout/issue16-d4`, `/var/lib/anxious-lookout/runner-rehearsal`;
    - containerd image refs for runner/broker images (`k3s ctr -n k8s.io images ls`).
 4. Database: `$K -n m2-hosting exec -i postgres-0 -c postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting < infra/hosting/issue124-removal-plan.sql > $W/live/plan.txt`. This is one read-only transaction. It prints:
    - `marker|`: must be `0011_ui_feedback`; anything else stops;
    - the counts 0012 will remove;
-   - the runner schemas, their owners and object counts;
+   - the runner schemas and their owners;
    - the three roles with their attributes;
    - **their login members**: these stay after 0012 and are dropped in ④;
-   - every shared dependency on the three roles, classified per database and role:
-     - **reviewed**: 0012 drops the object (anything in or on a runner schema, or the three dropped tables) or revokes exactly that ACL (`auth.accounts`/schema `auth` for the controller and observer roles; `auth.sessions`/schema `research` for the observer);
-     - **remaining**: everything else, listed one per line. That includes anything in another database or on shared objects.
-   - Reviewed dependencies are normal on a runner installation. **0012 refuses while anything remains**, so a `remaining|` line is resolved, by review, before the gate. `plan.txt` here is the survey; the gate uses the recount at Q (③6).
+   - then, from one SQL statement, lines that start with `reviewed|` or `remaining|`:
+     - `object|`: every object in a runner schema. The 11 tables 0012 drops, their indexes and `runner_rollout.move_image` are reviewed; anything else would make 0012's `DROP SCHEMA … RESTRICT` fail.
+     - `dep|`: every `pg_shdepend` row on the three roles, per database, role, type, class and object.
+     - `acl|`: every privilege the three roles hold (`aclexplode` of table, column, schema, function, type, default and database ACLs), with grant option and grantor. Reviewed are privileges on runner-schema objects or the three dropped tables, plus exactly 0012's revokes:
+       - controller and observer: `SELECT` on `auth.accounts`, `UPDATE (updated_at)` on it, `USAGE` on schema `auth`;
+       - observer: `SELECT (token_hash, account_id, expires_at)` on `auth.sessions`, `USAGE` on schema `research`.
+       Any other privilege or grant option is remaining, even on those objects.
+     - Last, `total|remaining|N` and `total|reviewed|N`.
+   - Reviewed lines are normal on a runner installation. **0012 refuses while anything remains**, so the plan must end with `total|remaining|0` (that line present, read as a value, never inferred from a grep that finds nothing). Anything remaining is resolved, by review, before the gate. `plan.txt` here is the survey; the gate uses the recount at Q (③6).
 
 ## ① Deployment patch, then ② image switch: one window
 
@@ -92,10 +99,11 @@ Production: this step needs the user's approval because it reads the live cluste
 4. Checks (new images, still 0011; the image serves 0011 and 0012):
    - `/api/version` shows the release SHA;
    - `/readyz` 200;
-   - the removed routes answer 404 to an anonymous GET. These are the paths the pre-#124 app served (`ops.issue124_candidate.REMOVED_ROUTES`):
-     - `/api/research/sessions` and `/api/research/codex/status`;
-     - `/api/research/post-proposals`, `/api/research/document-proposals` and `/api/research/documents/<id>/proposals`;
-     - `/api/internal/research/tools`.
+   - removed routes: `$K -n m2-hosting exec deploy/api -- python -B -m ops.issue124_candidate routes` must print `"pass": true`. It runs in the api Pod with that Pod's own settings and needs no database. It checks:
+     - every route #124 removed, with the method the pre-#124 app served it on (`REMOVED_ROUTES`: the sessions routes, `codex/status`, the post, document and per-document proposal routes and their POST actions, and `POST /api/internal/research/tools`), answers 404. That holds both through the `app.serve` gate and on the bare app, because the gate answers 404 for all of `/api/internal` and would hide a surviving callback route.
+     - The requests go straight into the app with the configured origin's scheme and Host, as the reviewed proxy delivers them, so the app's transport check (AuthTransport) runs unchanged. Plain HTTP to `127.0.0.1:8080` would get 503 on every research path in GitHub OAuth mode.
+     - two existing routes answer as controls: `GET …/relation-kinds` 200 and an anonymous `POST …/relations` 401. These prove the requests passed the transport check and reached routing.
+     - in the Pod's network namespace, something listens on 8080 and nothing on 8081 (the retired internal listener).
    - the human write as in ①4;
    - PAT as in ①4: production read and write succeed; development VM 404;
    - the web root 200 with no chatbot entry (front's check list).
@@ -153,7 +161,7 @@ Production stops here for one approval from the user via PM. The packet shows re
   - the 0012 counts;
   - the runner schemas and roles;
   - the login members;
-  - the classified dependencies, reviewed counts per role and **no `remaining|` line**;
+  - the classified objects, dependencies and privileges, ending in **`total|remaining|0`**;
 - every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
 
 Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that appears later and is not in the packet needs a new approval.
@@ -169,7 +177,7 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
 4. **Verify before writes resume.** api is still at 0 replicas, so nothing has written since Q.
    1. `python3 -I -B backend/ops/api_env_patch.py verify-pod $W/w2/api-new.json > $W/m/verify-pod.json`. This is the api Deployment's own patched template, with the same image, env, Secrets and probes. The Pod is labelled `app=hosting-ops`, so the reviewed PostgreSQL ingress admits it and the `hosting-api` Service does not select it. Its PVCs are read-only, `restartPolicy: Never`, and it stops after one hour.
    2. Apply it and wait for Ready. Readiness requires the 0012 schema: the image serves 0011 and 0012, and `/readyz` checks the marker.
-   3. `$K cp` the ③ `inventory.json` to its `/tmp`, then `exec issue124-verify -- python -B -m ops.issue124_candidate verify-live --marker 0012_remove_chatbot --inventory /tmp/inventory.json --release <release SHA>`. As the API role it checks the schema, readiness and the image inventory. Over the Pod's own port it checks `/readyz` 200, `/api/version` = the release, and the removed routes 404. It must print `"pass": true`.
+   3. `$K cp` the ③ `inventory.json` to its `/tmp`, then `exec issue124-verify -- python -B -m ops.issue124_candidate verify-live --marker 0012_remove_chatbot --inventory /tmp/inventory.json --release <release SHA>`. As the API role it checks the schema, readiness and the image inventory. Over the Pod's own port (plain HTTP; both paths are outside the transport check) it checks `/readyz` 200 and `/api/version` = the release. Then it runs the `routes` check of ②4 in this Pod: removed routes 404 with their old methods, controls, and no 8081 listener. It must print `"pass": true`.
    4. Delete the Pod.
    - A failure here is **before R**: switch to the ③ pair (below). Nothing was written.
 5. **Resume point R:** `scale deployment api --replicas=1`. Writes resume when that Pod is Ready. Record R. Then check at once, through the gateway:
@@ -207,6 +215,10 @@ Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this 
 6. ✗ Delete Secret `hosting-runner-pool-v2` and the runner/broker images. This ends R2, which is already impossible after 0012.
 7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. The gate decides between deleting without copying (default) and a private archive first. Never send their contents anywhere.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
+9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:
+   - no PVC or PV anywhere uses that driver or its StorageClasses;
+   - no backing volume of it (LVMVolume) remains.
+   - If a protected object still uses it, the driver stays. That is reported, not a failure. The gate packet shows the driver item with the ⓪ consumer list. A consumer that appears later stops this item.
 
 Keep all backups, the ③ pair and the candidate until PM closes #124.
 
@@ -216,6 +228,7 @@ Keep all backups, the ③ pair and the candidate until PM closes #124.
 - `infra/hosting/render-issue124-pod.sh` (`live` / `candidate` operator Pods) and `backend/ops/issue124_candidate.py`:
   - `check`: the candidate;
   - `verify-live`: the 0012 verify Pod;
+  - `routes`: removed routes, controls and listeners, in any API Pod;
   - `manifest` and `rowdiff`: standard library only.
 - `infra/hosting/issue124-table-hashes.sql` (per-table digests), `issue124-row-keys.sql` (per-row key and digest) and `issue124-removal-plan.sql` (what 0012 removes, with classified dependencies). All are read only.
 - Existing: `render-image-patch.sh`, `render-migration.sh` (`REVISION=0012_remove_chatbot`), `db-backup.sh`, `ops.post_image_inventory`, `app.restore_research`.

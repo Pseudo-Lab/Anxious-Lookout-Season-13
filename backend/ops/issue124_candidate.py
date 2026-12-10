@@ -13,7 +13,11 @@ rowdiff BEFORE AFTER
 verify-live --marker M --inventory FILE --release SHA [--base URL]
     (the unrouted verify Pod made from the api Deployment's own template, before writes resume) as that Pod's API
     role: validate_research == M and check_ready; image inventory equal to the saved one; over HTTP to the local
-    server: /readyz 200, /api/version names SHA, the removed chatbot routes answer 404.
+    server: /readyz 200, /api/version names SHA; then `routes`.
+routes
+    (any Pod of the API image, no database needed) the removed routes, with their old methods, answer 404 through
+    the app.serve gate and on the bare app; requests carry the configured origin's scheme and Host, so the app's
+    AuthTransport check runs unchanged; two existing routes answer as controls; nothing listens on 8081.
 Every command prints names, counts and hashes only and exits non-zero on any failure.
 """
 import argparse
@@ -25,11 +29,34 @@ import stat
 import sys
 
 API_ROLE = 'anxious_api'
-# The routes #124 removed (their paths before #124, b326d38): anonymous GETs must be 404 on the new image.
-REMOVED_ROUTES = ('/api/research/sessions', '/api/research/codex/status', '/api/research/post-proposals',
-                  '/api/research/document-proposals',
-                  '/api/research/documents/00000000-0000-4000-8000-000000000000/proposals',
-                  '/api/internal/research/tools')
+ID = '00000000-0000-4000-8000-000000000000'
+# The routes #124 removed, with the methods the pre-#124 app served them on (b326d38: conversations.py,
+# post_proposals.py, document_proposals.py, writing.py). Paths follow APP_BASE_PATH. Every one must be 404, both
+# through the app.serve gate and on the bare app (the gate answers 404 for the whole /api/internal prefix, so
+# only the bare app shows that the old tool callback route itself is gone).
+REMOVED_ROUTES = (
+    ('GET', '/api/research/codex/status'),
+    ('GET', '/api/research/sessions'),
+    ('POST', '/api/research/sessions'),
+    ('GET', f'/api/research/sessions/{ID}'),
+    ('DELETE', f'/api/research/sessions/{ID}'),
+    ('POST', f'/api/research/sessions/{ID}/messages'),
+    ('GET', f'/api/research/sessions/{ID}/events'),
+    ('POST', f'/api/research/sessions/{ID}/interrupt'),
+    ('GET', f'/api/research/sessions/{ID}/research-calls'),
+    ('GET', '/api/research/post-proposals'),
+    ('POST', f'/api/research/post-proposals/{ID}/accept'),
+    ('GET', '/api/research/document-proposals'),
+    ('POST', f'/api/research/document-proposals/{ID}/accept'),
+    ('GET', f'/api/research/documents/{ID}/proposals'),
+    ('POST', f'/api/research/documents/{ID}/proposals/{ID}/accept'),
+    ('POST', '/api/internal/research/tools'),
+)
+# Routes that exist, behind the same transport check: they show that the synthetic requests pass AuthTransport
+# (a refused transport is 503 for every path) and reach routing. Neither touches the database.
+CONTROL_ROUTES = (('GET', '/api/research/relation-kinds', 200), ('POST', '/api/research/relations', 401))
+PUBLIC_PORT, RETIRED_INTERNAL_PORT = 8080, 8081
+
 
 
 def candidate_urls(admin_url, password, database):
@@ -150,6 +177,89 @@ def rowdiff(before_path, after_path):
     return result
 
 
+def asgi_status(app, method, path, origin):
+    """One request straight into an ASGI app, as the reviewed proxy delivers it: the scheme and Host of the
+    configured origin, an Origin header, no cookie. The app's AuthTransport check runs unchanged."""
+    import asyncio
+    from urllib.parse import urlsplit
+    parts = urlsplit(origin)
+    body = b'{}' if method in {'POST', 'PUT', 'PATCH'} else b''
+    scope = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': method,
+             'scheme': parts.scheme, 'path': path, 'raw_path': path.encode(), 'root_path': '', 'query_string': b'',
+             'headers': [(b'host', parts.netloc.encode()), (b'origin', origin.encode()),
+                         (b'content-type', b'application/json'), (b'content-length', str(len(body)).encode())],
+             'client': ('127.0.0.1', 50000),
+             'server': (parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80))}
+    pending = [{'type': 'http.request', 'body': body, 'more_body': False}]
+    starts = []
+
+    async def receive():
+        return pending.pop() if pending else {'type': 'http.disconnect'}
+
+    async def send(message):
+        if message['type'] == 'http.response.start':
+            starts.append(message['status'])
+
+    async def run():
+        await asyncio.wait_for(app(scope, receive, send), 10)
+    asyncio.run(run())
+    if len(starts) != 1:
+        raise RuntimeError(f'{method} {path}: no single response')
+    return starts[0]
+
+
+def route_problems(app, served, base_path, origin):
+    """Names of the failed route checks; empty when every removed route is 404 and the controls answer."""
+    problems = []
+    for method, path in REMOVED_ROUTES:
+        for name, target in (('gated', served), ('app', app)):
+            code = asgi_status(target, method, base_path + path, origin)
+            if code != 404:
+                problems.append(f'{name} {method} {path} {code}')
+    for method, path, expected in CONTROL_ROUTES:
+        code = asgi_status(served, method, base_path + path, origin)
+        if code != expected:
+            problems.append(f'control {method} {path} {code}')
+    return problems
+
+
+def listening_ports(tables=('/proc/net/tcp', '/proc/net/tcp6')):
+    """TCP ports in LISTEN state in this network namespace (the Pod's). Only a missing IPv6 table is allowed."""
+    ports = set()
+    for name in tables:
+        try:
+            source = open(name)
+        except FileNotFoundError:
+            if name.endswith('6'):  # no IPv6 in this namespace
+                continue
+            raise
+        with source:
+            next(source)
+            for line in source:
+                fields = line.split()
+                if fields[3] == '0A':
+                    ports.add(int(fields[1].rsplit(':', 1)[1], 16))
+    return ports
+
+
+def routes():
+    """In the API image, with the Pod's own settings: removed routes, controls, and the listeners."""
+    from app.main import create_app
+    from app.serve import gate
+    from app.settings import Settings
+    settings = Settings.load()
+    app = create_app(settings)
+    problems = route_problems(app, gate(app, settings.base_path), settings.base_path, settings.origin)
+    ports = listening_ports()
+    if PUBLIC_PORT not in ports:
+        problems.append(f'no listener on {PUBLIC_PORT}')
+    if RETIRED_INTERNAL_PORT in ports:
+        problems.append(f'listener on {RETIRED_INTERNAL_PORT}')
+    if problems:
+        raise RuntimeError('Route check failed: ' + '; '.join(problems))
+    return {'removed_routes_404': len(REMOVED_ROUTES), 'controls': len(CONTROL_ROUTES), 'listener_8081': False}
+
+
 def verify_live(marker, inventory_path, release, base):
     import urllib.error
     import urllib.request
@@ -165,9 +275,11 @@ def verify_live(marker, inventory_path, release, base):
     finally:
         engine.dispose()
 
-    # Like app.probe: no proxy from the environment. /readyz is at the root; the API routes follow APP_BASE_PATH.
+    # Like app.probe: no proxy from the environment. /readyz and /api/version are outside AuthTransport's
+    # protected prefixes, so plain HTTP to the local listener reaches them; the removed routes are checked by routes().
+    from app.settings import Settings
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    prefix = os.environ.get('APP_BASE_PATH', '')
+    prefix = Settings.load().base_path
 
     def status(path):
         try:
@@ -181,10 +293,7 @@ def verify_live(marker, inventory_path, release, base):
     code, body = status(prefix + '/api/version')
     if code != 200 or json.loads(body).get('sha') != release:
         raise RuntimeError('/api/version does not name the release')
-    wrong = [path for path in REMOVED_ROUTES if status(prefix + path)[0] != 404]
-    if wrong:
-        raise RuntimeError('Removed routes answer: ' + ','.join(wrong))
-    return {'pass': True, 'marker': marker, 'images': images, 'release': release, 'removed_routes_404': len(REMOVED_ROUTES)}
+    return {'pass': True, 'marker': marker, 'images': images, 'release': release, **routes()}
 
 
 def main(argv=None):
@@ -205,6 +314,7 @@ def main(argv=None):
     four.add_argument('--inventory', required=True)
     four.add_argument('--release', required=True)
     four.add_argument('--base', default='http://127.0.0.1:8080')
+    commands.add_parser('routes')
     args = parser.parse_args(argv)
     if args.command == 'check':
         print(json.dumps(check(args.database, args.marker, args.inventory), sort_keys=True))
@@ -213,6 +323,8 @@ def main(argv=None):
             print(line)
     elif args.command == 'rowdiff':
         print(json.dumps(rowdiff(args.before, args.after), sort_keys=True))
+    elif args.command == 'routes':
+        print(json.dumps({'pass': True, **routes()}, sort_keys=True))
     else:
         if not re.fullmatch(r'[0-9a-f]{40}', args.release):
             raise ValueError('--release is the full release SHA')

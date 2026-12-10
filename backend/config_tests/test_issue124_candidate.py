@@ -81,12 +81,72 @@ def test_rowdiff_counts_deletions_and_untimestamped_changes(tmp_path):
             rowdiff(str(before), str(after))
 
 
-def test_removed_routes_are_the_paths_before_124():
-    """review B5 r1 major: the proposal and chatbot paths the pre-#124 app served (b326d38)."""
-    assert set(REMOVED_ROUTES) == {
-        '/api/research/sessions', '/api/research/codex/status', '/api/research/post-proposals',
-        '/api/research/document-proposals', '/api/research/documents/00000000-0000-4000-8000-000000000000/proposals',
-        '/api/internal/research/tools'}
+def api_settings(**changes):
+    from app.settings import Settings
+    value = dict(database_url='postgresql+psycopg://unused:unused@127.0.0.1:1/unused', origin='https://m2.example.invalid',
+                 oauth_mode='github', client_id='unused', client_secret='unused', transaction_key='A' * 43 + '=',
+                 authorize_url='https://github.invalid/authorize', token_url='https://github.invalid/token',
+                 user_url='https://github.invalid/user', trusted_proxy_cidrs=('10.42.0.0/16',))
+    value.update(changes)
+    return Settings(**value)
+
+
+@pytest.mark.parametrize('base_path', ['', '/m2'])
+def test_removed_routes_are_404_through_the_real_transport(base_path):
+    """review B5 r2 blocker: GitHub OAuth mode, HTTPS origin; the transport check is passed, not disabled."""
+    from app.main import create_app
+    from app.serve import gate
+    from ops.issue124_candidate import CONTROL_ROUTES, asgi_status, route_problems
+    config = api_settings(base_path=base_path)
+    app = create_app(config)
+    assert route_problems(app, gate(app, base_path), base_path, config.origin) == []
+    # A plain-HTTP origin, as 127.0.0.1:8080 is, is refused by the transport check: every research path is 503.
+    assert asgi_status(app, 'GET', base_path + CONTROL_ROUTES[0][1], 'http://127.0.0.1:8080') == 503
+
+
+def test_route_check_names_a_surviving_route_and_the_gate_masking():
+    from app.main import create_app
+    from app.serve import gate
+    from ops.issue124_candidate import route_problems
+    config = api_settings()
+    app = create_app(config)
+
+    @app.post('/api/research/sessions')
+    def survivor():
+        return {}
+
+    @app.post('/api/internal/research/tools')
+    def callback():
+        return {}
+    problems = route_problems(app, gate(app, ''), '', config.origin)
+    assert 'gated POST /api/research/sessions 200' in problems and 'app POST /api/research/sessions 200' in problems
+    # The gate hides the internal route; only the bare app shows it.
+    assert 'app POST /api/internal/research/tools 200' in problems
+    assert not any(p.startswith('gated POST /api/internal') for p in problems)
+
+
+def test_old_methods_and_paths_from_b326d38():
+    """review B5 r2 major: the tool callback was POST; proposal actions were POST."""
+    methods = dict(((m, p) , m) for m, p in REMOVED_ROUTES)
+    assert ('POST', '/api/internal/research/tools') in methods
+    assert ('GET', '/api/research/codex/status') in methods
+    assert {m for m, _ in REMOVED_ROUTES} == {'GET', 'POST', 'DELETE'}
+    assert all(path.startswith('/api/') for _, path in REMOVED_ROUTES)
+
+
+def test_listening_ports(tmp_path):
+    from ops.issue124_candidate import listening_ports
+    header = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+    tcp = tmp_path / 'tcp'
+    tcp.write_text(header + '   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10001 0 1\n'
+                            '   1: 0100007F:1F91 0100007F:9C40 01 00000000:00000000 00:00000000 00000000 10001 0 2\n')
+    tcp6 = tmp_path / 'tcp6'
+    tcp6.write_text(header + '   0: 00000000000000000000000000000000:1F91 00000000000000000000000000000000:0000 0A 0 0 0 0 0 0\n')
+    assert listening_ports((str(tcp),)) == {8080}  # 8081 there is an established connection, not a listener
+    assert listening_ports((str(tcp), str(tcp6))) == {8080, 8081}
+    assert listening_ports((str(tcp), str(tmp_path / 'missing6'))) == {8080}
+    with pytest.raises(OSError):
+        listening_ports((str(tmp_path / 'missing'),))
 
 
 def test_cli_subcommands(tmp_path, capsys):
