@@ -85,7 +85,11 @@ WITH roles AS (
   SELECT c.oid FROM pg_class c
    WHERE c.oid IN (SELECT oid FROM dropped_tables) OR c.relnamespace IN (SELECT oid FROM runner_schemas)
       OR c.oid IN (SELECT t.reltoastrelid FROM pg_class t WHERE t.oid IN (SELECT oid FROM dropped_tables))
-      OR c.oid IN (SELECT i.indexrelid FROM pg_index i WHERE i.indrelid IN (SELECT oid FROM dropped_tables))
+      -- indexes of the dropped tables and of their TOAST tables (the TOAST index depends on chunk_id, chunk_seq)
+      OR c.oid IN (SELECT i.indexrelid FROM pg_index i
+                    WHERE i.indrelid IN (SELECT oid FROM dropped_tables)
+                       OR i.indrelid IN (SELECT t.reltoastrelid FROM pg_class t
+                                          WHERE t.oid IN (SELECT oid FROM dropped_tables) AND t.reltoastrelid <> 0))
       -- sequences owned by a dropped table's column (serial: automatic, identity: internal) go with it
       OR (c.relkind = 'S' AND c.oid IN (SELECT d.objid FROM pg_depend d
                                          WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
