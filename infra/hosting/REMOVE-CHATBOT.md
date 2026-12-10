@@ -51,9 +51,17 @@ Production: this step needs the user's approval because it reads the live cluste
    - namespaces `codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker` (`get ns --ignore-not-found`), and per namespace `get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ciliumnetworkpolicy -o name`;
    - **Cluster-scoped, by kind and by reference to the runner namespaces, not by name.** A name filter over a few kinds missed the runner's admission policy on the development VM, and it matched other drivers' roles (TopoLVM's `*-runner` ClusterRoles).
      - `get clusterrolebinding -o json`: every binding with a subject in a runner namespace, plus the ClusterRole it binds.
+     - **Users of each candidate ClusterRole:** `get rolebinding -A -o json` and `get clusterrolebinding -o json`, every binding whose `roleRef` names it.
+       - A ClusterRole is on the list only if every binding that uses it is itself on the list. A RoleBinding in a runner namespace goes with its namespace in ④3.
+       - A ClusterRole with any other user is kept, and the packet shows that user.
      - `get validatingadmissionpolicy,validatingadmissionpolicybinding,validatingwebhookconfiguration,mutatingwebhookconfiguration,ciliumclusterwidenetworkpolicy -o json`: every object whose spec names a runner namespace, such as a namespace selector, match resources or a webhook Service.
+     - **Admission scope, not only references.** A webhook's backend Service namespace says where it runs, not what it applies to. For each candidate, record its scope:
+       - for a policy: its `matchConstraints` and **every** binding whose `policyName` names it, each with its `matchResources`, namespace and object selectors, and `validationActions`;
+       - for a webhook configuration: each webhook's `rules`, `namespaceSelector`, `objectSelector` and `failurePolicy`;
+       - for a cluster-wide network policy: its endpoint selector.
+       - An object is on the list only if that scope selects runner namespaces alone. Any object (or a binding of it) that also applies elsewhere, or whose scope cannot be read as runner-only (an empty selector, for example), is kept and shown apart.
      - Name matches (`runner`, `broker`, `codex`, `issue16`) on `clusterrole,clusterrolebinding` without such a reference are printed **apart, as review candidates**. Review decides each from its source (for example, the repo renderer that wrote it) and its subjects.
-     - The gate packet's ④5 is an explicit list of kind and name, each with its reason (subject namespace, reference, or reviewed source). Another component's object is never in it.
+     - The gate packet's ④5 is an explicit list of kind and name, each with its reason: subject namespace, reference, or reviewed source. For a ClusterRole the reason includes its users; for an admission or network policy object, its scope. Another component's object is never in it.
    - **Volumes (OpenEBS and any other CSI or static PV):**
      - `get pv -o json`, listing each PV's name, `claimRef` namespace/name/**UID**, storageClass, reclaimPolicy, phase, capacity, CSI driver and **`volumeHandle`**;
      - `-n openebs get lvmvolumes.local.openebs.io -o json` (names, owner node, size), if that CRD exists;
@@ -66,9 +74,10 @@ Production: this step needs the user's approval because it reads the live cluste
    - systemd: `systemctl list-unit-files 'issue16-*'` and `systemctl list-units --all 'issue16-*'` (supply, controller, observer, restore, storage-root timers/services);
    - systemd dependencies: `systemctl show k3s.service -p Requires,After,DropInPaths`, and for each `issue16-*` unit `-p ActiveState,SubState,MainPID,RequiredBy`. The runner installer wrote the drop-in `/etc/systemd/system/k3s.service.d/issue16.conf` (`Requires=` and `After=issue16-restore.service`), and `issue16-restore.service` requires `issue16-storage-root.service`. **Stopping either of those two stops k3s**, because systemd stops a unit when a unit it requires is stopped. Record whether the drop-in is there, its sha256 and its owner/mode (never edited here), and the two units' state. ③ and ④ depend on it.
    - node paths, **sizes only** (`du -sx`, never contents): `/etc/anxious-lookout/issue16`, `/var/lib/anxious-lookout/user-runners`, `/var/lib/anxious-lookout/issue16-d4`, `/var/lib/anxious-lookout/runner-rehearsal`;
-   - containerd image refs (`k3s ctr -n k8s.io images ls`), and the images every workload in every namespace uses: Pod, Deployment, StatefulSet, DaemonSet, Job and CronJob `spec` images, plus Pod `imageID`s.
-     - The gate packet's ④6 is an explicit list of refs: the images the runner/broker workloads use, plus runner/broker image refs that no workload uses.
-     - Never in ④6: an image that an api, web or ops object uses, or one of the ⓪0 rollback images, the pre-① api and web images that the ③ pair needs (even when a runner workload also runs it).
+   - containerd image refs with the digest each points to (`k3s ctr -n k8s.io images ls`: REF and DIGEST), and the images every workload in every namespace uses: Pod, Deployment, StatefulSet, DaemonSet, Job and CronJob `spec` images, plus Pod `imageID`s.
+     - **Usage is matched by digest, not by ref.** Each `spec` image and `imageID` is resolved to its digest through this listing (a `@sha256:` reference is its own digest). Every ref that points to a used digest counts as used, whatever its tag.
+     - The gate packet's ④6 is an explicit list of **ref → digest** pairs: the digests the runner/broker workloads use, plus runner/broker refs whose digest nothing else uses.
+     - Never in ④6: a digest that an api, web or ops object uses, or one of the rollback digests ⓪1 records (the current api and web Pod `imageID`s, which the ③ pair needs) — even when a runner workload also runs it. Any ref pointing to such a digest stays.
 4. Database: `$K -n m2-hosting exec -i postgres-0 -c postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting < infra/hosting/issue124-removal-plan.sql > $W/live/plan.txt`. This is one read-only transaction. It prints:
    - `marker|`: must be `0011_ui_feedback`; anything else stops;
    - the counts 0012 will remove;
@@ -177,7 +186,7 @@ Production stops here for one approval from the user via PM. The packet shows re
   - the login members;
   - the classified objects, dependencies and privileges, ending in **`total|remaining|0`**;
 - every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
-- ④5 and ④6 as explicit lists from ⓪3 (kind and name; image refs), never as a name search. Name matches that are not on the list are shown apart as not approved.
+- ④5 and ④6 as explicit lists from ⓪3 (kind and name with users or scope; image ref → digest), never as a name search. Name matches that are not on the list are shown apart as not approved.
 
 Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that appears later and is not in the packet needs a new approval.
 
@@ -237,10 +246,18 @@ Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this 
    - that no `m2-hosting` claim or PV appears in the list.
    Any difference, or a failed lookup, stops. A `Delete` PV and its backing volume go with the namespace, which is why they are in the packet.
 4. ✗ After that, delete the `Retain` PVs left from those namespaces' claims, and their backing volumes. Check each one again first: it is `Released` with the recorded claim UID, no PVC or Pod anywhere refers to it, and it is not claimed from `m2-hosting`. Then delete it explicitly.
-5. ✗ Delete exactly the cluster-scoped objects on the gate packet's ④5 list (RBAC, admission policies and their bindings, webhooks, cluster-wide network policies), and nothing else. **Immediately before**, read each one again by kind and name, and with it the reference the packet gives as its reason (binding subjects, or the runner namespace its spec names).
-   - A missing object, a changed reference, a reference now also to a non-runner namespace, or a failed lookup stops this item.
+5. ✗ Delete exactly the cluster-scoped objects on the gate packet's ④5 list (RBAC, admission policies and their bindings, webhooks, cluster-wide network policies), and nothing else. **Immediately before**, read each one again by kind and name, with what the packet gives as its reason:
+   - binding subjects, or the runner namespace its spec names;
+   - for a ClusterRole, every RoleBinding and ClusterRoleBinding whose `roleRef` names it;
+   - for a policy or webhook, its scope and every binding of the policy.
+   - A missing object, a changed reference, a new user or binding not on the list, a scope that now also selects something outside the runner namespaces, or a failed lookup stops this item.
    - An object found now that is not on the list is reported, not deleted. It needs a new approval.
-6. ✗ Delete Secret `hosting-runner-pool-v2` and exactly the image refs on the gate packet's ④6 list. **Immediately before**, read the images every workload uses, as in ⓪3. If any Pod or workload outside the ④3 namespaces uses a listed image, or the lookup fails, that image stops. This ends R2, which is already impossible after 0012.
+6. ✗ Delete Secret `hosting-runner-pool-v2` and exactly the image refs on the gate packet's ④6 list. **Immediately before**, read the ref → digest listing and the images every workload uses, as in ⓪3. A ref stops (it is not deleted) if:
+   - it now points to another digest than the packet's;
+   - its digest is a rollback digest from ⓪1, or is used by an api, web or ops object;
+   - any Pod `imageID` or workload image outside the ④3 namespaces resolves to its digest, through any ref or tag;
+   - or the lookup fails.
+   This ends R2, which is already impossible after 0012.
 7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. The gate decides between deleting without copying (default) and a private archive first. Never send their contents anywhere.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
 9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:
