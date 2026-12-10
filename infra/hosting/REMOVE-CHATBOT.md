@@ -22,6 +22,12 @@ Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → ch
 
 Production: this step needs the user's approval because it reads the live cluster and database, even though it changes nothing. Save every output under `$W/live/`.
 
+0. **Baseline (production):** the runbook is written for the state recorded at the #119 release (2026-11-29 08:11–08:13Z, PM). The look must show all of:
+   - main `b326d38` (PR #120) as the api and web `/api/version` / release SHA;
+   - research marker `0011_ui_feedback`;
+   - the api runtime image `sha256:bc8faf7a851df80ae0629a15068b75032f47e5fac0af229a7c06c552737764a5`, in both the `api` container and the initContainer `runner-pool-input`;
+   - the web image `sha256:3e5811856ee6f9c8707f7f058a136046b9db91f01ec62fd7779c961773ffcbba`.
+   **Any difference stops the run and is reported:** a different image or marker means a different rollback target and a different 0012 start. The development VM reaches the same start with its baseline step B0 (images built from `b326d38`, then 0011).
 1. Objects:
    - `$K -n m2-hosting get deployment api -o json` → `api-before.json`; the same for `web` → `web-before.json`.
    - `get configmap hosting-config -o json` → `hosting-config.json`.
