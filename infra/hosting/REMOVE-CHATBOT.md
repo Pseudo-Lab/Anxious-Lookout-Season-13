@@ -127,7 +127,7 @@ The old image accepts only research revision `0011_ui_feedback`, so these exist 
 Writers stay stopped from the start of ③ until the resume point.
 
 1. **Stop every writer:**
-   - runner writers: the batch units, `issue16-{controller,observer,supply}`. Before the first stop, run the stop-path check of ④1.2 on these six. Every unit their `RequiredBy`/`RequisiteOf`/`BoundBy`/`ConsistsOf` name must be one of the six; anything else, or a failed read, stops. Then `systemctl stop` their timers, then their services. Then `systemctl is-active` reports `inactive` for those six, including `issue16-controller.timer` and `issue16-controller.service`.
+   - runner writers: the batch units, `issue16-{controller,observer,supply}`. Before the first stop, run the stop-path check of ④1.2 on these six. Every unit their `RequiredBy`/`RequisiteOf`/`BoundBy`/`ConsistsOf`/`PropagatesStopTo` name must be one of the six; anything else, or a failed read, stops. Then `systemctl stop` their timers, then their services. Then `systemctl is-active` reports `inactive` for those six, including `issue16-controller.timer` and `issue16-controller.service`.
      - **Never stop `issue16-restore.service` or `issue16-storage-root.service` here.** While ⓪ shows k3s requiring restore, stopping either one stops k3s, and with it PostgreSQL and the site.
      - They are not writers. They are boot-order oneshots (`RemainAfterExit=yes`) that ran before k3s started, and the restore container has `--network=none`. ③ records them as `active`/`exited` with `MainPID=0`; any other state stops.
      - All units stay installed until ④1.
@@ -212,12 +212,13 @@ Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this 
    1. **The drop-in now against ⓪, always.** Read whether `/etc/systemd/system/k3s.service.d/issue16.conf` exists now, and its sha256. That must equal what ⓪ recorded: absent then and absent now, or present then and present now with the same sha256. Any difference, or a failed read, stops.
       - If present, remove it and run `systemctl daemon-reload`.
       - Either way, `systemctl show k3s.service -p Requires,DropInPaths` must not name `issue16-restore.service` or the drop-in, and k3s must be `active`.
-   2. **No stop path to anything outside the set, read now, before any stop.** systemd carries a stop to a unit that names the stopped unit in `Requires=`, `Requisite=`, `BindsTo=` or `PartOf=`. For each `issue16-*` unit from ⓪, read `systemctl show <unit> -p RequiredBy,RequisiteOf,BoundBy,ConsistsOf`.
+   2. **No stop path to anything outside the set, read now, before any stop.** systemd carries a stop to a unit that names the stopped unit in `Requires=`, `Requisite=`, `BindsTo=` or `PartOf=`. It also carries a stop along `PropagatesStopTo=` set on the stopped unit, or `StopPropagatedFrom=` set on the other unit; systemd stores both as the stopped unit's `PropagatesStopTo`. For each `issue16-*` unit from ⓪, read `systemctl show <unit> -p RequiredBy,RequisiteOf,BoundBy,ConsistsOf,PropagatesStopTo`.
       - Every unit those properties name must itself be an `issue16-*` unit from the ⓪ list. Then a stop stays inside the set, at any depth.
       - Any other unit (`k3s.service`, `docker.service`, …), a unit not in the ⓪ list, or a failed read stops before any unit is touched. This holds whatever item 1 found: a requirement from somewhere other than the drop-in stops here too.
       - Record k3s's `MainPID`.
    3. Disable and stop all `issue16-*` units. k3s is `active` with the same `MainPID` after each stop, and the node is still Ready.
-   4. Remove the unit files and run `daemon-reload`. Then run `systemctl reset-failed` **naming only the `issue16-*` units from ⓪**: without names it would clear every other unit's failed state and restart counters on the host. `list-unit-files 'issue16-*'` must be empty.
+   4. Still before the files go, the units are loaded: `systemctl is-failed` on each ⓪ `issue16-*` unit. Only for the ones that report `failed`, run `systemctl reset-failed <those names>`. Never run it without names: that would clear every other unit's failed state and restart counters on the host. After the files are removed and `daemon-reload` has run, an inactive unit is unloaded and naming it would fail.
+   5. Remove the unit files and run `daemon-reload`. `list-unit-files 'issue16-*'` must be empty.
    - A unit removed while the drop-in remains would leave k3s requiring a missing unit, and k3s would then fail to start at the next boot.
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, whichever exist). **Immediately before**, read again and compare with the gate packet:
