@@ -71,6 +71,9 @@ Production: this step needs the user's approval because it reads the live cluste
      - **Protected objects:** `m2-hosting` and every other namespace that is not a runner namespace (`kube-system`, `cilium-secrets`, `default`, …), with all their PVCs, the PVs those claims are bound to, and those PVs' backing volumes. ⓪ records them as a list (namespace, PVC UID, PV, class, driver, reclaim policy), and this runbook never deletes any of them. The one exception is the namespace of a storage driver installed for the runner (`openebs`), which only ④9 may remove, under its own condition. A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate.
      - A storage driver (OpenEBS LVM, or any other CSI driver) is removed in ④9 only if no protected object uses it at that time. While a protected PVC or PV of that driver remains, the driver and its StorageClass stay, and the gate shows why.
      - On the development VM, the old test namespaces (`csi-test`, `topolvm-system`, …) are disposed of by their own sheet before ④. Production ⓪ shows which non-runner namespaces exist; they are protected, not cleaned up.
+   - **API discovery:** `get apiservice -o json`, recording each APIService's name and its `Available` condition (status and reason).
+     - A deleted namespace finishes only when every API group can be discovered. While one APIService is unavailable, every namespace deleted in ④3 stays `Terminating`, even after its content is gone.
+     - `infra/k3s/PARITY.md` records `v1beta1.metrics.k8s.io` `Available=False (MissingEndpoints)` on both sides: production read 2026-11-01, and on the development VM two test namespaces have been stuck since October. metrics-server cannot reach the kubelet port, and #13 grants no TCP 10250.
    - systemd: `systemctl list-unit-files 'issue16-*'` and `systemctl list-units --all 'issue16-*'` (supply, controller, observer, restore, storage-root timers/services);
    - systemd dependencies: `systemctl show k3s.service -p Requires,After,DropInPaths`, and for each `issue16-*` unit `-p ActiveState,SubState,MainPID,RequiredBy`. The runner installer wrote the drop-in `/etc/systemd/system/k3s.service.d/issue16.conf` (`Requires=` and `After=issue16-restore.service`), and `issue16-restore.service` requires `issue16-storage-root.service`. **Stopping either of those two stops k3s**, because systemd stops a unit when a unit it requires is stopped. Record whether the drop-in is there, its sha256 and its owner/mode (never edited here), and the two units' state. ③ and ④ depend on it.
    - node paths, **sizes only** (`du -sx`, never contents): `/etc/anxious-lookout/issue16`, `/var/lib/anxious-lookout/user-runners`, `/var/lib/anxious-lookout/issue16-d4`, `/var/lib/anxious-lookout/runner-rehearsal`;
@@ -187,6 +190,11 @@ Production stops here for one approval from the user via PM. The packet shows re
   - the classified objects, dependencies and privileges, ending in **`total|remaining|0`**;
 - every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
 - ④5 and ④6 as explicit lists from ⓪3 (kind and name with users or scope; image ref → digest), never as a name search. Name matches that are not on the list are shown apart as not approved.
+- every APIService ⓪3 found not `Available`, with its reason. ④3 cannot finish while one is.
+  - **How ④3's namespaces may finish is a user decision in the packet.** This runbook does not choose it, and whatever is chosen runs only as the user decides.
+  - Recorded so far:
+    - a TCP 10250 grant to the pod network conflicts with the #13 decision (`infra/k3s/README.md`, `PARITY.md`);
+    - for #61 the user chose to finalize one namespace only once its content was proven gone, pinned to its UID (`issue61/w1c-finalize-ns.py`, decision of 2026-11-02).
 
 Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that appears later and is not in the packet needs a new approval.
 
@@ -241,6 +249,7 @@ Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this 
    - A unit removed while the drop-in remains would leave k3s requiring a missing unit, and k3s would then fail to start at the next boot.
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, whichever exist). **Immediately before**, read again and compare with the gate packet:
+   - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else;
    - each PVC's UID → PV → reclaimPolicy → `volumeHandle` → LVMVolume (or other backing);
    - every Pod in every namespace that mounts one of those PVCs: only Pods of the namespace being deleted;
    - that no `m2-hosting` claim or PV appears in the list.
