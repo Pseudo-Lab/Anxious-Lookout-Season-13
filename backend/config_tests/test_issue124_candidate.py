@@ -126,12 +126,30 @@ def test_route_check_names_a_surviving_route_and_the_gate_masking():
 
 
 def test_old_methods_and_paths_from_b326d38():
-    """review B5 r2 major: the tool callback was POST; proposal actions were POST."""
-    methods = dict(((m, p) , m) for m, p in REMOVED_ROUTES)
-    assert ('POST', '/api/internal/research/tools') in methods
-    assert ('GET', '/api/research/codex/status') in methods
-    assert {m for m, _ in REMOVED_ROUTES} == {'GET', 'POST', 'DELETE'}
-    assert all(path.startswith('/api/') for _, path in REMOVED_ROUTES)
+    """review B5 r2/r3 majors: every route the pre-#124 app registered for the chatbot and proposals, with its method
+    (b326d38: conversations.py 597-904, post_proposals.py 254-284, document_proposals.py 61-80, writing.py 288-307)."""
+    i = '{i}'
+    expected = {
+        ('GET', '/api/research/codex/status'),
+        ('GET', '/api/research/sessions'), ('POST', '/api/research/sessions'),
+        ('GET', f'/api/research/sessions/{i}'), ('DELETE', f'/api/research/sessions/{i}'),
+        ('GET', f'/api/research/sessions/{i}/items/{i}'), ('POST', f'/api/research/sessions/{i}/messages'),
+        ('GET', f'/api/research/sessions/{i}/events'), ('POST', f'/api/research/sessions/{i}/interrupt'),
+        ('POST', f'/api/research/sessions/{i}/restore'), ('GET', f'/api/research/sessions/{i}/research-calls'),
+        ('POST', '/api/internal/research/tools'),
+        ('GET', '/api/research/post-proposals'), ('GET', f'/api/research/post-proposals/{i}'),
+        ('POST', f'/api/research/post-proposals/{i}/accept'), ('POST', f'/api/research/post-proposals/{i}/comparison'),
+        ('POST', f'/api/research/post-proposals/{i}/discard'),
+        ('GET', '/api/research/document-proposals'), ('GET', f'/api/research/document-proposals/{i}'),
+        ('POST', f'/api/research/document-proposals/{i}/accept'), ('POST', f'/api/research/document-proposals/{i}/discard'),
+        ('GET', f'/api/research/documents/{i}/proposals'), ('GET', f'/api/research/documents/{i}/proposals/{i}'),
+        ('POST', f'/api/research/documents/{i}/proposals/{i}/accept'),
+        ('POST', f'/api/research/documents/{i}/proposals/{i}/discard'),
+    }
+    from ops.issue124_candidate import ID
+    got = {(method, path.replace(ID, i)) for method, path in REMOVED_ROUTES}
+    assert len(REMOVED_ROUTES) == len(got) == 25
+    assert got == expected
 
 
 def test_listening_ports(tmp_path):

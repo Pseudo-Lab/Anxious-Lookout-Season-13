@@ -27,6 +27,9 @@ SELECT 'member|' || r.rolname::text || '|' || m.rolname::text || '|login=' || m.
 -- "total|remaining|0". Reviewed means exactly what db/research_0012_remove_chatbot.sql removes:
 --   object|  every object in a runner schema: the 11 tables 0012 drops, their indexes and the one function it drops
 --            are reviewed; anything else there makes its DROP SCHEMA ... RESTRICT fail.
+--   depender|  always remaining: an object 0012 does not remove (any schema) that depends, normally or
+--            automatically, on one it removes: a foreign key, view, default, function or column type on a dropped
+--            table, a runner object or their types. 0012's RESTRICT drops fail on it.
 --   dep|     every pg_shdepend row on the three roles (per database, role, type, class, object, with a count):
 --            ACL or owner rows on runner-schema objects or the three dropped research tables, and ACL rows on the
 --            four objects 0012 revokes from. Another database, shared objects, default privileges, policies:
@@ -64,10 +67,10 @@ WITH roles AS (
   UNION ALL
   SELECT CASE
            WHEN n.nspname = 'runner_rollout' AND p.proname = 'move_image'
-                AND p.proargtypes::oid[]::regtype[]::text = '{uuid,uuid,jsonb,text}' THEN 'reviewed'
+                AND p.oid = to_regprocedure('runner_rollout.move_image(uuid,uuid,jsonb,text)') THEN 'reviewed'
            ELSE 'remaining'
          END,
-         'object|' || n.nspname::text || '.' || p.proname::text || '|function=' || p.proargtypes::oid[]::regtype[]::text
+         'object|' || n.nspname::text || '.' || p.proname::text || '|function(' || pg_get_function_identity_arguments(p.oid) || ')'
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE p.pronamespace IN (SELECT oid FROM runner_schemas)
   UNION ALL
@@ -76,7 +79,58 @@ WITH roles AS (
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
    WHERE t.typnamespace IN (SELECT oid FROM runner_schemas) AND t.typrelid = 0
      AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.oid = t.typelem AND e.typrelid <> 0)
+), drop_classes AS (
+  -- Every relation 0012 removes: the dropped tables and everything in a runner schema (their indexes, TOAST
+  -- tables and sequences; anything else there is already a remaining object line).
+  SELECT c.oid FROM pg_class c
+   WHERE c.oid IN (SELECT oid FROM dropped_tables) OR c.relnamespace IN (SELECT oid FROM runner_schemas)
+      OR c.oid IN (SELECT t.reltoastrelid FROM pg_class t WHERE t.oid IN (SELECT oid FROM dropped_tables))
+      OR c.oid IN (SELECT i.indexrelid FROM pg_index i WHERE i.indrelid IN (SELECT oid FROM dropped_tables))
+      -- sequences owned by a dropped table's column (serial: automatic, identity: internal) go with it
+      OR (c.relkind = 'S' AND c.oid IN (SELECT d.objid FROM pg_depend d
+                                         WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+                                           AND d.refobjid IN (SELECT oid FROM dropped_tables) AND d.deptype IN ('a', 'i')))
+), drop_types AS (
+  SELECT t.oid FROM pg_type t
+   WHERE t.typnamespace IN (SELECT oid FROM runner_schemas) OR t.typrelid IN (SELECT oid FROM drop_classes)
+      OR t.typelem IN (SELECT e.oid FROM pg_type e WHERE e.typrelid IN (SELECT oid FROM drop_classes))
+), drop_refs AS (
+  SELECT 'pg_class'::regclass AS classid, oid FROM drop_classes
+  UNION ALL SELECT 'pg_type'::regclass, oid FROM drop_types
+  UNION ALL SELECT 'pg_namespace'::regclass, oid FROM runner_schemas
+  UNION ALL SELECT 'pg_proc'::regclass, p.oid FROM pg_proc p WHERE p.pronamespace IN (SELECT oid FROM runner_schemas)
+), dependers AS (
+  -- pg_depend rows (normal or automatic) from an object that 0012 does not remove onto one it removes. 0012's
+  -- RESTRICT drops fail on a normal one (an outside foreign key, view, default, function, column type, ...); an
+  -- automatic one would vanish with it. Either is unreviewed. Objects of a removed relation (its constraints,
+  -- rules, triggers, defaults, policies) and of a runner schema are part of the removal.
+  SELECT d.deptype::text AS deptype,
+         pg_describe_object(d.classid, d.objid, d.objsubid) AS dependent,
+         pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid) AS target
+    FROM pg_depend d
+    JOIN drop_refs r ON r.classid = d.refclassid AND r.oid = d.refobjid
+   WHERE d.deptype IN ('n', 'a')
+     AND NOT CASE d.classid
+       WHEN 'pg_class'::regclass THEN d.objid IN (SELECT oid FROM drop_classes)
+       WHEN 'pg_type'::regclass THEN d.objid IN (SELECT oid FROM drop_types)
+       WHEN 'pg_proc'::regclass THEN EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = d.objid
+                                            AND p.pronamespace IN (SELECT oid FROM runner_schemas))
+       WHEN 'pg_constraint'::regclass THEN EXISTS (SELECT 1 FROM pg_constraint k WHERE k.oid = d.objid
+                                                  AND (k.conrelid IN (SELECT oid FROM drop_classes)
+                                                       OR k.contypid IN (SELECT oid FROM drop_types)
+                                                       OR (k.conrelid = 0 AND k.connamespace IN (SELECT oid FROM runner_schemas))))
+       WHEN 'pg_rewrite'::regclass THEN EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.oid = d.objid
+                                               AND w.ev_class IN (SELECT oid FROM drop_classes))
+       WHEN 'pg_trigger'::regclass THEN EXISTS (SELECT 1 FROM pg_trigger g WHERE g.oid = d.objid
+                                               AND g.tgrelid IN (SELECT oid FROM drop_classes))
+       WHEN 'pg_attrdef'::regclass THEN EXISTS (SELECT 1 FROM pg_attrdef a WHERE a.oid = d.objid
+                                               AND a.adrelid IN (SELECT oid FROM drop_classes))
+       WHEN 'pg_policy'::regclass THEN EXISTS (SELECT 1 FROM pg_policy o WHERE o.oid = d.objid
+                                              AND o.polrelid IN (SELECT oid FROM drop_classes))
+       ELSE false
+     END
 ), deps AS (
+
   SELECT coalesce(d.datname::text, '(shared)') AS db, r.role, s.deptype::text AS deptype,
          s.classid::regclass::text AS class,
          CASE
@@ -130,7 +184,7 @@ WITH roles AS (
     FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a
    WHERE n.nspacl IS NOT NULL
   UNION ALL
-  SELECT 'function'::text, n.nspname::text, p.proname::text || '(' || p.proargtypes::oid[]::regtype[]::text || ')', '-'::text,
+  SELECT 'function'::text, n.nspname::text, p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')', '-'::text,
          a.grantee, a.grantor, a.privilege_type::text, a.is_grantable
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN LATERAL aclexplode(p.proacl) a
    WHERE p.proacl IS NOT NULL
@@ -175,6 +229,8 @@ WITH roles AS (
     FROM acls x JOIN roles r ON r.oid = x.grantee
 ), lines AS (
   SELECT kind, line FROM objects
+  UNION ALL
+  SELECT 'remaining'::text, 'depender|' || dependent || '|on|' || target || '|deptype=' || deptype FROM dependers
   UNION ALL
   SELECT kind, 'dep|' || db || '|' || role || '|' || deptype || '|' || class || '|'
                || coalesce(object, '(other database or shared)') || '|' || count(*)

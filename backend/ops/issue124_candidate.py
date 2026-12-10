@@ -30,7 +30,7 @@ import sys
 
 API_ROLE = 'anxious_api'
 ID = '00000000-0000-4000-8000-000000000000'
-# The routes #124 removed, with the methods the pre-#124 app served them on (b326d38: conversations.py,
+# Every route #124 removed (25), with the method the pre-#124 app served it on (b326d38: conversations.py,
 # post_proposals.py, document_proposals.py, writing.py). Paths follow APP_BASE_PATH. Every one must be 404, both
 # through the app.serve gate and on the bare app (the gate answers 404 for the whole /api/internal prefix, so
 # only the bare app shows that the old tool callback route itself is gone).
@@ -44,12 +44,21 @@ REMOVED_ROUTES = (
     ('GET', f'/api/research/sessions/{ID}/events'),
     ('POST', f'/api/research/sessions/{ID}/interrupt'),
     ('GET', f'/api/research/sessions/{ID}/research-calls'),
+    ('GET', f'/api/research/sessions/{ID}/items/{ID}'),
+    ('POST', f'/api/research/sessions/{ID}/restore'),
     ('GET', '/api/research/post-proposals'),
+    ('GET', f'/api/research/post-proposals/{ID}'),
     ('POST', f'/api/research/post-proposals/{ID}/accept'),
+    ('POST', f'/api/research/post-proposals/{ID}/comparison'),
+    ('POST', f'/api/research/post-proposals/{ID}/discard'),
     ('GET', '/api/research/document-proposals'),
+    ('GET', f'/api/research/document-proposals/{ID}'),
     ('POST', f'/api/research/document-proposals/{ID}/accept'),
+    ('POST', f'/api/research/document-proposals/{ID}/discard'),
     ('GET', f'/api/research/documents/{ID}/proposals'),
+    ('GET', f'/api/research/documents/{ID}/proposals/{ID}'),
     ('POST', f'/api/research/documents/{ID}/proposals/{ID}/accept'),
+    ('POST', f'/api/research/documents/{ID}/proposals/{ID}/discard'),
     ('POST', '/api/internal/research/tools'),
 )
 # Routes that exist, behind the same transport check: they show that the synthetic requests pass AuthTransport

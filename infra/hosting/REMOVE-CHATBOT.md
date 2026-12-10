@@ -66,7 +66,8 @@ Production: this step needs the user's approval because it reads the live cluste
    - the three roles with their attributes;
    - **their login members**: these stay after 0012 and are dropped in ④;
    - then, from one SQL statement, lines that start with `reviewed|` or `remaining|`:
-     - `object|`: every object in a runner schema. The 11 tables 0012 drops, their indexes and `runner_rollout.move_image` are reviewed; anything else would make 0012's `DROP SCHEMA … RESTRICT` fail.
+     - `object|`: every object in a runner schema. The 11 tables 0012 drops, their indexes and `runner_rollout.move_image(uuid,uuid,jsonb,text)` (matched by OID) are reviewed; anything else would make 0012's `DROP SCHEMA … RESTRICT` fail.
+     - `depender|` (always remaining): an object that 0012 does not remove, in any schema, that depends on one it removes. Examples: a foreign key or view on a dropped table, a column default, a function, or a column of a runner type. 0012's RESTRICT drops fail on it.
      - `dep|`: every `pg_shdepend` row on the three roles, per database, role, type, class and object.
      - `acl|`: every privilege the three roles hold (`aclexplode` of table, column, schema, function, type, default and database ACLs), with grant option and grantor. Reviewed are privileges on runner-schema objects or the three dropped tables, plus exactly 0012's revokes:
        - controller and observer: `SELECT` on `auth.accounts`, `UPDATE (updated_at)` on it, `USAGE` on schema `auth`;
@@ -100,7 +101,7 @@ Production: this step needs the user's approval because it reads the live cluste
    - `/api/version` shows the release SHA;
    - `/readyz` 200;
    - removed routes: `$K -n m2-hosting exec deploy/api -- python -B -m ops.issue124_candidate routes` must print `"pass": true`. It runs in the api Pod with that Pod's own settings and needs no database. It checks:
-     - every route #124 removed, with the method the pre-#124 app served it on (`REMOVED_ROUTES`: the sessions routes, `codex/status`, the post, document and per-document proposal routes and their POST actions, and `POST /api/internal/research/tools`), answers 404. That holds both through the `app.serve` gate and on the bare app, because the gate answers 404 for all of `/api/internal` and would hide a surviving callback route.
+     - every route #124 removed, with the method the pre-#124 app served it on (`REMOVED_ROUTES`, all 25 of b326d38: `codex/status`; the sessions list, create, detail, delete, item, messages, events, interrupt, restore and research-calls routes; the post, document and per-document proposal lists, details and their accept, comparison and discard actions; and `POST /api/internal/research/tools`), answers 404. That holds both through the `app.serve` gate and on the bare app, because the gate answers 404 for all of `/api/internal` and would hide a surviving callback route.
      - The requests go straight into the app with the configured origin's scheme and Host, as the reviewed proxy delivers them, so the app's transport check (AuthTransport) runs unchanged. Plain HTTP to `127.0.0.1:8080` would get 503 on every research path in GitHub OAuth mode.
      - two existing routes answer as controls: `GET …/relation-kinds` 200 and an anonymous `POST …/relations` 401. These prove the requests passed the transport check and reached routing.
      - in the Pod's network namespace, something listens on 8080 and nothing on 8081 (the retired internal listener).
