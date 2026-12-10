@@ -2,7 +2,6 @@ import { apiUrl, fetchJson } from "@/lib/api/client";
 import { BASE_PATH } from "@/lib/constants";
 import { listQuery, mutate, parsePage, type MutationContext } from "@/lib/research/api";
 import { parseBlockDocument } from "@/lib/blocks/document";
-import type { FormatChange } from "@/lib/blocks/projection";
 import { CONTRACT_REVISION, type BlockDocument } from "@/lib/blocks/types";
 import type {
   Post,
@@ -13,8 +12,6 @@ import type {
   PostMaterialOption,
   PostMaterialSource,
   PostMeta,
-  PostProposal,
-  PostProposalComparison,
   PostPublicationPreview,
   PostTag,
   PostText,
@@ -46,19 +43,6 @@ function parseContent(v: unknown): BlockDocument | null | undefined {
   if (v === undefined) return undefined;
   const r = parseBlockDocument(v);
   return r.ok ? r.doc : null;
-}
-
-const FORMAT_KINDS = new Set(["format-only", "layout", "moved", "added", "removed", "ambiguous"]);
-function parseFormatChange(v: unknown): FormatChange | null {
-  if (
-    !isObj(v) ||
-    (v.baseBlockId !== null && !isId(v.baseBlockId)) ||
-    (v.candidateBlockId !== null && !isId(v.candidateBlockId)) ||
-    !FORMAT_KINDS.has(v.kind as string) ||
-    !isStrList(v.changedProperties)
-  )
-    return null;
-  return { baseBlockId: v.baseBlockId, candidateBlockId: v.candidateBlockId, kind: v.kind as FormatChange["kind"], changedProperties: v.changedProperties };
 }
 
 function parseDocRef(v: unknown): PublicPostDocument | null {
@@ -348,94 +332,10 @@ function parsePreview(v: unknown): PostPublicationPreview | null {
   };
 }
 
-function parseProposal(v: unknown): PostProposal | null {
-  if (
-    !isObj(v) ||
-    !isId(v.id) ||
-    (v.postId !== null && !isId(v.postId)) ||
-    !isInt(v.version) ||
-    (v.basePostVersion !== null && !isInt(v.basePostVersion)) ||
-    (v.baseVersionId !== null && !isId(v.baseVersionId)) ||
-    (v.baseDraftId !== null && !isId(v.baseDraftId)) ||
-    (v.baseDraftRevision !== null && !isInt(v.baseDraftRevision)) ||
-    (v.status !== "pending" && v.status !== "accepted" && v.status !== "discarded") ||
-    (v.acceptedPostId !== null && !isId(v.acceptedPostId)) ||
-    (v.acceptedVersionId !== null && !isId(v.acceptedVersionId)) ||
-    !isStr(v.createdAt) ||
-    !isStr(v.updatedAt) ||
-    !optStr(v.baseTextProjection)
-  ) {
-    return null;
-  }
-  const meta = parseMeta(v);
-  const content = parseContent(v.content);
-  const formatChanges = v.formatChanges === undefined ? undefined : parseAll(v.formatChanges, parseFormatChange);
-  const warnings = v.conversionWarnings === undefined ? undefined : parseAll(v.conversionWarnings, (w) => (isObj(w) && isStr(w.code) ? { code: w.code } : null));
-  if (!meta || content === null || formatChanges === null || warnings === null) return null;
-  const out: PostProposal = {
-    id: v.id,
-    postId: v.postId,
-    version: v.version,
-    basePostVersion: v.basePostVersion,
-    baseVersionId: v.baseVersionId,
-    baseDraftId: v.baseDraftId,
-    baseDraftRevision: v.baseDraftRevision,
-    status: v.status,
-    acceptedPostId: v.acceptedPostId,
-    acceptedVersionId: v.acceptedVersionId,
-    createdAt: v.createdAt,
-    updatedAt: v.updatedAt,
-    ...meta,
-  };
-  if (content) out.content = content;
-  if (isStr(v.textProjection)) out.textProjection = v.textProjection;
-  if (isStr(v.baseTextProjection)) out.baseTextProjection = v.baseTextProjection;
-  if (formatChanges) out.formatChanges = formatChanges;
-  if (warnings) out.conversionWarnings = warnings;
-  return out;
-}
-
-function parseComparison(v: unknown): PostProposalComparison | null {
-  if (
-    !isObj(v) ||
-    (v.baseVersionId !== null && !isId(v.baseVersionId)) ||
-    (v.baseDraftRevision !== null && !isInt(v.baseDraftRevision)) ||
-    !isStr(v.baseContentHash) ||
-    !isStr(v.candidateHash) ||
-    !isStr(v.baseTextProjection) ||
-    !isStr(v.textProjection)
-  )
-    return null;
-  const formatChanges = parseAll(v.formatChanges, parseFormatChange);
-  if (!formatChanges) return null;
-  return {
-    baseVersionId: v.baseVersionId,
-    baseDraftRevision: v.baseDraftRevision,
-    baseContentHash: v.baseContentHash,
-    candidateHash: v.candidateHash,
-    baseTextProjection: v.baseTextProjection,
-    textProjection: v.textProjection,
-    formatChanges,
-  };
-}
-
-const parseFullProposal = (v: unknown) => {
-  const p = parseProposal(v);
-  return p && p.content !== undefined ? p : null;
-};
-
-function parseAccept(v: unknown): { proposal: PostProposal; post: Post; draft: PostDraft | null } | null {
-  if (!isObj(v)) return null;
-  const proposal = parseProposal(v.proposal);
-  const post = parseFullPost(v.post);
-  const draft = v.draft === null ? null : parseDraft(v.draft);
-  return proposal && post && (v.draft === null || draft) ? { proposal, post, draft } : null;
-}
-
 function parseImage(v: unknown): PostImage | null {
   if (!isObj(v) || !isId(v.id) || !isStr(v.url) || !isStr(v.mimeType) || !isInt(v.size) || !isInt(v.width) || !isInt(v.height) || !isStr(v.createdAt)) return null;
   const out: PostImage = { id: v.id, url: v.url, mimeType: v.mimeType, size: v.size, width: v.width, height: v.height, createdAt: v.createdAt };
-  if (Array.isArray(v.usage)) out.usage = v.usage.filter((u): u is PostImageUse => u === "draft" || u === "proposal" || u === "version" || u === "publication");
+  if (Array.isArray(v.usage)) out.usage = v.usage.filter((u): u is PostImageUse => u === "draft" || u === "version" || u === "publication");
   return out;
 }
 
@@ -554,7 +454,7 @@ export const resolvePostMaterials = (documentIds: string[], csrfToken: string) =
 
 // ---- 글 서버 초안 ----
 
-// #36: 본문을 쓰는 사람 요청(초안 만들기·저장, 명시 저장, 제안 수락)은 이 화면이 지키는 문서 계약 revision을 밝힌다.
+// #36: 본문을 쓰는 사람 요청(초안 만들기·저장, 명시 저장)은 이 화면이 지키는 문서 계약 revision을 밝힌다.
 // 서버가 더 새 revision을 요구하면 409 post_contract_upgrade_required로 거절한다(저장되지 않는다, 새로고침 안내).
 // 권한 토큰이 아니라 "이 화면은 그 revision의 필드를 버리지 않는다"는 선언이다. 본문 없는 요청(버리기·삭제·발행)에는 보내지 않는다.
 const BODY_WRITE = { "X-Post-Contract-Revision": CONTRACT_REVISION };
@@ -595,37 +495,6 @@ export const publishPost = (preview: PostPublicationPreview, ctx: MutationContex
   );
 export const unpublishPost = (id: string, expectedVersion: number, ctx: MutationContext) =>
   mutate(`/research/posts/${enc(id)}/publication`, "DELETE", { expectedVersion }, parseUnpublish, ctx);
-
-// ---- Codex 글 제안 ----
-
-/** postId를 주면 그 글의 제안, 생략하면 새 글 제안을 포함한 전체(모든 상태). */
-export const listPostProposals = (cursor?: string | null, postId?: string) =>
-  fetchJson(apiUrl(`/research/post-proposals${listQuery(cursor, postId ? { postId } : undefined)}`), parsePage(parseProposal));
-export const getPostProposal = (id: string) => fetchJson(apiUrl(`/research/post-proposals/${enc(id)}`), parseFullProposal);
-/** 사람이 비교한 최종 전체 내용으로 수락한다. 기존 글은 현재 version·snapshot, 초안이 걸려 있으면 그 초안의 현재 revision을 함께 보낸다. */
-export const acceptPostProposal = (
-  id: string,
-  body: PostText & {
-    expectedProposalVersion: number;
-    expectedVersion?: number;
-    resolvedBaseVersionId?: string;
-    draftId?: string;
-    expectedDraftRevision?: number;
-  },
-  ctx: MutationContext
-) => mutate(`/research/post-proposals/${enc(id)}/accept`, "POST", body, parseAccept, ctx, BODY_WRITE);
-/**
- * 수락하려는 내용을 지금 기준(현재 글 head 또는 새 글 연결 초안)과 서버가 다시 비교한다(#32 §11).
- * 저장하지 않는 읽기라 Idempotency-Key 없이 CSRF만 보낸다. 수락 CAS를 대신하지 않는다.
- */
-export const comparePostProposal = (id: string, content: BlockDocument, csrfToken: string) =>
-  fetchJson(apiUrl(`/research/post-proposals/${enc(id)}/comparison`), parseComparison, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-    body: JSON.stringify({ content }),
-  });
-export const discardPostProposal = (id: string, expectedProposalVersion: number, ctx: MutationContext) =>
-  mutate(`/research/post-proposals/${enc(id)}/discard`, "POST", { expectedProposalVersion }, parseProposal, ctx);
 
 // ---- 이미지(D2) ----
 

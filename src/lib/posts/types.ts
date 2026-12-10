@@ -2,7 +2,6 @@
 // #32: 본문(content)은 post-blocks v1 문서다(api-contracts/issue32-blocks-draft.md §11). textProjection은 서버가 계산한 읽기 투영.
 
 import type { BlockDocument } from "@/lib/blocks/types";
-import type { FormatChange } from "@/lib/blocks/projection";
 
 export interface PublicPostDocument {
   id: string;
@@ -49,7 +48,7 @@ export interface PostTag {
 }
 
 /**
- * 사람·Codex가 쓰는 글 내용·메타·참조(초안 저장·제안 수락 입력). 주소(slug)는 넣지 않는다(#31 W1: 서버가 첫 저장 때 정한다).
+ * 사람·에이전트가 쓰는 글 내용·메타·참조(초안 저장 입력). 주소(slug)는 넣지 않는다(#31 W1: 서버가 첫 저장 때 정한다).
  * materialIds는 언제나 최종 선택 집합을 명시해 보낸다(생략하면 서버가 문서→자료를 한 번 펼친다).
  */
 export interface PostText {
@@ -68,7 +67,7 @@ export interface PostMaterialSource {
   documentIds: string[];
 }
 
-/** 응답의 글 메타. 새 글 초안·제안의 slug는 ""이다. */
+/** 응답의 글 메타. 새 글 초안의 slug는 ""이다. */
 export interface PostMeta extends Omit<PostText, "content"> {
   slug: string;
   materialSources: PostMaterialSource[];
@@ -157,36 +156,9 @@ export interface PostPublicationPreview extends PostMeta {
   currentPublication: PublicPost | null;
 }
 
-export type PostProposalStatus = "pending" | "accepted" | "discarded";
-
-/** Codex 글 제안(#28 D1). 수락하기 전에는 글·초안을 바꾸지 않는다. 새 글 제안은 postId가 null이다. */
-export interface PostProposal extends PostMeta {
-  id: string;
-  postId: string | null;
-  version: number;
-  basePostVersion: number | null;
-  baseVersionId: string | null;
-  // 사람이 작성 중이던 초안에 대한 제안이면 그 초안(새 글 제안은 수락 때 이 초안이 필요하다)
-  baseDraftId: string | null;
-  baseDraftRevision: number | null;
-  // 목록 응답에는 없다
-  content?: BlockDocument;
-  textProjection?: string;
-  // 제안 생성 때 서버가 계산한 기준 대비 비교(수락 화면은 comparison API로 다시 계산한다)
-  baseTextProjection?: string;
-  formatChanges?: FormatChange[];
-  // Markdown → 블록 변환 안내(예: code_language_downgraded)
-  conversionWarnings?: { code: string }[];
-  status: PostProposalStatus;
-  acceptedPostId: string | null;
-  acceptedVersionId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 /** 직접 올린 이미지(#28 D2). url은 `{BASE_PATH}/api/media/post-images/{id}` 그대로 본문·표지에 쓴다. */
 /** #36 F8: 서버가 알려 주면(선택 필드) 이 이미지를 쓰는 곳의 종류. 모르는 값은 버린다. */
-export type PostImageUse = "draft" | "proposal" | "version" | "publication";
+export type PostImageUse = "draft" | "version" | "publication";
 export interface PostImage {
   usage?: PostImageUse[];
   id: string;
@@ -196,15 +168,4 @@ export interface PostImage {
   width: number;
   height: number;
   createdAt: string;
-}
-
-/** POST /post-proposals/{id}/comparison: 지금 기준(현재 글 head 또는 새 글 연결 초안) 대비 후보 비교. 저장하지 않는다. */
-export interface PostProposalComparison {
-  baseVersionId: string | null;
-  baseDraftRevision: number | null;
-  baseContentHash: string;
-  candidateHash: string;
-  baseTextProjection: string;
-  textProjection: string;
-  formatChanges: FormatChange[];
 }

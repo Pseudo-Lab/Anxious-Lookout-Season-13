@@ -10,8 +10,6 @@ import {
   type Draft,
   type Endpoint,
   LIMITS,
-  type Proposal,
-  type AnyDocumentProposal,
   type Bibliography,
   type Evidence,
   type ItemType,
@@ -189,26 +187,6 @@ function parseDraft(v: unknown): Draft | null {
   };
 }
 
-function parseProposal(v: unknown): Proposal | null {
-  if (!isObj(v) || !isId(v.id) || !isId(v.documentId) || !isInt(v.version) || !isInt(v.baseDocumentVersion) || !isId(v.baseVersionId)) return null;
-  if (!isStr(v.title) || !isStr(v.createdAt) || !isStr(v.updatedAt) || !isNullableId(v.acceptedVersionId)) return null;
-  if (v.status !== "pending" && v.status !== "accepted" && v.status !== "discarded") return null;
-  if (v.content !== undefined && !isStr(v.content)) return null;
-  return {
-    id: v.id,
-    documentId: v.documentId,
-    version: v.version,
-    baseDocumentVersion: v.baseDocumentVersion,
-    baseVersionId: v.baseVersionId,
-    title: v.title,
-    ...(isStr(v.content) ? { content: v.content } : {}),
-    status: v.status,
-    acceptedVersionId: v.acceptedVersionId,
-    createdAt: v.createdAt,
-    updatedAt: v.updatedAt,
-  };
-}
-
 function parseDocumentDraft(v: unknown): { draft: Draft | null } | null {
   if (!isObj(v) || !("draft" in v)) return null;
   if (v.draft === null) return { draft: null };
@@ -221,37 +199,6 @@ function parseCommit(v: unknown): { draft: Draft; document: ResearchDocument } |
   const draft = parseDraft(v.draft);
   const document = parseDocument(v.document);
   return draft && document ? { draft, document } : null;
-}
-
-function parseAnyProposal(v: unknown): AnyDocumentProposal | null {
-  if (!isObj(v) || !isId(v.id) || !isNullableId(v.documentId) || !isInt(v.version)) return null;
-  if ((v.baseDocumentVersion !== null && !isInt(v.baseDocumentVersion)) || !isNullableId(v.baseVersionId) || !isNullableId(v.acceptedDocumentId)) return null;
-  if (!isStr(v.title) || !isStr(v.createdAt) || !isStr(v.updatedAt) || !isNullableId(v.acceptedVersionId)) return null;
-  if (v.status !== "pending" && v.status !== "accepted" && v.status !== "discarded") return null;
-  if (v.content !== undefined && !isStr(v.content)) return null;
-  return {
-    id: v.id,
-    documentId: v.documentId,
-    version: v.version,
-    baseDocumentVersion: v.baseDocumentVersion,
-    baseVersionId: v.baseVersionId,
-    title: v.title,
-    ...(isStr(v.content) ? { content: v.content } : {}),
-    status: v.status,
-    acceptedVersionId: v.acceptedVersionId,
-    acceptedDocumentId: v.acceptedDocumentId,
-    createdAt: v.createdAt,
-    updatedAt: v.updatedAt,
-  };
-}
-
-function parseAccept(v: unknown): { proposal: Proposal; document: ResearchDocument; draft: Draft | null } | null {
-  if (!isObj(v)) return null;
-  const proposal = parseProposal(v.proposal);
-  const document = parseDocument(v.document);
-  const draft = v.draft === null || v.draft === undefined ? null : parseDraft(v.draft);
-  if (!proposal || !document || (v.draft != null && !draft)) return null;
-  return { proposal, document, draft };
 }
 
 function parseEndpoint(v: unknown): Endpoint | null {
@@ -574,7 +521,7 @@ export const listVersions = (type: ItemType, id: string, cursor?: string | null)
 export const getVersion = (type: ItemType, id: string, versionId: string) =>
   fetchJson(apiUrl(`/research/${collection(type)}/${enc(id)}/versions/${enc(versionId)}`), parseVersion);
 
-// ---- #22 서버 초안·Codex 제안 ----
+// ---- #22 서버 초안 ----
 
 export interface DraftInput {
   title: string;
@@ -602,44 +549,6 @@ export const commitDraft = (
   body: { expectedDraftRevision: number; expectedVersion?: number; resolvedBaseVersionId?: string; summary?: string | null },
   ctx: MutationContext
 ) => mutate(`/research/document-drafts/${enc(id)}/commit`, "POST", body, parseCommit, ctx);
-
-export const listProposals = (documentId: string, cursor?: string | null) =>
-  fetchJson(apiUrl(`/research/documents/${enc(documentId)}/proposals${listQuery(cursor)}`), parsePage(parseProposal));
-export const getProposal = (documentId: string, proposalId: string) =>
-  fetchJson(apiUrl(`/research/documents/${enc(documentId)}/proposals/${enc(proposalId)}`), parseProposal);
-export const acceptProposal = (
-  documentId: string,
-  proposalId: string,
-  body: {
-    expectedProposalVersion: number;
-    expectedVersion: number;
-    resolvedBaseVersionId: string;
-    title: string;
-    content: string;
-    draftId?: string;
-    expectedDraftRevision?: number;
-  },
-  ctx: MutationContext
-) => mutate(`/research/documents/${enc(documentId)}/proposals/${enc(proposalId)}/accept`, "POST", body, parseAccept, ctx);
-export const discardProposal = (documentId: string, proposalId: string, expectedProposalVersion: number, ctx: MutationContext) =>
-  mutate(`/research/documents/${enc(documentId)}/proposals/${enc(proposalId)}/discard`, "POST", { expectedProposalVersion }, parseProposal, ctx);
-
-// #28 D1: 문서 제안 전체(새 문서 제안 포함). 기존 문서 제안은 위 문서별 경로로 수락한다.
-export const listDocumentProposals = (cursor?: string | null) =>
-  fetchJson(apiUrl(`/research/document-proposals${listQuery(cursor)}`), parsePage(parseAnyProposal));
-export const getDocumentProposal = (proposalId: string) =>
-  fetchJson(apiUrl(`/research/document-proposals/${enc(proposalId)}`), (v) => {
-    const p = parseAnyProposal(v);
-    return p && p.content !== undefined ? p : null;
-  });
-/** 새 문서 제안 수락: 사람이 확인한 제목·본문으로 문서와 첫 버전을 만든다. */
-export const acceptNewDocumentProposal = (
-  proposalId: string,
-  body: { expectedProposalVersion: number; title: string; content: string },
-  ctx: MutationContext
-) => mutate(`/research/document-proposals/${enc(proposalId)}/accept`, "POST", body, parseAccept, ctx);
-export const discardDocumentProposal = (proposalId: string, expectedProposalVersion: number, ctx: MutationContext) =>
-  mutate(`/research/document-proposals/${enc(proposalId)}/discard`, "POST", { expectedProposalVersion }, parseAnyProposal, ctx);
 
 // ---- 관계 ----
 
@@ -718,8 +627,7 @@ const CONFLICT_REASONS: Record<string, string> = {
   document_version: "문서가 그사이 바뀌었습니다. 현재 버전과 비교한 뒤 다시 저장하세요.",
   resource_version: "다른 곳에서 새 버전을 저장했습니다. 최신 내용을 불러와 비교한 뒤 다시 저장하세요.",
   base_changed: "초안을 시작한 뒤 문서가 바뀌었습니다. 현재 버전과 비교한 뒤 다시 저장하세요.",
-  archived: "보관한 문서라 저장하거나 수락할 수 없습니다. 입력은 그대로 있습니다.",
-  proposal_closed: "이 제안은 이미 수락되었거나 버려졌습니다. 목록을 새로 불러오세요.",
+  archived: "보관한 문서라 저장할 수 없습니다. 입력은 그대로 있습니다.",
 };
 
 // #105 422 validation_error의 details.reason

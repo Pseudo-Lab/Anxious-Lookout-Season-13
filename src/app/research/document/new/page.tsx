@@ -12,7 +12,6 @@ import AuthGate from "@/components/research/AuthGate";
 import DocumentEditor from "@/components/research/DocumentEditor";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
-import { NewDocumentProposalReview, NewDocumentProposals } from "@/components/research/NewDocumentProposals";
 import { documentPath } from "@/lib/routes";
 
 // #22 새 문서: 입력은 서버 초안(documentId 없음)으로 자동 저장되고 주소(?draft=)로 복구된다. ‘문서 저장’만 문서와 첫 버전을 만든다.
@@ -70,22 +69,8 @@ async function lookup(id: string): Promise<DraftLookup<Draft>> {
   return { kind: "missing" };
 }
 
-// #28 D1 새 문서 제안 검토(?proposal=). 수락하면 그 문서로, 버리면 문서 목록으로 간다.
-function ReviewProposal({ id }: { id: string }) {
-  const router = useRouter();
-  return (
-    <NewDocumentProposalReview
-      id={id}
-      onDone={(doc) => (doc ? router.push(documentPath(doc.id)) : router.replace("/research/?tab=documents"))}
-    />
-  );
-}
-
-function NewDocumentPageInner() {
-  const search = useSearchParams();
-  const proposal = search.get("proposal");
-  if (proposal) return <ReviewProposal key={proposal} id={proposal} />;
-  return <NewDocument param={search.get("draft")} />;
+function NewDocumentFromAddress() {
+  return <NewDocument param={useSearchParams().get("draft")} />;
 }
 
 function NewDocument({ param }: { param: string | null }) {
@@ -104,7 +89,6 @@ function NewDocument({ param }: { param: string | null }) {
         onCommitted={(doc) => router.push(documentPath(doc.id))}
         onDiscarded={() => onDiscarded("초안을 버렸습니다.")}
       />
-      <NewDocumentProposals reload={key} />
       <OtherDrafts current={view.bound} reload={key} />
     </div>
   );
@@ -120,7 +104,7 @@ export default function NewDocumentPage() {
       <h1 className="mb-6 mt-2 text-2xl font-bold text-stone-900">새 문서</h1>
       <AuthGate>
         <Suspense>
-          <NewDocumentPageInner />
+          <NewDocumentFromAddress />
         </Suspense>
       </AuthGate>
     </div>

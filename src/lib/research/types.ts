@@ -131,31 +131,6 @@ export interface Draft {
   state: DraftState;
 }
 
-// #22 Codex 제안. 수락 전에는 최신 문서가 아니다.
-export type ProposalStatus = "pending" | "accepted" | "discarded";
-export interface Proposal {
-  id: string;
-  documentId: string;
-  version: number;
-  baseDocumentVersion: number;
-  baseVersionId: string;
-  title: string;
-  // 목록 응답에는 없다
-  content?: string;
-  status: ProposalStatus;
-  acceptedVersionId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** #28 D1: 문서 제안 전체 목록의 항목. 새 문서 제안(research_document_save)은 수락 전까지 documentId·base가 null이다. */
-export interface AnyDocumentProposal extends Omit<Proposal, "documentId" | "baseDocumentVersion" | "baseVersionId"> {
-  documentId: string | null;
-  baseDocumentVersion: number | null;
-  baseVersionId: string | null;
-  acceptedDocumentId: string | null;
-}
-
 export interface Endpoint {
   type: ItemType;
   id: string;

@@ -17,7 +17,6 @@ import BodyDiff from "@/components/blocks/BodyDiff";
 import { VersionHistoryView, type VersionSource } from "@/components/research/VersionHistory";
 import PostEditor from "@/components/posts/PostEditor";
 import PostMetaDiff from "@/components/posts/PostMetaDiff";
-import PostProposalPanel from "@/components/posts/PostProposals";
 import PublishPanel from "@/components/posts/PublishPanel";
 import TagBadge from "@/components/posts/TagBadge";
 
@@ -164,7 +163,6 @@ export default function PostDetail({ id }: { id: string }) {
         </section>
       )}
 
-      <PostProposalPanel post={p} draft={editing ? null : activeDraft} editing={!!editing} onAccepted={(post) => finish(post)} />
       <PublishPanel post={p} onChanged={reload} />
       <VersionHistoryView
         source={source}

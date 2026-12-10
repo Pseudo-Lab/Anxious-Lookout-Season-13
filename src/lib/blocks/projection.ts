@@ -1,6 +1,6 @@
 // #32 읽기 투영과 서식 비교(backend/app/post_blocks.py와 같은 규칙, golden fixture로 고정).
-// 저장된 글·초안·제안에는 서버가 계산한 textProjection·formatChanges가 있다. 이 모듈은 아직 저장하지 않은
-// 편집 중 내용을 같은 규칙으로 비교할 때 쓴다. 제안 수락 화면은 서버 비교(comparison API)를 기준으로 한다.
+// 저장된 글·초안에는 서버가 계산한 textProjection·formatChanges가 있다. 이 모듈은 아직 저장하지 않은
+// 편집 중 내용을 같은 규칙으로 비교할 때 쓴다.
 
 import type { BlockDocument } from "./types";
 

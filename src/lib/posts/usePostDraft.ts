@@ -28,7 +28,7 @@ export const sameText = (a: PostText, b: PostText) =>
   sameList(a.documentIds, b.documentIds) &&
   sameList(a.materialIds, b.materialIds);
 
-/** 응답(초안·버전·제안·미리보기)에서 입력 모양만 고른다. 주소(slug)·자료 출처는 입력이 아니다. */
+/** 응답(초안·버전·미리보기)에서 입력 모양만 고른다. 주소(slug)·자료 출처는 입력이 아니다. */
 export const textOf = (v: Omit<PostText, "content"> & { content?: BlockDocument }): PostText => ({
   title: v.title,
   // 본문이 없는 응답(목록)에서 만들 일은 없다. 그래도 빈 문서로 둔다.

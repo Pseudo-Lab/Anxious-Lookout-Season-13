@@ -15,7 +15,6 @@ import ArchiveButton from "@/components/research/ArchiveButton";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
 import DocumentEditor, { type EditorSeed } from "@/components/research/DocumentEditor";
-import ProposalPanel from "@/components/research/ProposalPanel";
 import PublicationPanel from "@/components/research/PublicationPanel";
 import RelationPanel from "@/components/research/RelationPanel";
 import SafeMarkdown from "@/components/research/SafeMarkdown";
@@ -97,12 +96,6 @@ function DocumentDetail({ id }: { id: string }) {
         </>
       )}
 
-      <ProposalPanel
-        doc={d}
-        draft={editing ? null : activeDraft}
-        editing={!!editing}
-        onAccepted={(doc) => finish(doc)}
-      />
       <PublicationPanel doc={d} onChanged={() => void reload()} />
       <RelationPanel self={{ type: "document", id: d.id, title: d.title }} editable={!d.archived} />
       <VersionHistory
