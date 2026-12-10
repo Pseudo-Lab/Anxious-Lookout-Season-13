@@ -94,10 +94,14 @@ Traefik Service pin, kernel inode probe, dev HTTPS fixture) are gone with the ru
 - **Rate limits.** Per PAT 60/min (persisted before the action, never refunded);
   anonymous public/agent attempts 120/IP/min and 600/process/min, XFF read only from
   `AUTH_TRUSTED_PROXY_CIDRS` peers (see External PATs below).
-- **Image and schema.** Deploy only an image compatible with the migrated research
-  schema; recover forward, never by schema downgrade, provenance deletion or an older
-  backup. After an image switch, check with a synthetic browser session: owner read →
-  human save (CAS) → readback shows a new `human` version with prior history intact.
+- **Image and schema.** Ordinary deploys and rollbacks are forward-only: deploy only an
+  image compatible with the migrated research schema, never downgrade the schema and
+  never delete provenance. An incident after 0012 that cannot be fixed forward goes to
+  the reviewed backup-restore procedure in the #124 B5 runbook (`app.restore_research`
+  into an isolated candidate, verified, then switched under approval); never restore a
+  backup ad hoc over the live database. After an image switch or a restore, check with
+  a synthetic browser session: owner read → human save (CAS) → readback shows a new
+  `human` version with prior history intact.
 
 ## External PATs (B8/F5)
 
