@@ -32,6 +32,8 @@ def restore_candidate(url, password, expected_database):
             if not existing:
                 connection.connection.driver_connection.execute(sql.SQL("CREATE ROLE anxious_api LOGIN PASSWORD {}").format(sql.Literal(password)))
             frozen = Path(__file__).resolve().parent.parent / "db"
+            # #124: a 0012 candidate takes one explicit grant list; the 001-0011 chain below also grants on
+            # the tables 0012 dropped. Earlier markers keep the chain unchanged.
             inputs = ["001_auth.sql", "002_research.sql"]
             if since(marker, '0003_sessions'):
                 inputs.append("003_sessions.sql")
@@ -51,6 +53,8 @@ def restore_candidate(url, password, expected_database):
                 inputs.append('research_0010_wiki.sql')  # No grants of its own; kept for a complete reviewed input list.
             if since(marker, '0011_ui_feedback'):
                 inputs.append('research_0011_ui_feedback.sql')  # REVOKE/GRANT EXECUTE on the membership audit function.
+            if since(marker, '0012_remove_chatbot'):
+                inputs = ['research_0012_restore_grants.sql']
             for filename in inputs:
                 for statement in (frozen / filename).read_text().split(";"):
                     statement = statement.strip()

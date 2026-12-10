@@ -6,11 +6,12 @@ from sqlalchemy import create_engine, text
 
 from app.main import create_app
 from app.migrate import migrate
+from tests.revision import REVISION
 
 
 @pytest.fixture(scope="session", autouse=True)
 def schema():
-    migrate('0011_ui_feedback')  # Current API schema; isolated migration tests create their own DBs.
+    migrate(REVISION)  # #124: a served revision (0012 by default); isolated migration tests create their own DBs.
 
 
 @pytest.fixture

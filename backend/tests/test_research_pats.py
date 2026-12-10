@@ -13,6 +13,7 @@ from app.main import create_app
 from app import research_pats as pats
 from tests.test_research import identity, headers, create
 from tests.test_policy_publication import publish, connect
+from tests.revision import CHATBOT_TABLES
 
 
 @pytest.fixture
@@ -106,7 +107,7 @@ def test_pat_saves_first_author_exact_replay_audit_and_public_nested_projection(
     bad=call(pat_client,first['token'],'research_document_save',{'title':'x','content':'x','mutationId':str(uuid4()),'author':author})
     assert bad.status_code==422
     with admin.connect() as db:
-        assert db.execute(text('SELECT count(*) FROM research.conversations')).scalar_one()==0
+        if CHATBOT_TABLES: assert db.execute(text('SELECT count(*) FROM research.conversations')).scalar_one()==0
         assert db.execute(text("SELECT count(*) FROM research.versions WHERE author_kind='pat'")).scalar_one()==1
         audits=db.execute(text('SELECT status,summary FROM research.pat_audit ORDER BY created_at')).all()
         assert len(audits)==3 and audits[-1].status=='failed'

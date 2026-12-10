@@ -28,6 +28,15 @@ RETAINED = (('draft', PostDraft), ('proposal', PostProposal),
             ('version', PostVersion), ('publication', PostPublication))
 
 
+def retained(marker):
+    """The reference kinds that keep an image, by research revision (#124). Until 0012 the
+    proposal table still exists and its references protect an image, as for a 0011 backup or a
+    pre-#124 image; 0012 drops the table, so its references end there."""
+    from .research_schema_contract import proposals_retained
+    return tuple((kind, model) for kind, model in RETAINED if kind != 'proposal' or proposals_retained(marker))
+
+
+
 def retained_reference(model, identity):
     # Same persisted body+cover references for both usage hints and deletion.
     # Closed drafts/proposals and withdrawn/old publications remain protective.
@@ -146,10 +155,10 @@ def upload(store, data, mime, prefix):
 
 
 def remove(store, identity):
-    posts.ready(store); store.graph_lock()
+    kinds = retained(posts.ready(store)); store.graph_lock()
     row = store.db.get(PostImage, identity)
     if row is None or row.owner_id != store.owner: fail('not_found', 'Not found', 404)
-    for _, model in RETAINED:
+    for _, model in kinds:
         if store.db.scalar(select(model.id).where(retained_reference(model, identity)).limit(1)):
             posts.conflict('image_in_use')
     row.deleted = True
@@ -202,13 +211,13 @@ def register(app, authorized, sessions, settings, response, write):
     @app.get(private)
     def listing(request: Request, limit: int = 30, cursor: str | None = None):
         with authorized(request) as store:
-            posts.ready(store)
+            kinds = retained(posts.ready(store))
             flags = [select(model.id).where(retained_reference(model, PostImage.id))
-                     .correlate(PostImage).exists().label(kind) for kind, model in RETAINED]
+                     .correlate(PostImage).exists().label(kind) for kind, model in kinds]
             query = select(PostImage, *flags).where(PostImage.owner_id == store.owner, PostImage.deleted.is_(False))
             rows = store.db.execute(page_query(query, PostImage, limit, cursor)).all()
             items = [{**value(row[0], settings.base_path),
-                      'usage': [kind for (kind, _), used in zip(RETAINED, row[1:]) if used]}
+                      'usage': [kind for (kind, _), used in zip(kinds, row[1:]) if used]}
                      for row in rows[:limit]]
             return response({'items': items,
                              'nextCursor': encode_cursor(rows[limit-1][0]) if len(rows)>limit else None})

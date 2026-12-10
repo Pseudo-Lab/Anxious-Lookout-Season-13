@@ -24,9 +24,19 @@ docker run --rm --network none --read-only --tmpfs /tmp \
     M2_PUBLIC_ORIGIN=http://93.184.216.34 bash /ops/render.sh
     bash /ops/render-migration.sh >/tmp/migration.yml
     grep -Fq "command: [python, -m, app.migrate, --revision, \"0001_auth\"]" /tmp/migration.yml
+    grep -Fq "name: auth-alembic-0001" /tmp/migration.yml
+    REVISION=0012_remove_chatbot bash /ops/render-migration.sh >/tmp/migration-0012.yml
+    grep -Fq "name: research-alembic-0012" /tmp/migration-0012.yml
+    grep -Fq "command: [python, -m, app.migrate, --revision, \"0012_remove_chatbot\"]" /tmp/migration-0012.yml
+    for bad in 0011_ui_feedback 0002_research unreviewed-head "0012_remove_chatbot x"; do
+      if REVISION="$bad" bash /ops/render-migration.sh >/dev/null 2>&1; then exit 1; fi
+    done
+    REVISION=0012_remove_chatbot GITHUB_ID=123456 APPROVED=true ROLE=editor ACTOR=fixture REASON=fixture bash /ops/render-approval.sh >/tmp/approval-0012.yml
+    grep -Fq "command: [python, -m, app.admin," /tmp/approval-0012.yml
+    if grep -q "app.migrate\|alembic" /tmp/approval-0012.yml; then exit 1; fi
     GITHUB_ID=123456 APPROVED=true ROLE=editor ACTOR=fixture REASON=fixture bash /ops/render-approval.sh >/tmp/approval.yml
     grep -Fq "command: [python, -m, app.admin," /tmp/approval.yml
-    ! grep -q "app.migrate" /tmp/approval.yml
+    if grep -q "app.migrate" /tmp/approval.yml; then exit 1; fi  # "! grep" would not stop set -e
   ' > "$fixture_dir/rendered.yml"
 api_rule=$(sed -n 's/^    - match: //p' "$fixture_dir/rendered.yml" | sed -n '1p')
 web_rule=$(sed -n 's/^    - match: //p' "$fixture_dir/rendered.yml" | sed -n '2p')

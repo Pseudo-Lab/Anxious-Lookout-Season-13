@@ -3,11 +3,18 @@
 set -euo pipefail
 : "${API_IMAGE:?Set immutable API image}"
 [[ "$API_IMAGE" =~ ^[a-zA-Z0-9._/:-]+@sha256:[0-9a-f]{64}$ ]] || exit 1
+# #124: reviewed revisions only; each has its own Job name. Unset = the auth revision as before.
+revision=${REVISION:-0001_auth}
+case "$revision" in
+  0001_auth) job=auth-alembic-0001 ;;
+  0012_remove_chatbot) job=research-alembic-0012 ;;
+  *) exit 1 ;;
+esac
 cat <<YAML
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: auth-alembic-0001
+  name: $job
   namespace: m2-hosting
 spec:
   backoffLimit: 0
@@ -28,7 +35,7 @@ spec:
       containers:
         - name: migrate
           image: $API_IMAGE
-          command: [python, -m, app.migrate, --revision, "0001_auth"]
+          command: [python, -m, app.migrate, --revision, "$revision"]
           env:
             - {name: ADMIN_DATABASE_URL_FILE, value: /run/secrets/database-url}
             - {name: API_DATABASE_PASSWORD_FILE, value: /run/secrets/api-password}

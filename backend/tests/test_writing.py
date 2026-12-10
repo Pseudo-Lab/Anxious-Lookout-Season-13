@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import text
 from app.migrate import migrate
 from tests.test_research import identity, headers, create
+from tests.revision import PROPOSALS
 
 ROOT = '/api/research/document-drafts'
 
@@ -117,7 +118,8 @@ def test_simultaneous_autosaves_have_one_winner(client, admin):
 
 @pytest.mark.parametrize('damage,repair', [
     ('REVOKE UPDATE ON research.document_drafts FROM anxious_api', 'GRANT UPDATE ON research.document_drafts TO anxious_api'),
-    ('GRANT DELETE ON research.document_proposals TO anxious_api', 'REVOKE DELETE ON research.document_proposals FROM anxious_api'),
+    # #124: the proposal table (and this drift case) exists only before 0012.
+    *([('GRANT DELETE ON research.document_proposals TO anxious_api', 'REVOKE DELETE ON research.document_proposals FROM anxious_api')] if PROPOSALS else []),
     ('ALTER TABLE research.document_drafts RENAME TO hidden_drafts', 'ALTER TABLE research.hidden_drafts RENAME TO document_drafts'),
 ])
 def test_writing_readiness_refuses_schema_and_privilege_drift(client, admin, damage, repair):

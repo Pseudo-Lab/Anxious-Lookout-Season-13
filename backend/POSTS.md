@@ -186,6 +186,10 @@ The Docker fixture tests/post_image_recovery_probe.py prepares independent
 source/candidate databases, snapshots files, and verifies a real external
 pg_dump/pg_restore plus file restore and missing-byte rejection. This is isolated
 recovery evidence, not proof of a production CSI snapshot or live cutover.
+#124: it runs at `RECOVERY_REVISION` (default `0012_remove_chatbot`; also run it with
+`0011_ui_feedback`, the pre-0012 backup an incident after 0012 restores) and checks
+the API role on the restored candidate. A 0012 candidate takes its grants from
+`db/research_0012_restore_grants.sql`; earlier markers keep the per-revision chain.
 
 Local Docker Compose uses the project-scoped hosting-post-images named volume;
 the runtime image seeds its mountpoint ownership to UID10001. Existing volumes

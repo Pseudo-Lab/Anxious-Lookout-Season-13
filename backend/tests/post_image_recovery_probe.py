@@ -20,6 +20,13 @@ from app.post_images import upload
 from app.restore_research import restore_candidate
 from ops.post_image_inventory import inventory
 from tests.recovery_probe import signature
+from app.database import check_ready
+from app.research_schema_contract import SERVED, validate_research
+
+# #124: run once per served revision (0012 by default; RECOVERY_REVISION=0011_ui_feedback for the
+# pre-0012 backup that an incident after 0012 restores).
+REVISION = os.environ.get('RECOVERY_REVISION', '0012_remove_chatbot')
+if REVISION not in SERVED: raise ValueError('RECOVERY_REVISION must be a served research revision')
 
 
 def run(mode):
@@ -34,7 +41,7 @@ def run(mode):
             db.execute(text('CREATE DATABASE restore_post_image_candidate'))
         os.environ['ADMIN_DATABASE_URL'] = source_url.render_as_string(hide_password=False)
         os.environ['POST_IMAGE_ROOT'] = '/recovery/source'
-        migrate('0011_ui_feedback')  # Current revision; posts are seeded through the current service.
+        migrate(REVISION)  # A served revision; posts are seeded through the current service.
         with Session(source) as db, db.begin():
             owner = db.execute(text("INSERT INTO auth.accounts(github_id,login,is_approved,role) VALUES('999999','image-recovery',true,'editor') RETURNING id")).scalar_one()
             store = Store(db, owner)
@@ -55,7 +62,12 @@ def run(mode):
         target = create_engine(target_url, hide_parameters=True)
         with source.connect() as original, target.connect() as restored:
             assert signature(original) == signature(restored)
-        assert restore_candidate(target_url, os.environ['API_DATABASE_PASSWORD'], 'restore_post_image_candidate') == '0011_ui_feedback'
+        assert restore_candidate(target_url, os.environ['API_DATABASE_PASSWORD'], 'restore_post_image_candidate') == REVISION
+        # The API role itself (not the operator) sees the reviewed schema and grants on the candidate.
+        api = create_engine(target_url.set(username='anxious_api', password=os.environ['API_DATABASE_PASSWORD']), hide_parameters=True)
+        with api.connect() as db:
+            assert validate_research(db) == REVISION
+        check_ready(api); api.dispose()
         shutil.copytree('/recovery/backup', '/recovery/restored')
         os.environ['POST_IMAGE_ROOT'] = '/recovery/restored'
         with Session(target) as db:

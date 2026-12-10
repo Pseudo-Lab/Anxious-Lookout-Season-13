@@ -9,25 +9,30 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from app.database import check_ready
-from app.research_schema_contract import validate_research
+from app.research_schema_contract import proposals_retained, since, validate_research
 from app.restore_research import restore_candidate
 
 TABLES = ("auth.accounts", "auth.permission_audit", "research.items", "research.versions",
-          "research.relations", "research.idempotency", "research.conversations")
+          "research.relations", "research.idempotency")
 
 
 def signature(connection, revoked_grants=False):
-    tables = TABLES
+    # #124: tables follow the research revision; 0012 dropped conversations and the proposal tables.
     marker = connection.execute(text("SELECT version_num FROM research.alembic_version")).scalar_one()
-    if marker in {"0004_publication", "0005_writing", "0006_posts", "0007_post_blocks", "0008_version_authors", "0009_research_pats", "0010_research_wiki", "0011_ui_feedback"}:
+    tables = TABLES
+    if not since(marker, "0012_remove_chatbot"):
+        tables += ("research.conversations",)
+    if since(marker, "0004_publication"):
         tables += ("research.publications", "research.publication_heads")
-    if marker in {'0005_writing', '0006_posts', '0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback'}:
-        tables += ('research.document_drafts', 'research.document_proposals')
-    if marker in {'0006_posts', '0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback'}:
-        tables += ('research.posts', 'research.post_versions', 'research.post_drafts', 'research.post_proposals')
-        tables += ('research.post_publications', 'research.post_publication_heads', 'research.post_images')
-    if marker in {'0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback'}:
-        tables += ('research.post_markdown_backups',)
+    if since(marker, "0005_writing"):
+        tables += ("research.document_drafts",) + (() if since(marker, "0012_remove_chatbot") else ("research.document_proposals",))
+    if since(marker, "0006_posts"):
+        tables += ("research.posts", "research.post_versions", "research.post_drafts") + (
+            ("research.post_proposals",) if proposals_retained(marker) else ())
+        tables += ("research.post_publications", "research.post_publication_heads", "research.post_images")
+    if since(marker, "0007_post_blocks"):
+        tables += ("research.post_markdown_backups",)
+
     def rows(name):
         values = [dict(row._mapping) for row in connection.execute(text("SELECT * FROM " + name))]
         if name == "research.conversations" and revoked_grants:
@@ -71,10 +76,12 @@ def run(mode):
             validate_research(db)
             assert db.execute(text("SELECT count(*) FROM auth.sessions")).scalar_one() == 0
             assert db.execute(text("SELECT count(*) FROM auth.oauth_transactions")).scalar_one() == 0
-            assert db.execute(text("SELECT count(*) FROM research.conversations WHERE tool_token_hash IS NOT NULL")).scalar_one() == 0
+            if not since(marker, "0012_remove_chatbot"):  # #124: 0012 dropped the table
+                assert db.execute(text("SELECT count(*) FROM research.conversations WHERE tool_token_hash IS NOT NULL")).scalar_one() == 0
         check_ready(api)
         with source.connect() as original, target.connect() as restored:
-            assert original.execute(text("SELECT count(*) FROM research.conversations WHERE state='running'")).scalar_one() == 0
+            if not since(marker, "0012_remove_chatbot"):
+                assert original.execute(text("SELECT count(*) FROM research.conversations WHERE state='running'")).scalar_one() == 0
             # Idle cache/context/content remain exact. Even idle native sessions
             # may retain inactive token hashes; recovery deliberately revokes them.
             assert signature(original, revoked_grants=True) == signature(restored, revoked_grants=True)

@@ -6,14 +6,16 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from app.post_models import PostImage, PostDraft, PostVersion, PostProposal, PostPublication
 from app.post_images import read_bytes, root
-from app.research_schema_contract import validate_research
+from app.research_schema_contract import proposals_retained, validate_research
 
 
 def inventory(db):
-    if validate_research(db.connection()) not in ('0006_posts', '0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback'): raise RuntimeError('Posts schema required')
+    marker = validate_research(db.connection())
+    if marker not in ('0006_posts', '0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback', '0012_remove_chatbot'): raise RuntimeError('Posts schema required')
     rows = db.scalars(select(PostImage).order_by(PostImage.id)).all()
     active = {row.id for row in rows if not row.deleted}
-    for model in (PostDraft, PostVersion, PostProposal, PostPublication):
+    # #124: the same revision rule as app.post_images.retained (proposal references until 0012).
+    for model in (PostDraft, PostVersion, *((PostProposal,) if proposals_retained(marker) else ()), PostPublication):
         for ids in db.scalars(select(model.image_ids)):
             if not set(ids) <= active: raise RuntimeError('Dangling retained image reference')
     files = []

@@ -88,8 +88,12 @@ class ChangeDraft(PostText, DraftExpected):
 
 
 def ready(store):
-    if store.db.execute(text('SELECT version_num FROM research.alembic_version')).scalar_one() != '0011_ui_feedback':
+    """The served research revision; a post route is not ready on any other (#124: 0011 or 0012)."""
+    from .research_schema_contract import SERVED
+    marker = store.db.execute(text('SELECT version_num FROM research.alembic_version')).scalar_one()
+    if marker not in SERVED:
         fail('not_ready', 'Posts schema is not ready', 503)
+    return marker
 
 
 def owned(store, identity, active=False):

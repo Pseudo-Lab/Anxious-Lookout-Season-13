@@ -662,9 +662,9 @@ def register_research(app, sessions, settings, current_session, error):
                     fail("origin_not_allowed", "Origin not allowed", 403)
                 if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), login.csrf_token):
                     fail("csrf_invalid", "Invalid CSRF token", 403)
-            from .research_schema_contract import validate_research
+            from .research_schema_contract import SERVED, validate_research
             try:
-                if validate_research(db.connection()) != '0011_ui_feedback':
+                if validate_research(db.connection()) not in SERVED:
                     raise RuntimeError('Version provenance schema is required')
             except RuntimeError:
                 fail("not_ready", "Research schema is not ready", 503)
@@ -679,10 +679,10 @@ def register_research(app, sessions, settings, current_session, error):
 
     @app.get(prefix + "/health")
     def research_health():
-        from .research_schema_contract import validate_research
+        from .research_schema_contract import SERVED, validate_research
         with sessions() as db:
             try:
-                if validate_research(db.connection()) != '0011_ui_feedback':
+                if validate_research(db.connection()) not in SERVED:
                     raise RuntimeError('Version provenance schema is required')
             except RuntimeError:
                 fail("not_ready", "Research schema is not ready", 503)

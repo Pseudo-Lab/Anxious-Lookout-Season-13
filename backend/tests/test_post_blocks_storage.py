@@ -10,6 +10,7 @@ from app.migrate import migrate
 from app.research import ResearchError
 from tests.test_research import identity, headers
 from tests.test_posts import content, make_draft, commit, ROOT
+from tests.revision import PROPOSALS
 
 @pytest.fixture(scope='module',autouse=True)
 def block_schema(schema): migrate('0007_post_blocks')
@@ -112,7 +113,7 @@ def legacy_cache(admin, owner, key, operation, body, cached):
 def post_storage_snapshot(admin):
     with admin.connect() as c:
         return {table:c.execute(text(f'SELECT to_jsonb(t) FROM research.{table} t ORDER BY to_jsonb(t)::text')).scalars().all()
-                for table in ('posts','post_drafts','post_versions','post_proposals','post_publications','idempotency')}
+                for table in ('posts','post_drafts','post_versions',*(('post_proposals',) if PROPOSALS else ()),'post_publications','idempotency')}
 
 
 # #124 review B2 round1: restored without the 'accept' case (the proposal route is gone).

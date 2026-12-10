@@ -9,6 +9,7 @@ from app import post_images
 from tests.test_research import identity, headers
 from tests.test_posts import make_draft, commit, content
 from tests.test_post_publications import publish, preview
+from tests.revision import PROPOSALS
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -166,15 +167,23 @@ def retained_proposal(admin, owner, image_id):
                           {'owner': owner, 'image': image_id}).scalar_one()
 
 
-def test_proposal_retention_and_symlink_fail_closed(client, admin):
+@pytest.mark.skipif(not PROPOSALS, reason='#124: the proposal table exists only before 0012; test_issue124_0012 covers 0011 -> 0012')
+def test_proposal_retention_before_0012(client, admin):
     owner, auth = identity(client, admin)
     image = upload(client, auth).json()
     retained_proposal(admin, owner, image['id'])
     assert client.get('/api/research/post-proposals').status_code == 404  # #124: proposal API removed
     assert delete(client, auth, image).status_code == 409
+    assert client.get('/api/research/post-images').json()['items'][0]['usage'] == ['proposal']
+
+
+def test_symlink_fail_closed(client, admin):
+    _, auth = identity(client, admin)
+    image = upload(client, auth).json()
     path = post_images.root()/image['id']
     path.unlink(); path.symlink_to('/etc/passwd')
     assert client.get(image['url']).status_code == 503
+
 
 
 def test_restored_volume_modes_are_private(tmp_path, monkeypatch):

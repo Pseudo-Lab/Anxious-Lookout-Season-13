@@ -12,12 +12,12 @@ OPERATIONS = frozenset(TOOLS)
 
 
 def require_schema(connection):
-    from .research_schema_contract import validate_research
+    from .research_schema_contract import SERVED, validate_research
     try:
         revision = validate_research(connection)
     except RuntimeError:
         fail('not_ready', 'Research schema is not ready', 503)
-    if revision != '0011_ui_feedback':
+    if revision not in SERVED:
         fail('not_ready', 'Research schema is not ready', 503)
 
 

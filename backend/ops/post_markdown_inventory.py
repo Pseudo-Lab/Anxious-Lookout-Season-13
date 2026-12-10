@@ -99,8 +99,13 @@ def database_inventory(engine):
             connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
             connection.execute(text("SET LOCAL statement_timeout = '60s'"))
             connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-            for table, column in (('post_versions', 'payload'), ('post_drafts', 'payload'),
-                                  ('post_proposals', 'payload'), ('post_publications', 'snapshot')):
+            # #124: the same revision rule as app.post_images.retained (proposal rows until 0012).
+            from app.research_schema_contract import proposals_retained
+            marker = connection.execute(text('SELECT version_num FROM research.alembic_version')).scalar_one()
+            tables = (('post_versions', 'payload'), ('post_drafts', 'payload'),
+                      *((('post_proposals', 'payload'),) if proposals_retained(marker) else ()),
+                      ('post_publications', 'snapshot'))
+            for table, column in tables:
                 # Identifiers are fixed constants; no operator-supplied SQL identifiers.
                 rows = connection.execution_options(stream_results=True).execute(
                     text(f"SELECT {column}->'content' FROM research.{table}"))
