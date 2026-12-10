@@ -225,12 +225,16 @@ def test_usage_lists_all_retained_kinds_without_duplicates(client,admin):
     assert usages()[image['id']]==['draft']
     assert client.request('DELETE','/api/research/post-drafts/'+duplicate['id'],
         json={'expectedDraftRevision':1},headers=headers(auth)).status_code==200
-    retained_proposal(admin,owner,image['id'])
-    assert usages()[image['id']]==['draft','proposal']
+    # #124: a proposal reference exists only before 0012; at 0012 the other kinds keep the same order,
+    # de-duplication and delete protection.
+    def kinds(*names): return [name for name in names if name!='proposal' or PROPOSALS]
+    if PROPOSALS:
+        retained_proposal(admin,owner,image['id'])
+    assert usages()[image['id']]==kinds('draft','proposal')
     post=commit(client,auth,draft)
-    assert usages()[image['id']]==['draft','proposal','version']
+    assert usages()[image['id']]==kinds('draft','proposal','version')
     publish(client,auth,post)
-    all_kinds=['draft','proposal','version','publication']
+    all_kinds=kinds('draft','proposal','version','publication')
     assert usages()[image['id']]==all_kinds
     assert client.request('DELETE','/api/research/posts/'+post['id']+'/publication',
         json={'expectedVersion':2},headers=headers(auth)).status_code==200

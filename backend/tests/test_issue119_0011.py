@@ -9,6 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from app.main import create_app
 from tests.test_research import identity, headers
 from tests.test_research_pats import pat_client, issue, call  # noqa: F401  (fixture)
+from tests.revision import REVISION
 
 AUDIT = ("SELECT * FROM research.membership_audit(CAST(:cookie AS text),CAST(:origin AS text),CAST(:target AS uuid),"
          "CAST(:after_time AS timestamptz),CAST(:after_id AS uuid),CAST(:row_limit AS integer))")
@@ -125,7 +126,7 @@ def test_tampered_audit_function_fails_readiness_closed(client, admin):
         with admin.begin() as db:
             db.execute(text(f'REVOKE EXECUTE ON FUNCTION {function} FROM PUBLIC'))
     with admin.connect() as db:
-        assert validate_research(db) == '0011_ui_feedback'
+        assert validate_research(db) == REVISION  # #124: the shared schema runs at a served revision
     assert client.get('/api/research/health').status_code == 200
 
 

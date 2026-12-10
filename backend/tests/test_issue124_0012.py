@@ -105,6 +105,12 @@ def provenance(engine):
                 for table in ('versions', 'post_versions')}
 
 
+def markdown_backups(engine):
+    with engine.connect() as db:
+        return [dict(row._mapping) for row in db.execute(text(
+            'SELECT * FROM research.post_markdown_backups ORDER BY storage_table, row_id'))]
+
+
 def state(engine):
     with engine.connect() as db:
         return {
@@ -133,6 +139,8 @@ def test_populated_0011_with_runner_to_0012_removes_targets_keeps_provenance(adm
         login = install_runner(engine, logins)
         rows = seed(engine)
         before = provenance(engine)
+        backups = markdown_backups(engine)  # includes the seeded post's own 0007 backups
+        assert [row['storage_table'] for row in backups].count('post_proposals') == 1
         assert state(engine) == {'marker': '0011_ui_feedback', 'tables': sorted(REMOVED), 'schemas': 4, 'roles': 3}
         # 0011: a proposal-only image is still protected (rollback to a pre-#124 image stays consistent).
         assert remove_image(engine, rows['owner'], rows['proposed']) == ('conflict', 'image_in_use')
@@ -146,7 +154,9 @@ def test_populated_0011_with_runner_to_0012_removes_targets_keeps_provenance(adm
         assert any(row['author_kind'] == 'codex' and row['author_conversation_id'] == rows['conversation'] for row in after['versions'])
         with engine.connect() as db:
             assert validate_research(db) == '0012_remove_chatbot'
-            assert db.execute(text('SELECT storage_table FROM research.post_markdown_backups')).scalars().all() == ['post_drafts']
+        # D2: exactly the proposal backup row is gone; every other backup row is unchanged.
+        assert markdown_backups(engine) == [row for row in backups if row['storage_table'] != 'post_proposals']
+        with engine.connect() as db:
             # The login that held the observer role stays (the runbook drops it), with no membership left.
             assert db.execute(text('SELECT rolcanlogin FROM pg_roles WHERE rolname=:name'), {'name': login}).scalar_one()
             assert db.execute(text('SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=:name'), {'name': login}).scalar_one() == 0
@@ -155,9 +165,9 @@ def test_populated_0011_with_runner_to_0012_removes_targets_keeps_provenance(adm
         assert remove_image(engine, rows['owner'], rows['proposed']) == ('removed', None)
 
         # Re-running is a no-op, and the marker is never lowered.
-        snapshot = provenance(engine)
+        snapshot = provenance(engine), markdown_backups(engine)
         migrate('0012_remove_chatbot'); migrate('0011_ui_feedback')
-        assert state(engine)['marker'] == '0012_remove_chatbot' and provenance(engine) == snapshot
+        assert state(engine)['marker'] == '0012_remove_chatbot' and (provenance(engine), markdown_backups(engine)) == snapshot
 
 
 def test_never_installed_runner_0011_to_0012(admin, monkeypatch):

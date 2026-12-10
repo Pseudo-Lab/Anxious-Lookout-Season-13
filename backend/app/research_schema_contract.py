@@ -49,7 +49,10 @@ def since(marker, revision):
 
 def proposals_retained(marker):
     """The proposal tables exist from 0005/0006 until 0012 drops them (#124); image references and
-    inventories follow the marker, never a table probe, so they agree with validate_research."""
+    inventories follow the marker, never a table probe, so they agree with validate_research.
+    An unknown marker is refused, never read as "no proposals"."""
+    if marker not in REVISIONS:
+        raise RuntimeError("Research revision is unsupported")
     return since(marker, "0006_posts") and not since(marker, "0012_remove_chatbot")
 
 

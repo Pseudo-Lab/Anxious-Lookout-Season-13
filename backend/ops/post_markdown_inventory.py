@@ -100,8 +100,11 @@ def database_inventory(engine):
             connection.execute(text("SET LOCAL statement_timeout = '60s'"))
             connection.execute(text("SET LOCAL lock_timeout = '5s'"))
             # #124: the same revision rule as app.post_images.retained (proposal rows until 0012).
-            from app.research_schema_contract import proposals_retained
+            from app.research_schema_contract import REVISIONS, proposals_retained, since
             marker = connection.execute(text('SELECT version_num FROM research.alembic_version')).scalar_one()
+            # Known post revisions only: an unknown marker must not silently drop a table from the counts.
+            if marker not in REVISIONS or not since(marker, '0006_posts'):
+                raise RuntimeError('Posts schema required')
             tables = (('post_versions', 'payload'), ('post_drafts', 'payload'),
                       *((('post_proposals', 'payload'),) if proposals_retained(marker) else ()),
                       ('post_publications', 'snapshot'))

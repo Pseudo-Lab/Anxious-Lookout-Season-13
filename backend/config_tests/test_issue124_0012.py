@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.research_schema_contract import (CURRENT, REMOVED_TABLES, REVISIONS, RUNNER_ROLES, RUNNER_SCHEMAS, SERVED,
-                                          proposals_retained, since)
+                                          proposals_retained)
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL = (ROOT / 'db/research_0012_remove_chatbot.sql').read_text()
@@ -31,6 +31,9 @@ def test_revision_chain_served_pair_and_no_downgrade():
 
 def test_proposal_references_follow_the_marker():
     assert [proposals_retained(m) for m in REVISIONS] == [False] * 4 + [True] * 6 + [False]
+    for unknown in ('9999_unknown', '0013_future', ''):
+        with pytest.raises(RuntimeError):
+            proposals_retained(unknown)  # #124 review B4 r1: never read as "no proposals"
     from app.post_images import retained
     assert [kind for kind, _ in retained('0011_ui_feedback')] == ['draft', 'proposal', 'version', 'publication']
     assert [kind for kind, _ in retained('0012_remove_chatbot')] == ['draft', 'version', 'publication']

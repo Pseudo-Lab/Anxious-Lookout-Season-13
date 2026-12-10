@@ -59,3 +59,24 @@ def test_table_bounds_and_canonical_image_candidate(monkeypatch):
     assert counts['max_table_rows'] == 2
     assert counts['internal_image_candidate'] == 1
     assert counts['estimated_ids'] >= 11
+
+
+@pytest.mark.parametrize('marker', ['9999_unknown', '0013_future', '0005_writing'])
+def test_database_inventory_refuses_unknown_or_pre_post_markers(marker):
+    """#124 review B4 r1: an unsupported marker must fail, not silently drop post_proposals from the counts."""
+    calls = []
+    class Rows(list):
+        def scalar_one(self): return marker
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def begin(self): return self
+        def execution_options(self, **kwargs): return self
+        def execute(self, query):
+            calls.append(str(query))
+            return Rows()
+    class Engine:
+        def connect(self): return Connection()
+    with pytest.raises(RuntimeError):
+        database_inventory(Engine())
+    assert not [call for call in calls if 'FROM research.post' in call]
