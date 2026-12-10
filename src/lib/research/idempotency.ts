@@ -14,28 +14,11 @@ export function uuidV4(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// api-contracts/m3-research-data.md·issue10-user-runners-interface-v1.md: 예약 전 거절이 보장된 코드(정확히 503일 때만)
-const PRE_ADMISSION_REFUSALS = new Set([
-  "policy_pending",
-  "codex_unavailable",
-  "codex_not_enabled_for_account",
-  "codex_auth_expired",
-  "codex_auth_revoked",
-  "codex_model_unavailable",
-  "codex_policy_refused",
-  "codex_budget_exhausted",
-  "codex_rate_limited",
-  // #10 실행 환경 상태(api-contracts/issue10-user-runners-interface-v1.md). codex_runner_lost는 접수 뒤 실패라 넣지 않는다.
-  "codex_runner_not_prepared",
-  "codex_provisioning",
-  "codex_capacity_wait",
-  "codex_runner_unreachable",
-  "codex_runner_failed",
-  "codex_runner_stopped",
-]);
+// api-contracts/m3-research-data.md: 예약 전 거절이 보장된 코드(정확히 503일 때만)
+const PRE_ADMISSION_REFUSALS = new Set(["policy_pending"]);
 
 /** 접수 전 확정 거절(정확히 503 + 계약 코드). 초안만 남기고 미확인 요청으로 보관하지 않는다. */
-export function isPreAdmissionRefusal(failure: FetchFailure): boolean {
+function isPreAdmissionRefusal(failure: FetchFailure): boolean {
   return failure.kind === "http" && failure.status === 503 && PRE_ADMISSION_REFUSALS.has(failure.code ?? "");
 }
 
@@ -45,7 +28,7 @@ export function isUncertain(failure: FetchFailure): boolean {
     failure.kind === "network" ||
     failure.kind === "timeout" ||
     failure.kind === "invalid" ||
-    // 정확히 503이고 계약에 명시된 정책 대기·Codex 선접수 거절 코드일 때만 서버가 요청을 예약하기 전에 거절한 확정 응답이다.
+    // 정확히 503이고 계약에 명시된 정책 대기 코드일 때만 서버가 요청을 예약하기 전에 거절한 확정 응답이다.
     // 같은 코드라도 500·502 등은 원 요청이 접수됐을 수 있으므로, 그 밖의 코드·코드 없는 5xx와 함께 결과 불명으로 보고
     // 같은 key 재시도를 위해 보관한다.
     (failure.kind === "http" && failure.status >= 500 && !isPreAdmissionRefusal(failure))
@@ -57,7 +40,7 @@ export function isUncertain(failure: FetchFailure): boolean {
  * 인증·Origin·CSRF·정책 거절(401/403/503 policy_pending 등)은 서버가 key를 확인하기 전 단계라
  * 이전 시도가 처리되지 않았다는 증거가 아니다. 같은 key로 서버가 판단한 결과(성공 replay, 409)만 확정이다.
  */
-export function settlesRetry(failure: FetchFailure | null): boolean {
+function settlesRetry(failure: FetchFailure | null): boolean {
   if (failure === null) return true;
   return failure.kind === "http" && failure.status === 409;
 }

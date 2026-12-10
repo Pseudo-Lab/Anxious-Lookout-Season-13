@@ -11,7 +11,7 @@ const TABS = [
   { key: "materials", label: "자료" },
   { key: "documents", label: "문서" },
 ] as const;
-// #44: 대화 탭은 없다. 대화는 오른쪽 아래 공통 대화창(ChatDock)에서만 연다. 예전 주소(?tab=sessions)는 자료 탭을 보인다.
+// 모르는 탭(예전 ?tab=sessions 등)은 자료 탭을 보인다.
 
 type Tab = (typeof TABS)[number]["key"];
 

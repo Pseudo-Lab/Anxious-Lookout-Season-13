@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, usePathname } from "next/navigation";
+import { useParams } from "next/navigation";
 import { API_ENABLED } from "@/lib/constants";
 import { useAuth } from "@/hooks/useAuth";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
@@ -11,7 +11,6 @@ import type { FetchResult } from "@/lib/api/client";
 import type { Post, PublicPost } from "@/lib/posts/types";
 import { writePostPath } from "@/lib/routes";
 import { useLoad } from "@/lib/research/hooks";
-import { useRegisterPage } from "@/lib/research/pageContext";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
 import PostArticle from "@/components/posts/PostArticle";
@@ -116,8 +115,6 @@ function Loaded({ slug }: { slug: string }) {
   const loaded = result?.ok ? result.data : null;
   const isAuthor = !!user && !!loaded?.author.login && user.login === loaded.author.login;
   const authorDocs = useAuthorDocuments(loaded, isAuthor);
-  // 대화창 문맥: 공개 글은 slug가 아니라 postId로 보낸다(#28 계약). 불러오기 전에는 알리지 않는다.
-  useRegisterPage(usePathname(), result?.ok ? { kind: "public_post", resourceId: result.data.postId } : null);
   // 서버 HTML에는 글이 없으므로 탭 제목은 불러온 뒤 정한다(그 전에는 metadata의 "글").
   useDocumentTitle(result?.ok ? result.data.title : null);
 

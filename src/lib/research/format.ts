@@ -25,17 +25,6 @@ export function fromLocalInput(value: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-/** 세션 원본/도구 입력·출력 표시용. 실행하지 않고 텍스트로만 보여준다. */
-export function toDisplayText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === undefined) return "";
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
 export function hostOf(url: string): string {
   try {
     return new URL(url).host;

@@ -209,22 +209,6 @@ samp {
   word-break: normal;
 }
 
-/* 넓은 화면에서 공통 대화창이 열려 있으면 본문이 가려지지 않게 대화창 폭(ChatDock이 정함)만큼 오른쪽을 비운다. */
-@media (min-width: 768px) {
-  html[data-chat-open] body {
-    padding-right: var(--chat-panel-width, 26rem);
-  }
-}
-
-/* 대화창 폭을 끄는 동안: 어디서든 조절 커서를 유지하고 본문 글자가 선택되지 않게 한다. */
-html[data-chat-resizing],
-html[data-chat-resizing] * {
-  cursor: col-resize !important;
-}
-html[data-chat-resizing] body {
-  user-select: none;
-}
-
 /* #80 F4: 글 본문(읽기 화면·발행 미리보기·편집기 공통). 넓은 화면에서만 키운다(작은 화면은 body 크기 그대로).
    글자 크기 mark(pt)는 절대 크기라 바뀌지 않고, 제목 등 em 단위는 함께 커진다. 읽기 폭은 PostArticle(max-w-4xl). */
 @media (min-width: 768px) {
@@ -357,7 +341,7 @@ html[data-chat-resizing] body {
 .prose .table-scroll .cell {
   display: block;
   min-width: 3rem;
-  /* 한 칸은 보이는 표 영역 안에 다 들어오게(좁은 대화창에서도 칸 하나를 한눈에) */
+  /* 한 칸은 보이는 표 영역 안에 다 들어오게(좁은 화면에서도 칸 하나를 한눈에) */
   max-width: min(18rem, 75cqw);
   overflow-wrap: anywhere;
 }
@@ -414,39 +398,6 @@ html[data-chat-resizing] body {
   color: var(--color-muted);
   margin-top: 1em;
   margin-bottom: 1em;
-}
-
-/* 대화창 답변: 좁은 폭에 맞춘 제목 크기·문단 여백 */
-.prose-compact > :first-child {
-  margin-top: 0;
-}
-.prose-compact > :last-child {
-  margin-bottom: 0;
-}
-.prose-compact h1,
-.prose-compact h2 {
-  margin-top: 1.25em;
-  margin-bottom: 0.5em;
-  font-size: 1.125em;
-  border-bottom: 0;
-  padding-bottom: 0;
-}
-.prose-compact h3 {
-  margin-top: 1em;
-  font-size: 1em;
-}
-.prose-compact p {
-  margin-top: 0.6em;
-  margin-bottom: 0.6em;
-  line-height: 1.7;
-}
-.prose-compact pre {
-  border-radius: 0.5rem;
-  padding: 0.75em;
-}
-.prose-compact th,
-.prose-compact td {
-  padding: 0.375em 0.625em;
 }
 
 /*

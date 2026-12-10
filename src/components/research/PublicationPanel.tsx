@@ -198,7 +198,7 @@ export default function PublicationPanel({ doc, onChanged }: { doc: ResearchDocu
   const pub = doc.publication;
 
   async function revoke() {
-    if (!window.confirm("공개를 철회할까요? 개인 문서·자료·버전·관계·대화는 그대로 보존됩니다.")) return;
+    if (!window.confirm("공개를 철회할까요? 개인 문서·자료·버전·관계는 그대로 보존됩니다.")) return;
     const res = await run(`revoke:${doc.id}:${doc.version}`, (ctx) => revokePublication(doc.id, doc.version, ctx));
     if (res.ok) {
       setFailure(null);

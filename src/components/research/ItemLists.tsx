@@ -2,14 +2,11 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import type { FetchFailure } from "@/lib/api/client";
-import { listDocuments, listMaterials, listSessions, restoreSession } from "@/lib/research/api";
-import { useMutation } from "@/lib/research/hooks";
+import { listDocuments, listMaterials } from "@/lib/research/api";
 import { usePagedList } from "@/lib/research/usePagedList";
-import { CONTENT_KIND_LABELS, type SessionSummary } from "@/lib/research/types";
+import { CONTENT_KIND_LABELS } from "@/lib/research/types";
 import { displayHost, formatDateTime } from "@/lib/research/format";
 import ErrorNotice from "@/components/research/ErrorNotice";
-import { useChat } from "@/components/chat/ChatProvider";
 import Notice from "@/components/research/Notice";
 import { documentPath, materialPath } from "@/lib/routes";
 
@@ -21,7 +18,6 @@ function ListFrame({
   emptyText,
   hasMore,
   onMore,
-  compact = false,
   children,
 }: {
   failure: Parameters<typeof ErrorNotice>[0]["failure"] | null;
@@ -31,8 +27,6 @@ function ListFrame({
   emptyText: string;
   hasMore: boolean;
   onMore: () => void;
-  /** 대화창처럼 좁은 곳: 카드 없이 구분선만 둔다. */
-  compact?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -40,7 +34,7 @@ function ListFrame({
       {failure && <ErrorNotice failure={failure} prefix="목록을 불러오지 못했습니다." />}
       {!failure && loaded && empty && <Notice tone="info">{emptyText}</Notice>}
       {!empty && (
-        <ul className={compact ? "-mx-2 divide-y divide-stone-100" : "divide-y divide-stone-100 rounded-2xl bg-white shadow-sm ring-1 ring-stone-200/60"}>
+        <ul className="divide-y divide-stone-100 rounded-2xl bg-white shadow-sm ring-1 ring-stone-200/60">
           {children}
         </ul>
       )}
@@ -55,7 +49,7 @@ function ListFrame({
 }
 
 /** #119 I4: 체크박스 대신 켜고 끄는 스위치(값 "on"을 드러내지 않는다). */
-function ArchivedToggle({ value, onChange, label = "보관한 항목 보기" }: { value: boolean; onChange: (v: boolean) => void; label?: string }) {
+function ArchivedToggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
   return (
     <button
       type="button"
@@ -70,7 +64,7 @@ function ArchivedToggle({ value, onChange, label = "보관한 항목 보기" }: 
       >
         <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${value ? "translate-x-4" : "translate-x-0.5"}`} />
       </span>
-      {label}
+      보관한 항목 보기
     </button>
   );
 }
@@ -311,102 +305,6 @@ export function DocumentList() {
               </Link>
             </li>,
           ];
-        })}
-      </ListFrame>
-    </section>
-  );
-}
-
-// #119 N2·R1: 상태 이름은 사용자가 할 수 있는 일로 읽히게 한다(따로 설명하지 않는다).
-export const SESSION_STATE_LABELS = { idle: "질문 가능", running: "답변 작성 중", failed: "실패" } as const;
-
-/** #119 N4: 보관한 대화 되돌리기(목록에 다시 보이게). */
-function RestoreSession({ session, onRestored }: { session: SessionSummary; onRestored: () => void }) {
-  const { run, busy } = useMutation();
-  const [failure, setFailure] = useState<FetchFailure | null>(null);
-  async function restore() {
-    const res = await run(`session:restore:${session.id}:${session.version}`, (ctx) => restoreSession(session.id, session.version, ctx));
-    if (res.ok) onRestored();
-    else setFailure(res.failure);
-  }
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => void restore()}
-        disabled={busy}
-        aria-label={`되돌리기: ${session.title || "(제목 없음)"}`}
-        className="shrink-0 rounded-md border border-stone-300 px-2 py-1 text-xs text-stone-700 hover:bg-stone-50 disabled:opacity-50"
-      >
-        {busy ? "되돌리는 중..." : "되돌리기"}
-      </button>
-      {failure && <ErrorNotice failure={failure} prefix="되돌리지 못했습니다." />}
-    </>
-  );
-}
-
-// 대화는 공통 대화창에서 연다. 링크 주소는 기존 대화 링크(새 탭·복사)와 호환되게 유지한다.
-export function SessionList({ action, compact = false }: { action?: ReactNode; compact?: boolean }) {
-  const { openSession } = useChat();
-  const [archived, setArchived] = useState(false);
-  const [rev, setRev] = useState(0);
-  const list = usePagedList(`sessions:${archived}:${rev}`, (cursor) => listSessions(cursor, archived));
-  // #119 N1: 같은 제목이 여럿이면 시작 시각으로 구분한다
-  const titleCount = new Map<string, number>();
-  for (const s of list.items) titleCount.set(s.title, (titleCount.get(s.title) ?? 0) + 1);
-  return (
-    <section className="space-y-3">
-      {!archived && action}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ArchivedToggle value={archived} onChange={setArchived} label="보관한 대화 보기" />
-      </div>
-      <ListFrame
-        failure={list.failure}
-        loading={list.loading}
-        loaded={list.loaded}
-        empty={list.items.length === 0}
-        emptyText={archived ? "보관한 대화가 없습니다." : "아직 대화가 없습니다."}
-        hasMore={list.nextCursor !== null}
-        onMore={() => void list.loadMore()}
-        compact={compact}
-      >
-        {list.items.map((s) => {
-          const dup = (titleCount.get(s.title) ?? 0) > 1 || !s.title;
-          const meta = (
-            <p className="mt-1 text-xs text-stone-600">
-              {SESSION_STATE_LABELS[s.state]} · {dup ? <>시작 {formatDateTime(s.createdAt)} · </> : null}최근 {formatDateTime(s.updatedAt)}
-            </p>
-          );
-          const titleClass = compact ? "text-sm font-medium text-stone-900" : "font-medium text-stone-900";
-          if (archived) {
-            return (
-              <li key={s.id} className={`flex items-start justify-between gap-2 ${compact ? "px-2 py-2.5" : "px-5 py-4"}`}>
-                <div className="min-w-0">
-                  <p className={titleClass}>{s.title || "(제목 없음)"}</p>
-                  {meta}
-                </div>
-                <RestoreSession session={s} onRestored={() => setRev((r) => r + 1)} />
-              </li>
-            );
-          }
-          return (
-            <li key={s.id}>
-              <Link
-                href={`/research/session/?id=${encodeURIComponent(s.id)}`}
-                // #119 N3: 대화 목록은 대화창 안에서 열므로 링크마다 미리 불러오지 않는다
-                prefetch={false}
-                onClick={(e) => {
-                  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                  e.preventDefault();
-                  openSession(s.id);
-                }}
-                className={compact ? "block rounded-md px-2 py-2.5 hover:bg-stone-50" : "block px-5 py-4 hover:bg-stone-50"}
-              >
-                <p className={titleClass}>{s.title || "(제목 없음)"}</p>
-                {meta}
-              </Link>
-            </li>
-          );
         })}
       </ListFrame>
     </section>

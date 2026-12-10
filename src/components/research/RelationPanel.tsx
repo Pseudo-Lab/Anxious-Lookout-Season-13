@@ -522,7 +522,7 @@ function AddRelationForm({ self, kinds, onAdded }: { self: Endpoint; kinds: Rela
 }
 
 /**
- * 이 항목과 연결된 자료·문서. 대화가 끝난 뒤에도 남는 개인 관계이며 공개 화면에는 나오지 않는다.
+ * 이 항목과 연결된 자료·문서. 개인 관계이며 공개 화면에는 나오지 않는다.
  * #105: 극성별(지지·확장 / 반박·이견 / 중립)로 묶고 이 항목 쪽에서 읽는 문구로 보인다. 예전 자유 텍스트 유형은 맨 뒤 ‘기타’.
  */
 export default function RelationPanel({ self, editable }: { self: Endpoint; editable: boolean }) {

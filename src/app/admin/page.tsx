@@ -20,12 +20,12 @@ const ACTIONS: Record<
   Action,
   { label: string; tone: string; removes: boolean; effect: string; input: (a: AdminAccount) => { role: "editor" | "commenter"; isApproved: boolean } }
 > = {
-  // 개인 자료·문서·Codex 이용 대상(승인된 편집자)으로 지정
+  // 개인 자료·문서 이용 대상(승인된 편집자)으로 지정
   grant: {
     label: "편집자로 지정",
     tone: "border-emerald-300 text-emerald-800 hover:bg-emerald-50",
     removes: false,
-    effect: "내 연구·글 쓰기·대화 기능을 쓸 수 있게 됩니다.",
+    effect: "내 연구·글 쓰기 기능을 쓸 수 있게 됩니다.",
     input: () => ({ role: "editor", isApproved: true }),
   },
   // 승인은 유지하고 편집자 역할만 해제
@@ -33,7 +33,7 @@ const ACTIONS: Record<
     label: "편집자 해제",
     tone: "border-red-300 text-red-700 hover:bg-red-50",
     removes: true,
-    effect: "내 연구·대화 기능을 더 이상 쓸 수 없습니다.",
+    effect: "내 연구 기능을 더 이상 쓸 수 없습니다.",
     input: (a) => ({ role: "commenter", isApproved: a.isApproved }),
   },
   // 승인 자체를 취소
@@ -41,7 +41,7 @@ const ACTIONS: Record<
     label: "승인 취소",
     tone: "border-red-300 text-red-700 hover:bg-red-50",
     removes: true,
-    effect: "글 쓰기·내 연구·대화를 모두 쓸 수 없게 됩니다.",
+    effect: "글 쓰기·내 연구를 모두 쓸 수 없게 됩니다.",
     input: () => ({ role: "commenter", isApproved: false }),
   },
 };
