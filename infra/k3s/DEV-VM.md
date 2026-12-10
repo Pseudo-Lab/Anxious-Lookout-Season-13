@@ -275,7 +275,7 @@ Then apply the hosting procedure as written: `infra/hosting/render.sh` output se
 2. **Site checks after the rollout:**
    - From the API Pod, `/readyz` returns 200.
    - Through Traefik with the guest's Host: the web root and `/api/version` return 200, and `/api/internal/research/tools` returns 404.
-   - With the synthetic owner session (below): a research read, then a human save with CAS, then a readback that shows the new `human` version.
+   - With the synthetic owner session (below, step 5): a research read, a create, a CAS PATCH with `Origin` and `expectedVersion` (a stale version is 409), and a readback of the body and version number.
    - PAT path: follow `backend/AGENT-RESEARCH.md` "Operating the PAT API". The guest origin is plain HTTP, so `RESEARCH_AGENT_API_ENABLE` stays false there (the API refuses it without HTTPS 443) and `POST /api/research/agent/v1/research_list` returns 404. PAT issue and use are checked only on an HTTPS origin.
 
 History (#124): before #124 this section also deployed one runner Pod through the #16/#18 pool rollout (runner namespace manifests, worker database URLs, `multi-user-runners/rollout/README.md`, `issue16-controller`), and used `access_image_audit.py` / `common_chatbot_image_audit.py`. Those assets are removed with the runner. A guest that still has `codex-runner` / `runner-control` objects or issue16 units keeps them until the #124 cleanup runbook; do not start them. The R4 (2026-10-25) evidence for that path stays on #48.
@@ -311,9 +311,12 @@ Every identifier marks itself as synthetic:
    VALUES ('<token_hash>', '00000000-0000-4000-8000-000000000048', '<csrf>', now() + interval '1 hour');
    ```
 
-5. Run the site checks of step 2 above through `curl --resolve 192.88.99.1:80:10.0.0.107` (Traefik's ServiceLB address, see Network) with header `Cookie: anxious_session=<token>`:
-   - `GET /api/research/documents` returns `200`.
-   - The human save uses `POST /api/research/documents` with headers `x-csrf-token: <csrf>` and `Idempotency-Key: <uuid>`, then a readback by `GET` shows the new `human` version.
+5. Run the site checks of step 2 above through `curl --resolve 192.88.99.1:80:10.0.0.107` (Traefik's ServiceLB address, see Network). Every request sends `Cookie: anxious_session=<token>`. Every write also sends `Origin: http://192.88.99.1` (the exact `AUTH_ORIGIN`; a missing or different Origin is 403 `origin_not_allowed`), `x-csrf-token: <csrf>`, `Idempotency-Key: <new uuid>` and `Content-Type: application/json`:
+   1. `GET /api/research/documents` returns `200`.
+   2. Create: `POST /api/research/documents` with `{"title":"devvm check","content":"v1"}` returns `201`. Record `id` and `version`.
+   3. CAS update: `PATCH /api/research/documents/<id>` with `{"title":"devvm check","content":"v2","expectedVersion":<version from step 2>}` returns `200` with `version` one higher. The same PATCH again with the old `expectedVersion` (new `Idempotency-Key`) returns `409`.
+   4. Readback: `GET /api/research/documents/<id>` returns `content` `v2`, the new `version` and `latestVersion.number` `2`.
+   5. Author kind is not in the API response. If it is needed, check it read-only in the guest database: `SELECT number, author_kind FROM research.versions WHERE item_id = '<id>' ORDER BY number` shows `1 human` and `2 human`.
 
 **Removal:**
 

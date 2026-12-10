@@ -18,7 +18,7 @@
 > - deleted objects absent (`--ignore-not-found`)
 > - the three m2-hosting ingress CNPs present (#62; the codex-runner check is retired with the runner, #124)
 > - Cilium forwarding/NAT chains and status
-> - the API Pod's verified-TLS request to `10.0.0.107:6443`
+> - the site checks in DEV-VM.md hosting procedure step 2 (the current API Pod mounts no ServiceAccount token, so the step 4 `/run/runner-kube` request to `10.0.0.107:6443` is a pre-#124 record, not a current check)
 > - DNS/HTTPS
 >
 > These do not apply: the old ipset/rule and sync-unit checks, the metrics outcome, and the real login → Codex response → logout run, which needs a real provider. See [PARITY.md](PARITY.md).
