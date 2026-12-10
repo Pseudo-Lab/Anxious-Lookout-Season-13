@@ -106,7 +106,7 @@ Production: this step needs the user's approval because it reads the live cluste
 3. The same patch without `--dry-run`, then `rollout status deployment/api --timeout=300s`, then dump → `api-patched.json` and `verify` it as in 2 (same `--configmap`).
 4. Checks on the **old image, patched spec, 0011**:
    - one Ready api Pod, restarts 0;
-   - `/readyz` 200;
+   - `/readyz` 200 in the api Pod (`app.probe`); through the gateway, `/api/health` 200 (same handler);
    - a human write: create, then CAS PATCH with `Origin` and `expectedVersion`, a stale version is 409, read back;
    - **PAT, by environment:**
      - production (HTTPS origin, flag `true`): a PAT read and a PAT write succeed;
@@ -118,7 +118,7 @@ Production: this step needs the user's approval because it reads the live cluste
 3. The same for `web` with its own image: `verify web-before.json <dry> --expect image --image <web ref>`. The verify accepts only that one image change on `m2-hosting/web`. The web Deployment has no #124 spec change.
 4. Checks (new images, still 0011; the image serves 0011 and 0012):
    - `/api/version` shows the release SHA;
-   - `/readyz` 200;
+   - `/readyz` 200 in the api Pod (`app.probe`); through the gateway, `/api/health` 200 (same handler);
    - removed routes: `$K -n m2-hosting exec deploy/api -- python -B -m ops.issue124_candidate routes` must print `"pass": true`. It runs in the api Pod with that Pod's own settings and needs no database. It checks:
      - every route #124 removed, with the method the pre-#124 app served it on (`REMOVED_ROUTES`, all 25 of b326d38: `codex/status`; the sessions list, create, detail, delete, item, messages, events, interrupt, restore and research-calls routes; the post, document and per-document proposal lists, details and their accept, comparison and discard actions; and `POST /api/internal/research/tools`), answers 404. That holds both through the `app.serve` gate and on the bare app, because the gate answers 404 for all of `/api/internal` and would hide a surviving callback route.
      - The requests go straight into the app with the configured origin's scheme and Host, as the reviewed proxy delivers them, so the app's transport check (AuthTransport) runs unchanged. Plain HTTP to `127.0.0.1:8080` would get 503 on every research path in GitHub OAuth mode.
@@ -204,9 +204,9 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
    3. `$K cp` the ③ `inventory.json` to its `/tmp`, then `exec issue124-verify -- python -B -m ops.issue124_candidate verify-live --marker 0012_remove_chatbot --inventory /tmp/inventory.json --release <release SHA>`. As the API role it checks the schema, readiness and the image inventory. Over the Pod's own port (plain HTTP; both paths are outside the transport check) it checks `/readyz` 200 and `/api/version` = the release. Then it runs the `routes` check of ②4 in this Pod: removed routes 404 with their old methods, controls, and no 8081 listener. It must print `"pass": true`.
    4. Delete the Pod.
    - A failure here is **before R**: switch to the ③ pair (below). Nothing was written.
-5. **Resume point R:** `scale deployment api --replicas=1`. Writes resume when that Pod is Ready. Record R. Then check at once, through the gateway:
-   - `/readyz` 200;
-   - the ② checks;
+5. **Resume point R:** `scale deployment api --replicas=1`. Writes resume when that Pod is Ready. Record R. Then check at once:
+   - readiness: through the gateway `/api/health` 200 (the same handler as `/readyz`; the gateway sends only `/api` and `/api/…` to api, so `/readyz` through it reaches web), and `/readyz` 200 in the serving api Pod (`python -B -m app.probe /readyz`);
+   - the ② checks, the routes check in the serving api Pod;
    - an existing post image still served.
    If a check fails, scale api to 0 again, which stops writes, and go to "Incident after 0012".
 6. Runner writers stay stopped. ④ removes them.
