@@ -22,6 +22,7 @@ def live(flag='true'):
            {'name': 'DATABASE_URL_FILE', 'value': '/run/secrets/database-url'},
            {'name': 'AUTH_TRANSACTION_KEY_FILE', 'value': '/run/secrets/transaction-key'},
            {'name': 'GITHUB_CLIENT_SECRET_FILE', 'value': '/run/secrets/github-secret'},
+           ref('API_INTERNAL_CALLBACK_ON_PUBLIC'),
            {'name': 'CODEX_USER_RUNNERS_ENABLE', 'value': 'true'},
            {'name': 'CODEX_USER_RUNNER_MAX_PODS', 'value': '3'},
            {'name': 'CODEX_USER_RUNNER_IDLE_SECONDS', 'value': '900'},
@@ -145,7 +146,8 @@ def test_patch_removes_only_runner_parts_and_keeps_the_rest():
                                               'CODEX_RUNNER_NATIVE_SIZE_GIB', 'CODEX_RUNNER_CONTROL_SIZE_GIB', 'CODEX_USER_RUNNER_ALLOWLIST',
                                               'CODEX_USER_RUNNER_POOL_CONFIG_FILE', 'RESEARCH_STREAM_ENABLE', 'CODEX_RUNNER_STREAM_TEXT',
                                               'CODEX_RUNNER_STREAM_TRACE', 'CODEX_RUNNER_STREAM_RETIRED', 'STREAM_TRACE',
-                                              'CODEX_RUNNER_RESEARCH_API_ENABLE', 'RUNNER_TARGET_IMAGE', 'ROLLOUT_MAX_PARALLEL']),
+                                              'CODEX_RUNNER_RESEARCH_API_ENABLE', 'RUNNER_TARGET_IMAGE', 'ROLLOUT_MAX_PARALLEL',
+                                              'API_INTERNAL_CALLBACK_ON_PUBLIC']),
                        'flag': {'before': 'true', 'after': 'true'}, 'initContainers_removed': ['runner-pool-input'],
                        'volumeMounts_removed': ['pool-private', 'runner-kube'],
                        'volumes_removed': ['pool-input', 'pool-private', 'runner-kube']}
@@ -245,7 +247,7 @@ def test_envfrom_configmap_with_chatbot_keys_refuses():
     deployment = edit(lambda s: s['containers'][0].__setitem__('envFrom', [{'configMapRef': {'name': 'hosting-config'}}]))
     clean = {'metadata': {'name': 'hosting-config'}, 'data': {'APP_ENV': 'production'}}
     render(deployment, 'true', clean)
-    for key in ('CODEX_USER_RUNNERS_ENABLE', 'RESEARCH_AGENT_API_ENABLE', 'STREAM_TRACE'):
+    for key in ('CODEX_USER_RUNNERS_ENABLE', 'RESEARCH_AGENT_API_ENABLE', 'STREAM_TRACE', 'API_INTERNAL_CALLBACK_ON_PUBLIC'):
         with pytest.raises(Refused):
             render(deployment, 'true', {'metadata': {'name': 'hosting-config'}, 'data': {'APP_ENV': 'x', key: 'true'}})
 
@@ -309,3 +311,105 @@ def test_restore_cli(tmp_path, capsys):
     assert main(['restore', str(original), str(current)]) == 0
     assert json.loads(capsys.readouterr().out)[2]['path'] == '/spec/template/spec'
     assert main(['restore', str(original)]) == 1
+
+
+def swap_volume(name, value):
+    def change(spec):
+        spec['volumes'] = [dict(value, name=name) if v['name'] == name else v for v in spec['volumes']]
+    return change
+
+
+@pytest.mark.parametrize('name,change', [
+    ('pool-input as a PVC', swap_volume('pool-input', {'persistentVolumeClaim': {'claimName': 'something'}})),
+    ('pool-input other Secret', swap_volume('pool-input', {'secret': {'secretName': 'hosting-api'}})),
+    ('pool-private on disk', swap_volume('pool-private', {'emptyDir': {'sizeLimit': '1Mi'}})),
+    ('runner-kube other sources', swap_volume('runner-kube', {'projected': {'sources': [
+        {'serviceAccountToken': {'path': 'token'}}]}})),
+    ('runner-kube as a hostPath', swap_volume('runner-kube', {'hostPath': {'path': '/run/runner-kube'}})),
+    ('api mount moved', lambda s: s['containers'][0]['volumeMounts'].__setitem__(
+        2, {'name': 'pool-private', 'mountPath': '/somewhere', 'readOnly': True})),
+    ('api mount writable', lambda s: s['containers'][0]['volumeMounts'].__setitem__(
+        3, {'name': 'runner-kube', 'mountPath': '/run/runner-kube'})),
+    ('api mounts pool-input', lambda s: s['containers'][0]['volumeMounts'].append(
+        {'name': 'pool-input', 'mountPath': '/run/pool-input', 'readOnly': True})),
+    ('init mounts more', lambda s: s['initContainers'][0]['volumeMounts'].append({'name': 'tmp', 'mountPath': '/tmp'})),
+    ('init mounts less', lambda s: s['initContainers'][0]['volumeMounts'].pop()),
+    ('init mount twice', lambda s: s['initContainers'][0]['volumeMounts'].append(
+        {'name': 'pool-private', 'mountPath': '/run/pool-private'})),
+    ('older writer volume', lambda s: s['volumes'].append({'name': 'runner-input', 'emptyDir': {}})),
+    ('older writer init', lambda s: s['initContainers'].append({'name': 'runner-private-input', 'image': IMAGE})),
+])
+def test_runner_names_qualify_only_in_their_reviewed_shape(name, change):
+    """review B5 r1 major: a runner-like name with another source, path or link is not removed, it refuses."""
+    with pytest.raises(Refused):
+        render(edit(change), 'true')
+
+
+def web(image=IMAGE):
+    value = {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+             'metadata': {'name': 'web', 'namespace': 'm2-hosting', 'uid': '1a2b3c4d-1111-4222-8333-444455556666',
+                          'resourceVersion': '9001', 'generation': 3},
+             'spec': {'replicas': 1, 'template': {'metadata': {'labels': {'app': 'hosting-web'}}, 'spec': {
+                 'containers': [{'name': 'web', 'image': image, 'imagePullPolicy': 'Never',
+                                 'env': [{'name': 'PORT', 'value': '8080'}]}]}}}}
+    return value
+
+
+def test_web_image_switch_and_back_verify():
+    """review B5 r1 blocker: ② and R1 switch web too; only its one image may change."""
+    before = web()
+    after = server_side(before, before)
+    after['spec']['template']['spec']['containers'][0]['image'] = NEW_IMAGE
+    assert verify(before, after, 'image', image=NEW_IMAGE) == ['/spec/template/spec/containers/0/image']
+    assert verify(after, server_side(after, before), 'image', image=IMAGE) == ['/spec/template/spec/containers/0/image']
+    extra = copy.deepcopy(after)
+    extra['spec']['template']['spec']['containers'][0]['env'].append({'name': 'X', 'value': '1'})
+    with pytest.raises(Refused, match='unexpected'):
+        verify(before, extra, 'image', image=NEW_IMAGE)
+    with pytest.raises(Refused):
+        verify(before, after, 'image', image=IMAGE)  # the image that is not there
+    renamed = copy.deepcopy(before)
+    renamed['spec']['template']['spec']['containers'][0]['name'] = 'api'
+    with pytest.raises(Refused):
+        verify(renamed, renamed, 'image', image=IMAGE)
+    for value in (web(), live()):
+        value['metadata']['name'] = 'other'
+        with pytest.raises(Refused):
+            verify(value, value, 'image', image=IMAGE)
+    with pytest.raises(Refused):
+        render(web(), 'true')  # the patch and restore stay api-only
+    with pytest.raises(Refused):
+        restore(web(), web())
+
+
+def test_envfrom_template_round_trip_needs_the_configmap_dump_everywhere():
+    """review B5 r1 blocker: the render.sh api template keeps envFrom: hosting-config; render and verify both take it."""
+    before = edit(lambda s: s['containers'][0].__setitem__('envFrom', [{'configMapRef': {'name': 'hosting-config'}}]))
+    configmap = {'metadata': {'name': 'hosting-config'}, 'data': {'APP_ENV': 'production', 'AUTH_ORIGIN': 'https://x'}}
+    with pytest.raises(Refused):
+        render(before, 'true')
+    patch, _ = render(before, 'true', configmap)
+    after = server_side(before, apply(before, patch))
+    assert after['spec']['template']['spec']['containers'][0]['envFrom'] == [{'configMapRef': {'name': 'hosting-config'}}]
+    assert verify(before, after, 'patch', enable='true', configmap=configmap)
+    with pytest.raises(Refused):
+        verify(before, after, 'patch', enable='true')
+
+
+def test_verify_pod_is_the_patched_template_unrouted_and_read_only():
+    """review B5 r1 blocker: 0012 is checked by a Pod no Service selects, before writes resume."""
+    from ops.api_env_patch import verify_pod
+    patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
+    pod = verify_pod(patched)
+    assert pod['metadata'] == {'name': 'issue124-verify', 'namespace': 'm2-hosting', 'labels': {'app': 'hosting-ops'}}
+    spec, template = pod['spec'], patched['spec']['template']['spec']
+    assert spec['restartPolicy'] == 'Never' and spec['activeDeadlineSeconds'] == 3600
+    assert spec['containers'][0]['image'] == template['containers'][0]['image']
+    assert spec['containers'][0]['env'] == template['containers'][0]['env']
+    assert {'name': 'post-images', 'persistentVolumeClaim': {'claimName': 'hosting-post-images', 'readOnly': True}} in spec['volumes']
+    assert {'name': 'post-images', 'mountPath': '/var/lib/posts/images', 'readOnly': True} in spec['containers'][0]['volumeMounts']
+    assert patched['spec']['template']['spec']['volumes'] == template['volumes']  # the dump is not modified
+    with pytest.raises(Refused):
+        verify_pod(live())  # the pre-patch spec still has the runner initContainer
+    with pytest.raises(Refused):
+        verify_pod(web())

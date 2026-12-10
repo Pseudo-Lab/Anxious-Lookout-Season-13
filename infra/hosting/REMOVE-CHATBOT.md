@@ -34,29 +34,39 @@ Production: this step needs the user's approval because it reads the live cluste
    - `get pvc,pods -o json` → `m2-objects.json`.
    - Secret **metadata only**: `get secret -o custom-columns=NAME:.metadata.name,UID:.metadata.uid,RV:.metadata.resourceVersion`.
    - Current api/web Pod `imageID`s.
-2. Patch plan (the removal list comes from this output, not from expectation): `RESEARCH_AGENT_API_ENABLE=<the live literal> bash infra/hosting/render-api-env.sh $W/live/api-before.json [hosting-config.json] > $W/live/api-patch.json 2> $W/live/api-patch-summary.json`.
-   - The summary lists the env names, initContainers, volumeMounts and volumes it removes.
-   - `REFUSED: …` means the live object has something unreviewed (an unknown initContainer, Secret volume or token volume, a flag that differs, an `envFrom` without its ConfigMap dump). Stop and send the summary to back; the tool's lists change only through review.
+2. Patch plan (the removal list comes from this output, not from expectation): `RESEARCH_AGENT_API_ENABLE=<the live literal> bash infra/hosting/render-api-env.sh $W/live/api-before.json $W/live/hosting-config.json > $W/live/api-patch.json 2> $W/live/api-patch-summary.json`.
+   - **The ConfigMap dump is always passed**, here and to every `verify --expect patch` (`--configmap $W/live/hosting-config.json`). The `render.sh` api template has `envFrom: hosting-config`, and the tool refuses an `envFrom` it cannot check.
+   - The summary file keeps the whole summary: the env names, initContainers, volumeMounts and volumes it removes. Never cut it; it fixes the removal list.
+   - `REFUSED: …` means the live object has something unreviewed. Stop and send the summary to back; the tool's lists change only through review. Examples:
+     - a runner-like name in a shape other than the one the removed writer produced: another volume source, mount path or initContainer mounts;
+     - a runner object of an older writer;
+     - a Secret or token volume that is not reviewed;
+     - a flag that differs;
+     - chatbot keys in the `envFrom` ConfigMap.
    - The flag input must equal the live literal. #124 never turns the PAT API on or off.
 3. Runner leftovers, names and counts only:
    - namespaces `codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker` (`get ns --ignore-not-found`), and per namespace `get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ciliumnetworkpolicy -o name`;
    - cluster-scoped: `get clusterrole,clusterrolebinding,ciliumclusterwidenetworkpolicy -o name` filtered to runner/broker names;
-   - **OpenEBS**:
-     - `get pv -o json`, listing each PV's name, `claimRef` namespace/name, storageClass, reclaimPolicy, phase and capacity;
-     - `-n openebs get lvmvolumes.local.openebs.io -o json` (names, owner node, size);
-     - every Pod in every namespace whose volumes name one of those PVCs.
-     A PV whose claim is in a runner namespace, or a Released/Retain PV whose claim was there, is a cleanup candidate. One bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) never is.
+   - **Volumes (OpenEBS and any other CSI or static PV):**
+     - `get pv -o json`, listing each PV's name, `claimRef` namespace/name/**UID**, storageClass, reclaimPolicy, phase, capacity, CSI driver and **`volumeHandle`**;
+     - `-n openebs get lvmvolumes.local.openebs.io -o json` (names, owner node, size), if that CRD exists;
+     - every Pod in every namespace whose volumes name a PVC.
+     - Each runner-namespace PVC is matched as PVC UID → PV → `volumeHandle` → LVMVolume (or other backing).
+     - **A `Delete` PV is deleted, with its backing storage, as soon as its PVC goes**, which happens when its namespace is deleted. It is therefore a cleanup item of namespace deletion itself. A `Retain` PV stays and is deleted explicitly.
+     - A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate. A namespace that is neither a runner namespace nor `m2-hosting` is not in this runbook: production ⓪ must show none. On the development VM, test leftovers are disposed of by their own sheet before ④.
    - systemd: `systemctl list-unit-files 'issue16-*'` and `systemctl list-units --all 'issue16-*'` (supply, controller, observer, restore, storage-root timers/services);
    - node paths, **sizes only** (`du -sx`, never contents): `/etc/anxious-lookout/issue16`, `/var/lib/anxious-lookout/user-runners`, `/var/lib/anxious-lookout/issue16-d4`, `/var/lib/anxious-lookout/runner-rehearsal`;
    - containerd image refs for runner/broker images (`k3s ctr -n k8s.io images ls`).
-4. Database (psql in `postgres-0`, read-only statements):
-   - `SELECT version_num FROM research.alembic_version` (must be `0011_ui_feedback`; anything else stops);
-   - the counts 0012 will print: conversations, document_proposals, post_proposals, `post_markdown_backups WHERE storage_table='post_proposals'`;
-   - runner schemas present (`pg_namespace`);
-   - the three runner roles with their attributes;
-   - **their login members** (`pg_auth_members` → `rolname`, `rolcanlogin`): these stay after 0012 and are dropped in ④;
-   - `pg_shdepend` rows for the three roles, **per database**. 0012 refuses on any dependency in any database, so a non-zero row here is fixed (by review) before the gate;
-   - `SELECT datname FROM pg_database`.
+4. Database: `$K -n m2-hosting exec -i postgres-0 -c postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting < infra/hosting/issue124-removal-plan.sql > $W/live/plan.txt`. This is one read-only transaction. It prints:
+   - `marker|`: must be `0011_ui_feedback`; anything else stops;
+   - the counts 0012 will remove;
+   - the runner schemas, their owners and object counts;
+   - the three roles with their attributes;
+   - **their login members**: these stay after 0012 and are dropped in ④;
+   - every shared dependency on the three roles, classified per database and role:
+     - **reviewed**: 0012 drops the object (anything in or on a runner schema, or the three dropped tables) or revokes exactly that ACL (`auth.accounts`/schema `auth` for the controller and observer roles; `auth.sessions`/schema `research` for the observer);
+     - **remaining**: everything else, listed one per line. That includes anything in another database or on shared objects.
+   - Reviewed dependencies are normal on a runner installation. **0012 refuses while anything remains**, so a `remaining|` line is resolved, by review, before the gate. `plan.txt` here is the survey; the gate uses the recount at Q (③6).
 
 ## ① Deployment patch, then ② image switch: one window
 
@@ -65,31 +75,36 @@ Production: this step needs the user's approval because it reads the live cluste
 ① (the patch is itself a rollout of the old image on a new spec):
 1. `umask 077`. Use the `$W/live/api-patch.json` from ⓪. If ⓪ is older than the window, take a new dump and render again: the patch tests `metadata.uid`, `metadata.resourceVersion` and every array it replaces, and refuses if anything moved.
 2. `$K -n m2-hosting patch deployment api --type=json --patch-file $W/live/api-patch.json --dry-run=server -o json > $W/w1/api-dry.json`
-   then `python3 -I -B backend/ops/api_env_patch.py verify $W/live/api-before.json $W/w1/api-dry.json --expect patch --enable <flag>`. It must print `pass: true`; anything else names the unexpected paths, never their values.
-3. The same patch without `--dry-run`, then `rollout status deployment/api --timeout=300s`, then dump → `api-patched.json` and `verify` it as in 2.
+   then `python3 -I -B backend/ops/api_env_patch.py verify $W/live/api-before.json $W/w1/api-dry.json --expect patch --enable <flag> --configmap $W/live/hosting-config.json`. It must print `pass: true`; anything else names the unexpected paths, never their values.
+3. The same patch without `--dry-run`, then `rollout status deployment/api --timeout=300s`, then dump → `api-patched.json` and `verify` it as in 2 (same `--configmap`).
 4. Checks on the **old image, patched spec, 0011**:
    - one Ready api Pod, restarts 0;
    - `/readyz` 200;
    - a human write: create, then CAS PATCH with `Origin` and `expectedVersion`, a stale version is 409, read back;
-   - PAT read and write on an HTTPS origin (production; on the development VM the flag is false and the PAT route is 404).
+   - **PAT, by environment:**
+     - production (HTTPS origin, flag `true`): a PAT read and a PAT write succeed;
+     - development VM (plain HTTP, flag `false`): `POST /api/research/agent/v1/research_list` is 404.
 
 ② immediately after:
 1. Import and check the release images (RELEASE-ROUNDTRIP.md).
 2. `IMAGE=<new api ref> bash infra/hosting/render-image-patch.sh api` → server dry-run → `verify api-patched.json <dry> --expect image --image <ref>` → apply → `rollout status` → dump `api-new.json` → verify again.
-3. The same for `web` with its own image. The web Deployment has no #124 spec change.
+3. The same for `web` with its own image: `verify web-before.json <dry> --expect image --image <web ref>`. The verify accepts only that one image change on `m2-hosting/web`. The web Deployment has no #124 spec change.
 4. Checks (new images, still 0011; the image serves 0011 and 0012):
    - `/api/version` shows the release SHA;
    - `/readyz` 200;
-   - removed routes are 404 (`/api/research/conversations`, `/api/research/proposals`, `/api/internal/research/tools`);
+   - the removed routes answer 404 to an anonymous GET. These are the paths the pre-#124 app served (`ops.issue124_candidate.REMOVED_ROUTES`):
+     - `/api/research/sessions` and `/api/research/codex/status`;
+     - `/api/research/post-proposals`, `/api/research/document-proposals` and `/api/research/documents/<id>/proposals`;
+     - `/api/internal/research/tools`.
    - the human write as in ①4;
-   - PAT read and write (HTTPS origin);
+   - PAT as in ①4: production read and write succeed; development VM 404;
    - the web root 200 with no chatbot entry (front's check list).
 
 ### Rollback while the database is still 0011
 
 The old image accepts only research revision `0011_ui_feedback`, so these exist **only before 0012.** After 0012 there is no image rollback; see "Incident after 0012".
 
-- **R1, old images on the patched spec** (the state after ①): `render-image-patch.sh` with the current-image refs recorded in ⓪, for api and web; `verify --expect image`; then the ①4 checks.
+- **R1, old images on the patched spec** (the state after ①): `render-image-patch.sh` with the current-image refs recorded in ⓪, for api and web; `verify --expect image` for each workload; then the ①4 checks.
 - **R2, the pre-window spec**:
   1. `python3 -I -B backend/ops/api_env_patch.py restore $W/live/api-before.json <current dump> > $W/r2/restore.json`. The JSON patch tests the current uid and resourceVersion, then puts back the saved pod template exactly: runner initContainer, volumes, env and old image.
   2. Server dry-run, then `verify <current> <dry> --expect restore --original $W/live/api-before.json`, then apply.
@@ -107,64 +122,74 @@ Writers stay stopped from the start of ③ until the resume point.
    - Site writes: `$K -n m2-hosting scale deployment api --replicas=0`, then wait until no `app=hosting-api` Pod remains. The web stays up and shows that the API is unavailable; announce this.
    - Drained: in `postgres-0`, `SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()` is 0. Repeat after 30 s. Record the time as **Q**.
 2. **DB dump:** `bash infra/hosting/db-backup.sh k3s $W/backup/db.dump` (full database, `--no-owner --no-privileges`, checksum file).
-3. **Row digests at Q:**
-   - `$K -n m2-hosting exec -i postgres-0 -c postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting < infra/hosting/issue124-table-hashes.sql > $W/backup/rows-live.txt`.
-   - The output is one line per table (`schema.table|rows|md5`), across every schema.
-4. **Image copy at Q:**
-   - `API_IMAGE=<new api ref> bash infra/hosting/render-issue124-pod.sh live | $K apply -f -`, then wait for Ready. The Pod mounts `hosting-post-images` read-only.
-   - `exec issue124-images-live -- python -B -m ops.post_image_inventory > $W/backup/inventory.json`. Any missing or corrupt bytes fail here.
-   - `exec issue124-images-live -- tar --numeric-owner -C /var/lib/posts/images -cf - . > $W/backup/images.tar`.
-   - Manifest: `exec … -- sh -c 'cd /var/lib/posts/images && find . -printf "%P\t%y\t%U:%G\t%m\t%s\n" | LC_ALL=C sort' > files-live.txt`.
-   - Hashes: `… find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2 > sha-live.txt`.
-   - `sha256sum` of every backup file → `$W/backup/SHA256SUMS`.
-   - Delete the Pod.
+3. **Row digests and row keys at Q.** In `postgres-0`, `psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting`:
+   - with `infra/hosting/issue124-table-hashes.sql` → `$W/backup/rows-live.txt`: one line per table (`schema.table|rows|md5`);
+   - with `infra/hosting/issue124-row-keys.sql` → `$W/backup/row-keys-Q.txt`: one line per row (`schema.table|key md5|row md5`), the base for a loss review after R.
+4. **Image copy at Q.** The boundary is the data directory `/var/lib/posts/images/data` (`POST_IMAGE_ROOT`), not the volume root. The root belongs to the volume (`root:10001`, setgid via fsGroup) and is never archived or restored.
+   1. `API_IMAGE=<new api ref> bash infra/hosting/render-issue124-pod.sh live | $K apply -f -`, then wait for Ready. The Pod mounts `hosting-post-images` read-only.
+   2. Volume root entries: `exec issue124-images-live -- ls -A /var/lib/posts/images`. They must be only `data`, or `data` and `lost+found`. Anything else stops: the boundary is not the reviewed one.
+   3. `exec … -- python -B -m ops.post_image_inventory > $W/backup/inventory.json`. Any missing or corrupt bytes fail here.
+   4. `exec … -- tar --numeric-owner -C /var/lib/posts/images -cf - data > $W/backup/images.tar`. The archive holds the data directory and everything under it: retained files and tombstones.
+   5. `exec … -- python -B -m ops.issue124_candidate manifest /var/lib/posts/images/data > $W/backup/manifest-live.txt`. This is one process, with no pipeline that could hide a failure. Each line is path, type, uid:gid, mode, size, and sha256 for files (or the target for links). The data directory's own owner and mode: `exec … -- stat -c '%u:%g %a' /var/lib/posts/images/data > $W/backup/data-dir-live.txt`.
+   6. `sha256sum` of every backup file → `$W/backup/SHA256SUMS`. Delete the Pod.
    - **A failure in 2, 3 or 4 invalidates the whole pair.** Never keep a DB-only or images-only backup as the recovery point.
 5. **Candidate pair (writers still stopped):**
    - DB: `createdb restore_124_<run-id>` in `postgres-0`, then `pg_restore -U postgres -d restore_124_<run-id> --no-owner --no-privileges --exit-on-error --single-transaction < db.dump`.
    - Row digests of the candidate **before** grants are reapplied (that step revokes sessions): `rows-candidate.txt` must equal `rows-live.txt`.
    - New PVC `hosting-post-images-restore-<run-id>` with the same storageClass and size as `hosting-post-images` (from ⓪).
    - `API_IMAGE=… CANDIDATE_PVC=… bash infra/hosting/render-issue124-pod.sh candidate | $K apply -f -`.
-   - `exec -i … -- tar --numeric-owner -xpf - -C /var/lib/posts/images < images.tar`.
-   - The candidate's `files-*.txt` and `sha-*.txt` must equal the live ones.
-   - Copy `inventory.json` to the Pod's `/tmp`, then `exec … -- python -B -m ops.issue124_candidate --database restore_124_<run-id> --marker 0011_ui_feedback --inventory /tmp/inventory.json --confirm-isolated-candidate`. This runs the existing `restore_candidate` (reviewed grants), then, **as the API role**, checks the schema, readiness and the image inventory against the copy. It must print `"pass": true`.
+   - Unpack into the new volume: `exec -i issue124-images-candidate -- tar --numeric-owner -xpf - -C /var/lib/posts/images < images.tar`. This creates `data` under the candidate volume's own root and never touches that root's owner, mode or times.
+   - `manifest /var/lib/posts/images/data` in the candidate Pod must equal `manifest-live.txt` byte for byte, and the data directory's `stat` line must equal the live one.
+   - Copy `inventory.json` to the Pod's `/tmp`, then `exec … -- python -B -m ops.issue124_candidate check --database restore_124_<run-id> --marker 0011_ui_feedback --inventory /tmp/inventory.json --confirm-isolated-candidate`. This runs the existing `restore_candidate` (reviewed grants), then, **as the API role**, checks the schema, readiness and the image inventory against the copy. It must print `"pass": true`.
    - Keep the candidate DB, PVC and Pod spec until PM closes #124. They are the restore target if 0012 goes wrong.
    - The pair passes only when DB and images both pass. An incident switch moves both together (POSTS.md "Isolated restore before cutover"). Never mix generations.
+6. **Removal plan at Q:** `issue124-removal-plan.sql` again (as ⓪4) → `$W/backup/plan-Q.txt`. Writers are stopped, so this is what 0012 will remove. The gate shows it.
 
 ## GATE: one approval for every irreversible item
 
 Production stops here for one approval from the user via PM. The packet shows real names and counts from ⓪ and ③, not expectations:
 - the backup identity: run-id, Q, `SHA256SUMS`, the candidate pass line;
-- the 0012 counts from ⓪4;
-- runner schemas and roles;
-- login members;
-- `pg_shdepend` per database, all 0;
-- every ✗ item in ④ with its name and count or size.
+- from `plan-Q.txt` (③6), its sha256 included:
+  - the 0012 counts;
+  - the runner schemas and roles;
+  - the login members;
+  - the classified dependencies, reviewed counts per role and **no `remaining|` line**;
+- every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
 
 Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that appears later and is not in the packet needs a new approval.
 
 ## 0012 and resume
 
-1. `REVISION=0012_remove_chatbot API_IMAGE=<new api ref> bash infra/hosting/render-migration.sh | $K apply -f -`. Job `research-alembic-0012`, ops credentials, `lock_timeout` 10 s, one transaction.
+1. **Recount right before the Job:** `issue124-removal-plan.sql` → `$W/m/plan-pre.txt`. It must be **byte-identical** to `plan-Q.txt` (`cmp`). Any difference stops: what 0012 would remove is no longer what was approved.
+2. `REVISION=0012_remove_chatbot API_IMAGE=<new api ref> bash infra/hosting/render-migration.sh | $K apply -f -`. Job `research-alembic-0012`, ops credentials, `lock_timeout` 10 s, one transaction.
    - Wait for completion.
-   - The Job log line `0012_remove_chatbot removed: …` must match the ⓪4 counts.
+   - The Job log line `0012_remove_chatbot removed: …` must match the `plan-Q.txt` counts.
    - A failed Job changed nothing (the transaction rolls back): stop and report. The writers are still stopped and the pair is intact.
-2. Read only: the marker is `0012_remove_chatbot`, the runner schemas and the three roles are absent, and `post_markdown_backups` has no `post_proposals` row.
-3. **Resume point R:** `scale deployment api --replicas=1`. Writes resume when that Pod is Ready. Record R. Then check at once:
+3. Read only: the marker is `0012_remove_chatbot`, the runner schemas and the three roles are absent, and `post_markdown_backups` has no `post_proposals` row.
+4. **Verify before writes resume.** api is still at 0 replicas, so nothing has written since Q.
+   1. `python3 -I -B backend/ops/api_env_patch.py verify-pod $W/w2/api-new.json > $W/m/verify-pod.json`. This is the api Deployment's own patched template, with the same image, env, Secrets and probes. The Pod is labelled `app=hosting-ops`, so the reviewed PostgreSQL ingress admits it and the `hosting-api` Service does not select it. Its PVCs are read-only, `restartPolicy: Never`, and it stops after one hour.
+   2. Apply it and wait for Ready. Readiness requires the 0012 schema: the image serves 0011 and 0012, and `/readyz` checks the marker.
+   3. `$K cp` the ③ `inventory.json` to its `/tmp`, then `exec issue124-verify -- python -B -m ops.issue124_candidate verify-live --marker 0012_remove_chatbot --inventory /tmp/inventory.json --release <release SHA>`. As the API role it checks the schema, readiness and the image inventory. Over the Pod's own port it checks `/readyz` 200, `/api/version` = the release, and the removed routes 404. It must print `"pass": true`.
+   4. Delete the Pod.
+   - A failure here is **before R**: switch to the ③ pair (below). Nothing was written.
+5. **Resume point R:** `scale deployment api --replicas=1`. Writes resume when that Pod is Ready. Record R. Then check at once, through the gateway:
    - `/readyz` 200;
    - the ② checks;
-   - an existing post image still served;
-   - `exec deploy/api -- python -B -m ops.post_image_inventory --expected /tmp/inventory.json` (with the ③ inventory copied in): images equal, since 0012 touches no image file.
+   - an existing post image still served.
    If a check fails, scale api to 0 again, which stops writes, and go to "Incident after 0012".
-4. Runner writers stay stopped. ④ removes them.
+6. Runner writers stay stopped. ④ removes them.
 
 ### Incident after 0012
 
 - **Before R** (writers never resumed): switch to the ③ candidate pair as one unit (POSTS.md). The site returns to its state at Q at 0011. The old images can serve it, and nothing written by users is lost.
 - **After R:**
-  1. Scale api to 0.
-  2. Take a new full pair of the failed state with ③2–4 into a new `$W`. Never overwrite.
-  3. List what changed after R from that pair: rows in `auth.*` and `research.*` with creation or update times after R, and image IDs in its inventory that are not in the ③ inventory.
-  4. Then switch to the ③ pair.
+  1. Scale api to 0 and drain again as in ③1. Record the time.
+  2. Take a new full pair of the failed state with ③2–4 into a new `$W` (`row-keys`, `manifest`, `inventory` included). Never overwrite.
+  3. Compute what the switch would lose. These are counts and names only, and no timestamp is assumed:
+     - rows: `python3 -I -B backend/ops/issue124_candidate.py rowdiff $W_Q/backup/row-keys-Q.txt $W_F/backup/row-keys-Q.txt`. This gives rows added, removed or changed per table, by primary key. 0012's own removals are known from `plan-Q.txt` and are expected.
+     - files: `diff` of the two `manifest-live.txt`;
+     - images: the inventory difference, as image IDs that are added or gone.
+  4. The user decides, via PM, before anything switches. The ③ pair is switched as one unit (DB and PVC together, POSTS.md), and never one without the other.
   - Changes made after R are **not merged automatically**. PM and the user decide which to re-enter by hand, and participants are told which window was lost. The failed-state pair is kept.
 
 ## ④ Cleanup (after R; ✗ = irreversible, needs the gate)
@@ -172,8 +197,12 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
 Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this order:
 1. ✗ Disable and remove the `issue16-*` units and their unit files (stopped since ③).
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
-3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, whichever exist).
-4. ✗ After that, delete the PVs left from those namespaces' claims, and their OpenEBS `LVMVolume`s. Only after rechecking that no Pod or PVC anywhere refers to them, and that none is claimed from `m2-hosting`.
+3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, whichever exist). **Immediately before**, read again and compare with the gate packet:
+   - each PVC's UID → PV → reclaimPolicy → `volumeHandle` → LVMVolume (or other backing);
+   - every Pod in every namespace that mounts one of those PVCs: only Pods of the namespace being deleted;
+   - that no `m2-hosting` claim or PV appears in the list.
+   Any difference, or a failed lookup, stops. A `Delete` PV and its backing volume go with the namespace, which is why they are in the packet.
+4. ✗ After that, delete the `Retain` PVs left from those namespaces' claims, and their backing volumes. Check each one again first: it is `Released` with the recorded claim UID, no PVC or Pod anywhere refers to it, and it is not claimed from `m2-hosting`. Then delete it explicitly.
 5. ✗ Delete the runner/broker cluster-scoped RBAC and policies from ⓪3.
 6. ✗ Delete Secret `hosting-runner-pool-v2` and the runner/broker images. This ends R2, which is already impossible after 0012.
 7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. The gate decides between deleting without copying (default) and a private archive first. Never send their contents anywhere.
@@ -183,7 +212,10 @@ Keep all backups, the ③ pair and the candidate until PM closes #124.
 
 ## Files
 
-- `infra/hosting/render-api-env.sh` → `backend/ops/api_env_patch.py` (`render`, `restore`, `verify`). Standard library only; reads saved dumps; no cluster access.
-- `infra/hosting/render-issue124-pod.sh` (`live` / `candidate` operator Pods) and `backend/ops/issue124_candidate.py`.
-- `infra/hosting/issue124-table-hashes.sql` (row digests, read only).
+- `infra/hosting/render-api-env.sh` (deployment and ConfigMap dumps, both required) → `backend/ops/api_env_patch.py` (`render`, `restore`, `verify`, `verify-pod`). Standard library only; reads saved dumps; no cluster access.
+- `infra/hosting/render-issue124-pod.sh` (`live` / `candidate` operator Pods) and `backend/ops/issue124_candidate.py`:
+  - `check`: the candidate;
+  - `verify-live`: the 0012 verify Pod;
+  - `manifest` and `rowdiff`: standard library only.
+- `infra/hosting/issue124-table-hashes.sql` (per-table digests), `issue124-row-keys.sql` (per-row key and digest) and `issue124-removal-plan.sql` (what 0012 removes, with classified dependencies). All are read only.
 - Existing: `render-image-patch.sh`, `render-migration.sh` (`REVISION=0012_remove_chatbot`), `db-backup.sh`, `ops.post_image_inventory`, `app.restore_research`.

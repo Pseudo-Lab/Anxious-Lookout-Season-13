@@ -6,6 +6,7 @@ verify BEFORE_JSON AFTER_JSON --expect patch --enable ENABLE [--configmap CONFIG
 verify BEFORE_JSON AFTER_JSON --expect image --image REPO@sha256:DIGEST
 restore ORIGINAL_JSON CURRENT_JSON  -> JSON patch putting the pre-patch pod template back (only while the DB is 0011)
 verify CURRENT_JSON AFTER_JSON --expect restore --original ORIGINAL_JSON
+verify-pod CURRENT_JSON  -> the unrouted check Pod (label hosting-ops, PVCs read-only) from the patched api template
         -> exit 0 only when AFTER differs from BEFORE by exactly the expected change
 
 The patch may change only (PM decision on #124, 2026-12-10):
@@ -22,11 +23,32 @@ import re
 import sys
 
 FLAG = 'RESEARCH_AGENT_API_ENABLE'
-CHATBOT_ENV_EXACT = {'RESEARCH_STREAM_ENABLE', 'STREAM_TRACE', 'M2_RUNNER_CALLBACK_TRANSITION'}
+# API_INTERNAL_CALLBACK_ON_PUBLIC: the runner callback switch of app/serve.py (removed by #124), seen on the development VM (step 0).
+CHATBOT_ENV_EXACT = {'RESEARCH_STREAM_ENABLE', 'STREAM_TRACE', 'M2_RUNNER_CALLBACK_TRANSITION', 'API_INTERNAL_CALLBACK_ON_PUBLIC'}
 CHATBOT_ENV_PREFIXES = ('CODEX_', 'RUNNER_', 'ROLLOUT_')
-RUNNER_INIT_CONTAINERS = {'runner-pool-input', 'runner-private-input'}
-RUNNER_VOLUMES = {'pool-input', 'pool-private', 'runner-kube', 'runner-input', 'runner-private', 'owner-input'}
+# The exact shapes the removed ops/runner_rollout.py (3a3fd94) wrote. A name alone never qualifies: the volume
+# source, the api mount path and the initContainer's mounts must match too (review B5 r1); anything else refuses.
+REVIEWED_INIT = {'runner-pool-input': {('pool-input', '/run/pool-input', True), ('pool-private', '/run/pool-private', False)}}
+REVIEWED_API_MOUNTS = {'pool-private': ('/run/pool-private', True), 'runner-kube': ('/run/runner-kube', True)}
+RETIRED_NAMES = {'runner-private-input', 'runner-input', 'runner-private', 'owner-input'}  # older writers: never reviewed
 KEPT_SECRET_VOLUMES = {'hosting-api'}
+
+
+def reviewed_volume(volume):
+    name, kinds = volume.get('name'), set(volume) - {'name'}
+    if name == 'pool-input':
+        return kinds == {'secret'} and volume['secret'].get('secretName') == 'hosting-runner-pool-v2'
+    if name == 'pool-private':
+        return kinds == {'emptyDir'} and volume['emptyDir'].get('medium') == 'Memory'
+    if name == 'runner-kube':
+        sources = volume.get('projected', {}).get('sources', [])
+        return (kinds == {'projected'} and len(sources) == 2
+                and set(sources[0]) == {'serviceAccountToken'} and sources[0]['serviceAccountToken'].get('path') == 'token'
+                and set(sources[1]) == {'configMap'} and sources[1]['configMap'].get('name') == 'kube-root-ca.crt')
+    return False
+
+
+RUNNER_VOLUMES = {'pool-input', 'pool-private', 'runner-kube'}
 NOISE_METADATA = ('resourceVersion', 'generation', 'managedFields', 'uid', 'creationTimestamp')
 NOISE_ANNOTATIONS = ('deployment.kubernetes.io/revision', 'kubectl.kubernetes.io/last-applied-configuration')
 
@@ -39,15 +61,20 @@ def chatbot_env(name):
     return name in CHATBOT_ENV_EXACT or name.startswith(CHATBOT_ENV_PREFIXES)
 
 
-def api_index(deployment):
+def workload_index(deployment, names=('api', 'web')):
+    """The single container of m2-hosting/api or m2-hosting/web, named like its Deployment."""
     meta = deployment.get('metadata', {})
-    if deployment.get('kind') != 'Deployment' or meta.get('name') != 'api' or meta.get('namespace') != 'm2-hosting':
-        raise Refused('not the m2-hosting/api Deployment')
+    name = meta.get('name')
+    if deployment.get('kind') != 'Deployment' or name not in names or meta.get('namespace') != 'm2-hosting':
+        raise Refused('not the m2-hosting/' + ' or '.join(names) + ' Deployment')
     containers = deployment['spec']['template']['spec']['containers']
-    found = [i for i, c in enumerate(containers) if c.get('name') == 'api']
-    if len(containers) != 1 or found != [0]:
-        raise Refused('expected exactly one container named api')
+    if len(containers) != 1 or containers[0].get('name') != name:
+        raise Refused('expected exactly one container named ' + name)
     return 0
+
+
+def api_index(deployment):
+    return workload_index(deployment, ('api',))
 
 
 def transform(deployment, enable, configmap=None):
@@ -77,10 +104,23 @@ def transform(deployment, enable, configmap=None):
         # #124 removes the chatbot; it never turns the PAT API on or off as a side effect.
         raise Refused('the live flag differs from the requested value (or is not a literal)')
     api['env'] = [flag if e['name'] == FLAG else e for e in kept] + ([] if previous else [flag])
-    removed_init = [c['name'] for c in spec.get('initContainers', []) if c['name'] in RUNNER_INIT_CONTAINERS]
-    remaining_init = [c for c in spec.get('initContainers', []) if c['name'] not in RUNNER_INIT_CONTAINERS]
-    if remaining_init:
-        raise Refused('unreviewed initContainers: ' + ','.join(c['name'] for c in remaining_init))
+    retired = sorted({v['name'] for v in spec.get('volumes', [])} & RETIRED_NAMES
+                     | {c['name'] for c in spec.get('initContainers', [])} & RETIRED_NAMES)
+    if retired:
+        raise Refused('unreviewed runner objects of an older writer: ' + ','.join(retired))
+    for volume in spec.get('volumes', []):
+        if volume['name'] in RUNNER_VOLUMES and not reviewed_volume(volume):
+            raise Refused('unreviewed shape of volume ' + volume['name'])
+    for mount in api.get('volumeMounts', []):
+        if mount['name'] == 'pool-input' or (mount['name'] in REVIEWED_API_MOUNTS
+                                             and (mount.get('mountPath'), bool(mount.get('readOnly'))) != REVIEWED_API_MOUNTS[mount['name']]):
+            raise Refused('unreviewed api mount of ' + mount['name'])
+    removed_init = []
+    for container in spec.get('initContainers', []):
+        mounts = {(m['name'], m.get('mountPath'), bool(m.get('readOnly'))) for m in container.get('volumeMounts', [])}
+        if REVIEWED_INIT.get(container['name']) != mounts or len(container.get('volumeMounts', [])) != len(mounts):
+            raise Refused('unreviewed initContainer: ' + container['name'])
+        removed_init.append(container['name'])
     spec.pop('initContainers', None)
     removed_mounts = [m['name'] for m in api.get('volumeMounts', []) if m['name'] in RUNNER_VOLUMES]
     api['volumeMounts'] = [m for m in api.get('volumeMounts', []) if m['name'] not in RUNNER_VOLUMES]
@@ -139,7 +179,32 @@ def restore(original, current):
             {'op': 'replace', 'path': '/spec/template/spec', 'value': original['spec']['template']['spec']}]
 
 
+def verify_pod(deployment):
+    """An unrouted Pod from the api Deployment's own template (#124 B5 r1: 0012 is checked before writes resume).
+
+    Same image, env, Secrets and probes; label app=hosting-ops (the reviewed path to PostgreSQL; no Service selects
+    it); every PersistentVolumeClaim and its mounts read-only; never restarts; stops itself after one hour."""
+    api_index(deployment)
+    spec = copy.deepcopy(deployment['spec']['template']['spec'])
+    if spec.get('initContainers'):
+        raise Refused('the verify Pod is made only from the patched spec (no initContainers)')
+    claims = set()
+    for volume in spec.get('volumes', []):
+        if 'persistentVolumeClaim' in volume:
+            volume['persistentVolumeClaim']['readOnly'] = True
+            claims.add(volume['name'])
+    for mount in spec['containers'][0].get('volumeMounts', []):
+        if mount['name'] in claims:
+            mount['readOnly'] = True
+    spec['restartPolicy'] = 'Never'
+    spec['activeDeadlineSeconds'] = 3600
+    return {'apiVersion': 'v1', 'kind': 'Pod',
+            'metadata': {'name': 'issue124-verify', 'namespace': 'm2-hosting', 'labels': {'app': 'hosting-ops'}},
+            'spec': spec}
+
+
 def normalized(deployment):
+
 
     value = copy.deepcopy(deployment)
     value.pop('status', None)
@@ -172,7 +237,10 @@ def verify(before, after, expect, enable=None, image=None, configmap=None, origi
         if not image or not re.fullmatch(r'[a-zA-Z0-9._/:-]+@sha256:[0-9a-f]{64}', image):
             raise Refused('an immutable image reference is required')
         expected = copy.deepcopy(before)
-        expected['spec']['template']['spec']['containers'][api_index(before)]['image'] = image
+        # api or web (review B5 r1): the same Deployment object, only its single container's image changes.
+        if workload_index(after) != workload_index(before) or after['metadata']['name'] != before['metadata']['name']:
+            raise Refused('a different workload')
+        expected['spec']['template']['spec']['containers'][workload_index(before)]['image'] = image
     elif expect == 'restore':
         if original is None:
             raise Refused('the saved pre-patch dump is required')
@@ -198,6 +266,8 @@ def main(argv):
             patch, summary = render(load(argv[2]), enable, load(argv[3]) if len(argv) == 4 else None)
             print(json.dumps(summary, sort_keys=True), file=sys.stderr)
             print(json.dumps(patch, separators=(',', ':')))
+        elif argv[:1] == ['verify-pod'] and len(argv) == 2:
+            print(json.dumps(verify_pod(load(argv[1])), separators=(',', ':')))
         elif argv[:1] == ['restore'] and len(argv) == 3:
             print(json.dumps(restore(load(argv[1]), load(argv[2])), separators=(',', ':')))
         elif argv[:1] == ['verify'] and len(argv) >= 5:
@@ -209,7 +279,7 @@ def main(argv):
                              load(options['--original']) if '--original' in options else None)
             print(json.dumps({'pass': True, 'changed_paths': changed}, sort_keys=True))
         else:
-            raise Refused('usage: render ENABLE DEPLOYMENT [CONFIGMAP] | restore ORIGINAL CURRENT | verify BEFORE AFTER --expect patch|image|restore ...')
+            raise Refused('usage: render ENABLE DEPLOYMENT [CONFIGMAP] | restore ORIGINAL CURRENT | verify-pod CURRENT | verify BEFORE AFTER --expect patch|image|restore ...')
     except (Refused, KeyError, ValueError) as error:
         print('REFUSED: ' + (str(error) if isinstance(error, Refused) else 'malformed input'), file=sys.stderr)
         return 1
