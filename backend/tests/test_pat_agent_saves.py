@@ -127,6 +127,14 @@ def test_foreign_item_and_non_writer_cannot_write_public_read_needs_no_pat(pat_c
     publish_document(client, auth, doc)
     other, other_auth = identity(client, admin, '222222')
     token = agent(client, other_auth)
+    def history():
+        # Publishing raises the concurrency version without adding a history row (review b1b r1):
+        # compare the item's history before and after the refused calls, not a fixed count.
+        with admin.connect() as db:
+            return db.execute(text('SELECT to_jsonb(v) FROM research.versions v WHERE item_id=:id ORDER BY number'),
+                              {'id': doc['id']}).scalars().all()
+    before = history()
+    assert before
     args = {'id': doc['id'], 'expectedVersion': 2, 'title': 'Foreign', 'content': 'Denied', 'mutationId': str(uuid.uuid4())}
     assert call(client, token, 'research_document_update', args).status_code == 404
     reader, reader_auth = identity(client, admin, '333333', role='commenter')
@@ -135,8 +143,7 @@ def test_foreign_item_and_non_writer_cannot_write_public_read_needs_no_pat(pat_c
     assert call(client, token, 'research_page_context', {}).status_code == 403
     client.cookies.clear()
     assert client.get('/api/public/documents/' + doc['id']).status_code == 200
-    with admin.connect() as db:
-        assert db.execute(text('SELECT count(*) FROM research.versions WHERE item_id=:id'), {'id': doc['id']}).scalar_one() == 2
+    assert history() == before
 
 
 def test_every_mutation_response_satisfies_shared_terminal_contract(pat_client, admin):
@@ -297,8 +304,9 @@ def test_router_requires_a_pat_bearer_and_refuses_extra_fields_and_publish(pat_c
                        headers={'Authorization': 'Bearer ' + token, 'X-Extra': 'x'}).status_code == 200
     assert call(client, token, 'research_list', {'type': 'document', 'ownerId': str(uuid.uuid4())}).status_code == 422
     assert call(client, token, 'research_post_publish', {}).status_code == 403
-    internal = client.post('/api/internal/research/tools', json={'name': 'research_get', 'arguments': {}},
-                           headers={'Authorization': 'Bearer ' + token})
+    # Well-formed ToolRequest (review b1b r1): without sessionId/requestId FastAPI answered 422 before auth.
+    internal = client.post('/api/internal/research/tools', json={'sessionId': str(uuid.uuid4()), 'requestId': str(uuid.uuid4()),
+                           'name': 'research_get', 'arguments': {}}, headers={'Authorization': 'Bearer ' + token})
     assert internal.status_code in {401, 403, 404}
 
 
