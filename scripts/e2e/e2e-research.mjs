@@ -909,6 +909,21 @@ let docEUrl;
 
 // R20. 확정 정책: 승인됐지만 편집자·관리자가 아닌 계정 — 메뉴 없음, 서버 403 안내, 공개 문서는 읽을 수 있음
 {
+  // 읽을 공개 문서는 여기서 편집자 계정으로 만든다(앞 단계가 로그아웃했고, 다른 단계의 공개 상태에 기대지 않는다).
+  await setMock("nextLogin=approved&reuse=0&as=");
+  const e = await newPage();
+  await login(e.page);
+  const eapi = apiClient(e.page);
+  const pubDoc = await eapi.send("POST", "/research/documents", { title: "R20 공개 문서", content: "R20 공개 본문" });
+  const pv = await eapi.get(`/research/documents/${pubDoc.body.id}/publication-preview`);
+  const pub = await eapi.send("POST", `/research/documents/${pubDoc.body.id}/publications`, {
+    versionId: pv.versionId,
+    expectedVersion: pv.expectedVersion,
+    previewToken: pv.previewToken,
+  });
+  check("R20. setup: editor published a document", pubDoc.status === 201 && pub.status === 201, `${pubDoc.status}/${pub.status}`);
+  await e.context.close();
+
   await setMock("nextLogin=approved-commenter&reuse=0&as=");
   const c = await newPage();
   await login(c.page);
@@ -916,13 +931,11 @@ let docEUrl;
   check("R20. commenter has no 내 연구 nav", (await c.page.locator("header").getByRole("link", { name: "내 연구" }).count()) === 0);
   await c.page.goto(U("/research/"));
   check("R20. commenter gets forbidden guidance", await appears(cm.getByText("관리자가 승인한 편집자·관리자만 이용할 수 있습니다")));
-  const pubList = await (await c.page.request.get(U("/api/public/documents"))).json();
-  if (pubList.items?.length) {
-    await c.page.goto(U(`/public/document/${pubList.items[0].documentId}/`));
-    check("R20. commenter can read public document", await appears(cm.getByRole("heading").first()));
-  } else {
-    check("R20. public fixture available", false, "no public document");
-  }
+  await c.page.goto(U(`/public/document/${pubDoc.body.id}/`));
+  check(
+    "R20. commenter can read public document",
+    (await appears(cm.getByRole("heading", { name: "R20 공개 문서", exact: true }))) && (await appears(cm.getByText("R20 공개 본문")))
+  );
   check("R20. #124: no chat dock on any page", (await c.page.getByRole("button", { name: "대화창 열기" }).count()) === 0 && (await c.page.locator("#chat-panel").count()) === 0);
   await c.context.close();
   await setMock("nextLogin=approved");
