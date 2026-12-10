@@ -115,6 +115,66 @@ def post_storage_snapshot(admin):
                 for table in ('posts','post_drafts','post_versions','post_proposals','post_publications','idempotency')}
 
 
+# #124 review B2 round1: restored without the 'accept' case (the proposal route is gone).
+@pytest.mark.parametrize('operation', ['create','update'])
+def test_legacy_changed_wire_retry_owner_fingerprint_and_no_writes(client,admin,operation):
+    owner,auth=identity(client,admin)
+    method='POST';path=ROOT;body=content();status=201
+    if operation=='update':
+        draft=make_draft(client,auth)
+        method='PUT';path=ROOT+'/'+draft['id'];body['expectedDraftRevision']=1;status=200
+    key=str(uuid.uuid4())
+    result=client.request(method,path,json=body,headers=headers(auth,key))
+    assert result.status_code==status,result.text
+    legacy={**body,'content':'# Text'}
+    legacy_cache(admin,owner,key,method+' '+path,legacy,result.json())
+    before=post_storage_snapshot(admin)
+    replay=client.request(method,path,json=legacy,headers=headers(auth,key))
+    assert replay.status_code==status,replay.text
+    value=replay.json()
+    assert value['content']['format']=='post-blocks' and value['textProjection']=='Text'
+    changed=client.request(method,path,json={**legacy,'content':'changed'},headers=headers(auth,key))
+    assert changed.status_code==409 and changed.json()['error']['code']=='idempotency_conflict'
+    assert client.request(method,path,json=legacy,headers=headers(auth)).status_code==422
+    assert client.request(method,path,json=legacy,headers={**headers(auth,key),'X-CSRF-Token':'wrong'}).status_code==403
+    assert client.request(method,path,json=legacy,headers={**headers(auth,key),'Origin':'https://wrong.example'}).status_code==403
+    _,other=identity(client,admin,'222222')
+    assert client.request(method,path,json=legacy,headers=headers(other,key)).status_code==422
+    client.cookies.clear()
+    assert client.request(method,path,json=legacy,headers=headers(auth,key)).status_code==401
+    assert post_storage_snapshot(admin)==before
+
+
+# #124 review B2 round1: restored without the 'accept' case (the proposal route is gone).
+@pytest.mark.parametrize('operation',['create','update','commit'])
+def test_v11_client_revision_gate_prevents_old_bundle_writes(client,admin,operation):
+    owner,auth=identity(client,admin)
+    method='POST';path=ROOT;body=content();status=201
+    if operation in ('update','commit'):
+        draft=make_draft(client,auth)
+        path=ROOT+'/'+draft['id'];status=200
+        if operation=='update':
+            method='PUT';body['expectedDraftRevision']=1
+        else:
+            path+='/commit';body={'expectedDraftRevision':1}
+    key=str(uuid.uuid4());old_headers={**auth,'Idempotency-Key':key}
+    before=post_storage_snapshot(admin)
+    for revision in (None,'1','1.0','1.2'):
+        request_headers={**old_headers}
+        if revision is not None: request_headers['X-Post-Contract-Revision']=revision
+        result=client.request(method,path,json=body,headers=request_headers)
+        assert result.status_code==409,result.text
+        assert result.json()['error']['code']=='post_contract_upgrade_required'
+        assert result.json()['error']['details']['requiredRevision']=='1.1'
+        assert post_storage_snapshot(admin)==before
+    accepted=client.request(method,path,json=body,headers=headers(auth,key))
+    assert accepted.status_code==status,accepted.text
+    before=post_storage_snapshot(admin)
+    replay=client.request(method,path,json=body,headers=old_headers)
+    assert replay.status_code==status and replay.json()==accepted.json()
+    assert post_storage_snapshot(admin)==before
+
+
 def test_v11_content_survives_draft_version_and_public_snapshot(client,admin):
     from pathlib import Path
     fixture=json.loads((Path(__file__).resolve().parents[1]/'contracts/post-blocks-v1/golden.json').read_text())

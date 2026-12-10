@@ -216,7 +216,7 @@ Minimal-OS details measured in R4 (2026-10-25). Whether the production node need
 
 - **Checks:** SELinux stays enforcing, the Cilium ConfigMap shows `kube-proxy-replacement: "false"`, and Cilium and the node are Ready.
 
-The guest runs Docker Engine next to k3s, as the production node does. The production runner path needs it: the #16/#18 controller, observer, supply and restore units are rootful `docker run --pull=never <provisioner local ID>` invocations ([rollout README](../hosting/m3/multi-user-runners/rollout/README.md)).
+The guest runs Docker Engine next to k3s, as the production node does. It builds the guest images (above). Until #124 the production runner path also needed it: the #16/#18 controller, observer, supply and restore units were rootful `docker run --pull=never <provisioner local ID>` invocations (the rollout runbook was removed with the runner).
 
 Production record (2026-10-25, read on the OCI node, issue #48 comment "운영 노드 Docker 기록"):
 
@@ -255,13 +255,11 @@ docker info --format '{{.Driver}} | {{json .DriverStatus}}'
 
   If the chains are missing, restore them with the Cilium rollout restart in [README.md](README.md) (the firewalld reload recovery): `rollout restart daemonset/cilium`, `rollout status`, `cilium status --wait`. Then repeat the Pod check. In R4 this restored the chains and the same Pod request returned 200.
 
-Then apply the hosting procedure as written: `infra/hosting/render.sh` output server dry-run, web/API rollout and one runner Pod, using linux/amd64 images built from the same source and imported with `k3s ctr images import` exactly as `infra/hosting/README.md` describes. Build them inside the guest with its Docker, using the production arguments (for example `docker build -f backend/Dockerfile --target runner --build-arg APP_GIT_SHA=FULL_SHA --build-arg APP_BUILT_AT=UTC -t IMAGE .`, and `--target provisioner` for the runner workers). `docker save` the result and import it into k3s. Building on the development server with `--platform linux/amd64` also works, but see the image-store note below. `build_common_chatbot.sh` stays arm64-only because it produces production artifacts.
+Then apply the hosting procedure as written: `infra/hosting/render.sh` output server dry-run and web/API rollout, using linux/amd64 images built from the same source and imported with `k3s ctr images import` exactly as `infra/hosting/README.md` describes. Build them inside the guest with its Docker, using the production arguments (`docker build -f backend/Dockerfile --target runtime --build-arg APP_GIT_SHA=FULL_SHA --build-arg APP_BUILT_AT=UTC -t IMAGE .`, and `infra/hosting/web.Dockerfile` for web). `docker save` the result and import it into k3s. Building on the development server with `--platform linux/amd64` also works, but see the image-store note below.
 
-The one runner Pod comes from the current production path, the #16/#18 pool rollout. A fresh guest first needs the network state production reached through later operations. Steps 1–3 below were verified in R4 (2026-10-25):
-
-1. **Network contract: issue #13 default allow** (PARITY.md rows for the m2-hosting CNPs and the 6443 rule). Since #54 `infra/hosting/render.sh` emits no CNP, so a guest rendered from current source already matches production's policy state. With the old `hosting-boundary` policy, PostgreSQL admitted only the hosting-api and ops Pods, and the host-network runner workers could not reach it.
+1. **Network contract: issue #13 default allow plus the #62 m2-hosting ingress CNPs** that `render.sh` emits (PARITY.md rows for the m2-hosting CNPs and the 6443 rule).
    - Steps 0/1 of [DEFAULT-ALLOW.md](DEFAULT-ALLOW.md) do not apply on a new guest: the old ipsets, sync units and CCNPs never existed, because `render-policy.sh` emits an empty List. Record their absence with `kubectl get ccnp --ignore-not-found`.
-   - Check `kubectl -n m2-hosting get cnp` is empty. Only a guest rendered before #54 (such as `anxious-dev` in #48 R4) still has `hosting-boundary`. Save it, then delete it once (`kubectl -n m2-hosting delete cnp hosting-boundary`). Touch nothing in codex-runner or codex-trial.
+   - A guest rendered before #54 (such as `anxious-dev` in #48 R4) may still have `hosting-boundary`. Save it, then delete it once (`kubectl -n m2-hosting delete cnp hosting-boundary`). Touch nothing in other namespaces.
    - Pod CIDR → TCP 6443 rule (DEFAULT-ALLOW.md step 3, standalone; do not run that document's steps on a new node). Add it to the runtime and permanent configurations separately. **No reload:**
 
      ```sh
@@ -270,50 +268,21 @@ The one runner Pod comes from the current production path, the #16/#18 pool roll
      sudo firewall-cmd --permanent --zone=public --query-rich-rule="$cidr_rule" || sudo firewall-cmd --permanent --zone=public --add-rich-rule="$cidr_rule"
      ```
 
-   - Checks (the applicable part of DEFAULT-ALLOW.md step 4):
-     - `kubectl -n m2-hosting get cnp hosting-boundary hosting-access-web-link-v1 --ignore-not-found -o name` prints nothing.
-     - The codex-runner policies (step 2) are present.
+   - Checks:
+     - `kubectl -n m2-hosting get cnp hosting-boundary hosting-access-web-link-v1 --ignore-not-found -o name` prints nothing, and `kubectl -n m2-hosting get cnp -o name` lists exactly `hosting-api-ingress`, `hosting-web-ingress` and `hosting-postgres-ingress`.
      - `iptables-save` shows `CILIUM_FORWARD` and `CILIUM_POST_nat`, and `cilium status` is OK.
-     - From the API Pod, a verified-TLS request to `https://10.0.0.107:6443/api/v1/namespaces/codex-runner` with its own token returns 200.
      - Pod DNS/HTTPS works.
-2. **Runner namespace and policies:** apply only `infra/hosting/m3/user-runner-e2e/00-foundation.json` (Namespace `codex-runner`, KNP `runner-default-deny`, SA `runner-workload`) and `40-runner-network.json` (CNP `runner-callback-draft`, production's post-EGRESS-REPAIR policy). The worker checks that these exist and does not create them. Never apply that directory's full deployment `resources.json`, which would recreate `hosting-access-web-link-v1`.
-3. **Worker database URLs:** the postgres Service is headless (`clusterIP: None`), and host DNS cannot resolve cluster names. So the controller, observer and supply `database-url` files under `/etc/anxious-lookout/issue16/*/` address the **postgres-0 Pod IP** directly (`10.42.0.250` in R4), as on production.
-   - Use the dedicated controller and observer logins, root 0600, with credentials only in private files.
-   - Check from a host-network container with the controller login: `SELECT 1`.
-   - When the postgres Pod is recreated and its IP changes, update all three files before the next worker batch. The production node carries the same operational duty.
-   - The `DB-ROUTE.md` loopback port-forward is a pre-#13 workaround, not this path.
+2. **Site checks after the rollout:**
+   - From the API Pod, `/readyz` returns 200.
+   - Through Traefik with the guest's Host: the web root and `/api/version` return 200, and `/api/internal/research/tools` returns 404.
+   - With the synthetic owner session (below): a research read, then a human save with CAS, then a readback that shows the new `human` version.
+   - PAT path: follow `backend/AGENT-RESEARCH.md` "Operating the PAT API". The guest origin is plain HTTP, so `RESEARCH_AGENT_API_ENABLE` stays false there (the API refuses it without HTTPS 443) and `POST /api/research/agent/v1/research_list` returns 404. PAT issue and use are checked only on an HTTPS origin.
 
-Then follow [rollout/README.md](../hosting/m3/multi-user-runners/rollout/README.md):
+History (#124): before #124 this section also deployed one runner Pod through the #16/#18 pool rollout (runner namespace manifests, worker database URLs, `multi-user-runners/rollout/README.md`, `issue16-controller`), and used `access_image_audit.py` / `common_chatbot_image_audit.py`. Those assets are removed with the runner. A guest that still has `codex-runner` / `runner-control` objects or issue16 units keeps them until the #124 cleanup runbook; do not start them. The R4 (2026-10-25) evidence for that path stays on #48.
 
-1. Render `values.json` with guest values. Mount only a dedicated private staging parent as the renderer's `/output`, for example `/var/lib/anxious-lookout/r4-render` with `:Z` under SELinux, never all of `/root`. In R4, binding `/root` failed with `mkdir` PermissionError, and the dedicated directory worked without relaxing SELinux.
-2. Apply `resources.json`.
-3. Issue the worker SA tokens.
-4. Install the units.
-5. Start restore once.
-6. Run one finite `issue16-controller.service` for one entered owner.
+`infra/hosting/m3/image_audit.py` accepts `--architecture=`, but its `POLICY` holds only approved production arm64 image IDs, so it has no development-VM role.
 
-R4 also passed:
-- renderer `--check` and candidate output
-- the PVC Retain gate
-- the API UID/resourceVersion JSON patch
-- SA rights (API cannot create Pods; the controller can)
-- the shared storage root
-- restore with an empty inventory
-
-Differences from production in that procedure (classified in PARITY.md):
-
-- **Guest-observed values:** `values.json` takes the guest's own namespace/node/source UIDs, pod CIDR, extracted k3s CLI path (the hash directory differs on x86_64) and guest image references.
-- **Synthetic identities:**
-  - `providerAccountId` is a synthetic identifier. It is never a credential, and supply is not run.
-  - The single owner is a synthetic approved editor. The allowlist holds only that owner.
-- **Login:** the API is configured as in production (`OAUTH_MODE=github`) but has no reachable GitHub OAuth app for the guest-only origin. So the owner's session is seeded in the guest database. `APP_ENV=test` with `OAUTH_MODE=mock` is not used, because it moves the API configuration further from production. See "Synthetic owner seed" below.
-- **Everything after login is the production code path:** registry entry, controller, PV/PVC/Secret, binding and Pod. The Pod is expected to reach Running with health `not_configured`. No provider credential exists.
-
-The older #10 one-shot rehearsal (`user-runner-isolated/`) is not the current path. Its `initialize-rehearsal.sh` and `IMAGE-INITIALIZER-PACKAGE.md` take the image platform (`amd64` on this VM), but its fixed rehearsal PV/namespace values are historical.
-
-Image audits take the architecture explicitly: `access_image_audit.py --architecture=amd64 ARCHIVE METADATA INSPECT REPOSITORY SHA` and `common_chatbot_image_audit.py ROLE --architecture amd64 …`. The default stays `arm64`, and production output keys are unchanged (`arm64Manifest`; amd64 runs report `amd64Manifest`). `image_audit.py` accepts `--architecture=` too, but its `POLICY` holds only approved production arm64 image IDs, so it has no development-VM role.
-
-The audits need a Docker daemon that uses the containerd image store. On such a daemon the build metadata's `containerimage.digest` is the OCI index that `docker save` writes. The development server's daemon has the containerd image store turned off (`/etc/docker/daemon.json`: `"containerd-snapshotter": false`). There, `containerimage.digest` is the image config digest, and `docker save` builds a new manifest at save time. So the audits refuse every archive built there, for either architecture (measured in [CROSS-BUILD.md](../hosting/CROSS-BUILD.md)). Images built inside the guest, whose Docker has the containerd image store on, are audited normally with `--architecture=amd64`. For archives built on the development server, take the image reference from the guest after import (`k3s ctr --namespace k8s.io images ls`, column `DIGEST`, the manifest in the archive's `index.json`). Do not change the host daemon setting: changing it hides every image the host's other projects have in the classic store.
+Image provenance needs a Docker daemon that uses the containerd image store. On such a daemon the build metadata's `containerimage.digest` is the OCI index that `docker save` writes. The development server's daemon has the containerd image store turned off (`/etc/docker/daemon.json`: `"containerd-snapshotter": false`). There, `containerimage.digest` is the image config digest, and `docker save` builds a new manifest at save time, so an archive built there cannot be tied to its build output (measured in [CROSS-BUILD.md](../hosting/CROSS-BUILD.md)). Images built inside the guest, whose Docker has the containerd image store on, keep that link. For archives built on the development server, take the image reference from the guest after import (`k3s ctr --namespace k8s.io images ls`, column `DIGEST`, the manifest in the archive's `index.json`). Do not change the host daemon setting: changing it hides every image the host's other projects have in the classic store.
 
 Take snapshot `k3s-ready` after Cilium is Ready.
 
@@ -333,7 +302,7 @@ Every identifier marks itself as synthetic:
 1. Take snapshot `pre-synthetic-owner` (see Snapshots) before seeding.
 2. In the guest, generate the session token and CSRF token with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`. Write them to a root-only `0600` file in the guest, never to argv, shell history or logs.
 3. Compute `token_hash` inside the API image, reading the token from that file: `app.main.session_digest(token, "http://192.88.99.1")`.
-4. Insert one account and one session with a one-hour expiry, and put the owner UUID in the rollout `allowlist`:
+4. Insert one account and one session with a one-hour expiry:
 
    ```sql
    INSERT INTO auth.accounts (id, github_id, login, role, is_approved)
@@ -342,20 +311,15 @@ Every identifier marks itself as synthetic:
    VALUES ('<token_hash>', '00000000-0000-4000-8000-000000000048', '<csrf>', now() + interval '1 hour');
    ```
 
-5. Call `POST /api/research/codex/runner` once through `curl --resolve 192.88.99.1:80:10.0.0.107` (Traefik's ServiceLB address, see Network), with:
-   - header `Cookie: anxious_session=<token>`
-   - header `x-csrf-token: <csrf>`
-   - header `Idempotency-Key: <uuid>`
-   - body `{}`
-
-   Expect `202`.
+5. Run the site checks of step 2 above through `curl --resolve 192.88.99.1:80:10.0.0.107` (Traefik's ServiceLB address, see Network) with header `Cookie: anxious_session=<token>`:
+   - `GET /api/research/documents` returns `200`.
+   - The human save uses `POST /api/research/documents` with headers `x-csrf-token: <csrf>` and `Idempotency-Key: <uuid>`, then a readback by `GET` shows the new `human` version.
 
 **Removal:**
 
-- **Full removal (preferred):** shut the guest down and `virsh snapshot-revert anxious-dev pre-synthetic-owner`. Rows are not deleted one by one, because the account is referenced by `runner_runtime.registry` and other durable runner records.
-- **To keep the runner evidence instead:**
-  1. Request termination with `DELETE /api/research/codex/runner` using the same session, and let the observer finish.
-  2. Revoke the account:
+- **Full removal (preferred):** shut the guest down and `virsh snapshot-revert anxious-dev pre-synthetic-owner`. Rows are not deleted one by one, because the account is referenced by the research rows the checks wrote.
+- **To keep the check rows instead:**
+  1. Revoke the account:
 
      ```sql
      DELETE FROM auth.sessions WHERE account_id = '00000000-0000-4000-8000-000000000048';
@@ -363,7 +327,7 @@ Every identifier marks itself as synthetic:
        WHERE id = '00000000-0000-4000-8000-000000000048' AND github_id = '900000000048';
      ```
 
-  3. Delete the guest token file.
+  2. Delete the guest token file.
 
 ## Snapshots
 
@@ -395,4 +359,4 @@ Expected difference: none, apart from the AppArmor local override file (`/etc/ap
 
 ## Resources
 
-4 vCPU / 8 GiB / 60 GiB is the initial value only. Measure guest CPU, memory and disk after web/API/PostgreSQL and one runner are running, and adjust with `virsh setvcpus` / `virsh setmaxmem` / `qemu-img resize` while shut off. The host has 16 CPUs and 31 GiB RAM shared with other projects; do not exceed 8 vCPU / 12 GiB without asking.
+4 vCPU / 8 GiB / 60 GiB is the initial value only. Measure guest CPU, memory and disk after web/API/PostgreSQL are running, and adjust with `virsh setvcpus` / `virsh setmaxmem` / `qemu-img resize` while shut off. The host has 16 CPUs and 31 GiB RAM shared with other projects; do not exceed 8 vCPU / 12 GiB without asking.

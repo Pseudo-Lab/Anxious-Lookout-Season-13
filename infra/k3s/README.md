@@ -23,7 +23,7 @@ Start k3s and install the pinned Cilium chart using `cilium-values.yaml` and the
 
 The two CCNPs `anxious-lookout-node-protection` and `anxious-lookout-tenant-boundary`, and m2-hosting CNPs `hosting-boundary` and `hosting-access-web-link-v1`, are removed. Endpoints without another selecting policy use Cilium default allow. This intentionally removes the previous global tenant/node deny guarantee. Inventory other policies rather than assuming all namespaces have no restrictions.
 
-The existing `codex-runner` KNP/CNP and `codex-trial` policies remain unchanged. Apply and realize the namespace's reviewed policies before scheduling runner workloads. The retained runner CNP permits m2-hosting `app=hosting-api` ingress on TCP8080. Namespace policies still enforce the runner's allowed egress and explicit denies; the host firewall grant does not override Cilium denies. Restricted PSA, non-root workloads and tokenless runner ServiceAccounts remain required. Network policy does not implement application authentication or data ownership.
+The runner is removed from the source (#124). The `codex-runner` KNP/CNP, `codex-trial` policies and the `runner-subresources` VAP that may still exist on a cluster stay as they are until the #124 cleanup runbook removes them; do not schedule runner workloads or apply runner manifests. m2-hosting is guarded by the three #62 ingress CNPs (`infra/hosting/README.md` "Network policy"). Restricted PSA and non-root workloads remain required. Network policy does not implement application authentication or data ownership.
 
 Firewalld public zone permits Pod CIDR `10.42.0.0/16` to TCP6443 in runtime and permanent configuration. This is the explicit issue-13 user decision superseding the earlier rejection of a Pod CIDR API exception. It grants no other host port and no public internet API access. Both old API and metrics ipset rules and entries and the installed sync script/service/timer are retired. No replacement 10250 grant is added: metrics scraping may fail and must be recorded separately.
 
@@ -107,9 +107,9 @@ The broker's FQDN egress was measured on the development VM with Cilium 1.20.2. 
 
 ## Validation and reboot
 
-Follow `DEFAULT-ALLOW.md`: verify removed objects, unchanged runner/trial policies, both firewall views, API-Pod authenticated API access, actual runner TCP8080/login/Codex response/logout deletion, and Docker regressions. An API response alone is not the end-to-end gate. Retained runner-deny checks need an authorized-source control plus Cilium policy-drop evidence; a timeout alone is inconclusive. The historical issue-1 tenant matrix is no longer an acceptance requirement for default-allow namespaces.
+Follow `DEFAULT-ALLOW.md` for the removed objects and both firewall views, then check the site: API-Pod authenticated API access, `/readyz`, the web root and `/api/version` through Traefik, `/api/internal/...` 404, a signed-in research read and human save → readback, and the PAT checks in `backend/AGENT-RESEARCH.md` "Operating the PAT API" (no real credential: missing or fake `rpat1.` → 401, `llm.md` → 200; on a plain-HTTP origin the flag stays off and the agent route is 404). Run the Docker regressions. An API response alone is not the end-to-end gate. The runner TCP8080/login/Codex response/logout check is retired with the runner (#124). The historical issue-1 tenant matrix is no longer an acceptance requirement for default-allow namespaces.
 
-Use [REBOOT.md](REBOOT.md) for reboot evidence. The collector checks current infrastructure and policy presence, then exits 2 to require live runner/API follow-up; it does not assert that policy contents or the application path passed.
+Use [REBOOT.md](REBOOT.md) for reboot evidence. The collector checks current infrastructure and policy presence, then exits 2 to require live API follow-up; it does not assert that policy contents or the application path passed.
 
 ## Backups and recovery
 
@@ -125,4 +125,4 @@ sudo /usr/local/bin/k3s kubectl -n kube-system rollout status daemonset/cilium -
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/local/bin/cilium status --wait
 ```
 
-Expect a network interruption. Check `CILIUM_FORWARD` and `CILIUM_POST_nat`, DNS/HTTPS, runner isolation, API access and Docker regressions afterwards; agent health alone is insufficient. Keep independent recovery access. Do not uninstall Cilium/k3s or remove Docker as part of this change.
+Expect a network interruption. Check `CILIUM_FORWARD` and `CILIUM_POST_nat`, DNS/HTTPS, the m2-hosting ingress CNPs, API access and Docker regressions afterwards; agent health alone is insufficient. Keep independent recovery access. Do not uninstall Cilium/k3s or remove Docker as part of this change.
