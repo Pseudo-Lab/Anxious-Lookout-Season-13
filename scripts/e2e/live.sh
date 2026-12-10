@@ -1,7 +1,7 @@
 #!/bin/sh
 # 실제 API 통합 화면 검증(Docker). back이 제공한 격리 fixture backend/compose.m3-integration.yml을
 # 읽기 전용으로 사용하고 project anxious-s13-front-it, gateway 127.0.0.1:18100만 쓴다.
-# 실제 GitHub/Codex/운영 자원이 아니다(fixture provider, Codex 미연결, 공개 쓰기 policy_pending).
+# 실제 GitHub·운영 자원이 아니다(fixture provider).
 #
 #   sh scripts/e2e/live.sh          # 빌드 → 새 fixture DB → 브라우저 검증 → 이 project만 정리
 #   E2E_KEEP=1 sh scripts/e2e/live.sh  # 확인용으로 컨테이너·볼륨을 남김

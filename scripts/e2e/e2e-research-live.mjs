@@ -1,6 +1,6 @@
 // 실제 API 통합 화면 검증: back의 격리 fixture(backend/compose.m3-integration.yml)에서
 // 실제 FastAPI/PostgreSQL/Traefik + front web을 브라우저로 확인한다. 모의 API 제어(__mock)를 쓰지 않는다.
-// GitHub는 fixture provider, Codex는 미연결(unavailable)이며 공개 쓰기는 policy_pending이다.
+// GitHub는 fixture provider다.
 // 계정 승인은 운영자 명령이라 live.sh가 /shared/<name>.id를 읽어 승인한 뒤 /shared/<name>.ok를 만든다.
 import { chromium } from "playwright";
 import fs from "node:fs/promises";
@@ -286,7 +286,8 @@ const publicUrl = U(`/public/document/${docD.body.id}/`);
   check("L8. direct material public, indirect not", t.includes("실물 자료 A") && !t.includes("실물 자료 B"));
   await vm.getByText("저장된 내용 보기").first().click();
   check("L8. public material stored content shown", await appears(vm.locator(".prose").nth(1)));
-  check("L8. visitor (logged out) sees question restriction", await appears(vm.getByText("승인된 편집자·관리자만 질문할 수 있습니다")));
+  // #124: 공개 문서에 '이 문서로 대화하기'가 없다.
+  check("L8. no conversation start on the public document", (await vm.getByText("이 문서로 대화하기").count()) === 0 && (await vm.getByLabel("새 대화 제목").count()) === 0);
   const first = (await api.get(`/research/documents/${docD.body.id}`)).body;
   const firstRelease = first.publication.id;
   const r = await api.send("PATCH", `/research/documents/${docD.body.id}`, { title: "실물 문서 D", content: "# D 두 번째 공개본", expectedVersion: first.version });
@@ -307,26 +308,6 @@ const publicUrl = U(`/public/document/${docD.body.id}/`);
   check("L8. previous release id -> 404 (real)", old.status() === 404, String(old.status()));
   await V.context.close();
 }
-
-// L8b. 공개 글 기반 개인 질문 세션(편집자 A): 맥락 표시, Codex는 미연결. #9부터 새 대화는 이동 없이 대화창에서 열린다.
-const chatPanel = page.locator("#chat-panel");
-await page.goto(publicUrl);
-await main.getByLabel("새 대화 제목").waitFor();
-// #119 N1: 제목 기본값(문서 제목)은 없다. 첫 질문을 적어야 '새 대화'를 누를 수 있다.
-await main.getByLabel("새 대화 제목").fill("이 공개 문서의 요점은?");
-await main.getByRole("button", { name: "새 대화" }).click();
-// #94: 대화 화면에는 시작 맥락 줄을 표시하지 않는다. 맥락이 저장됐는지는 아래에서 API로 확인한다.
-check("L8b. session opened from public document", await appears(chatPanel.getByLabel("메시지")));
-check("L8b. no context line in the chat (#94)", (await chatPanel.getByText("공개 글에서 시작").count()) === 0);
-const publicSessionId = await page.evaluate(() => {
-  const k = Object.keys(sessionStorage).find((key) => key.endsWith(":chat-ui"));
-  return k ? JSON.parse(sessionStorage.getItem(k)).sessionId : null;
-});
-check("L8b. new public session opened in panel", !!publicSessionId, String(publicSessionId));
-check("L8b. session context from public document stored (API)", !!(await api.get(`/research/sessions/${publicSessionId}`)).body?.context);
-check("L8b. title comes from the first question (N1)", (await api.get(`/research/sessions/${publicSessionId}`)).body?.title === "이 공개 문서의 요점은?");
-check("L8b. first question is in the composer (N1)", (await chatPanel.getByLabel("메시지").inputValue()) === "이 공개 문서의 요점은?");
-const publicSessionUrl = U(`/research/session/?id=${publicSessionId}`);
 
 // L8c. 공개 중 문서를 보관해도 철회할 수 있다(리뷰 F1): 보관 → 철회 버튼 유지 → 철회 → 익명 404
 {
@@ -454,60 +435,6 @@ const publicSessionUrl = U(`/research/session/?id=${publicSessionId}`);
   );
 }
 
-// #94 review: 대화창은 로그인 확인·기억한 대화 복원 뒤에 목록 또는 대화 화면을 그린다. 한 번만 보고 넘어가면 복원보다 앞서
-// '대화 목록' 버튼을 놓친다. 목록 폼이나 '대화 목록' 버튼 중 하나가 보일 때까지 기다리며 필요하면 목록으로 간다.
-// 끝내 목록에 못 가면 패널 상태를 오류에 남긴다.
-async function toChatList(panel, p) {
-  const form = panel.getByLabel("새 대화 제목");
-  const back = panel.getByRole("button", { name: "← 대화 목록" });
-  for (let i = 0; i < 150; i++) {
-    if (await form.isVisible().catch(() => false)) return;
-    if (await back.isVisible().catch(() => false)) await back.click({ timeout: 2000 }).catch(() => {});
-    await p.waitForTimeout(200);
-  }
-  throw new Error(`chat list not reached: ${(await panel.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 240)}`);
-}
-// L9. 세션: 실제 Codex 미연결 상태 표시, 전송 실패 시 입력 보존
-// #44: 내 연구에 대화 탭이 없다. Codex 안내·새 대화 폼은 공통 대화창에 있다.
-await page.goto(U("/research/"));
-for (let i = 0; i < 50 && !(await chatPanel.isVisible()); i++) {
-  const button = page.getByRole("button", { name: "대화창 열기" });
-  if (await button.isVisible()) await button.click({ timeout: 2000 }).catch(() => {});
-  await page.waitForTimeout(200);
-}
-await chatPanel.getByRole("heading", { name: "대화", exact: true }).waitFor();
-// #94: 연결 상태 패널은 관리자만 보며 모델명은 누구에게도 표시하지 않는다. 시험 계정 역할과 상관없이 모델명·"Codex" 문구가 없어야 한다.
-await page.waitForTimeout(800);
-check("L9. no model name shown", (await chatPanel.getByText(/모델:|서버에서 고정/).count()) === 0);
-check("L9. no 'Codex' wording in the chat panel", !(await chatPanel.innerText()).includes("Codex"));
-// 대화창은 직전(L8b)에 연 공개 글 대화를 기억해 그 대화 화면으로 다시 열릴 수 있다. 새 대화 폼은 목록에 있으므로 목록으로 간다.
-await toChatList(chatPanel, page);
-check("L9. list view: no 'Codex' wording", !(await chatPanel.innerText()).includes("Codex"));
-await chatPanel.getByLabel("새 대화 제목").fill("실물 세션");
-await chatPanel.getByRole("button", { name: "새 대화" }).click();
-// #9부터 새 대화는 이동 없이 대화창에서 열린다.
-await chatPanel.getByLabel("메시지").waitFor();
-const sid = await page.evaluate(() => {
-  const k = Object.keys(sessionStorage).find((key) => key.endsWith(":chat-ui"));
-  return k ? JSON.parse(sessionStorage.getItem(k)).sessionId : null;
-});
-const sessionUrl = U(`/research/session/?id=${sid}`);
-check("L9. session created via real API", (await appears(chatPanel.getByLabel("메시지"))) && (await api.get(`/research/sessions/${sid}`)).body?.title === "실물 세션");
-await chatPanel.getByLabel("메시지").fill("실물 질문");
-// 실제 status가 접수 불가이면 화면은 보내기를 잠근다. 서버 선접수 거절 자체는 API로 직접 확인한다.
-check("L9. send locked by real status", (await appears(chatPanel.getByText("연결 안 됨"))) && (await chatPanel.getByRole("button", { name: "보내기" }).isDisabled()));
-check("L9. input preserved", (await chatPanel.getByLabel("메시지").inputValue()) === "실물 질문");
-{
-  const detail = await api.get(`/research/sessions/${sid}`);
-  const r = await api.send("POST", `/research/sessions/${sid}/messages`, { text: "실물 질문", expectedVersion: detail.body.version });
-  check("L9. server refuses before admission (503 codex_unavailable)", r.status === 503 && r.body?.error?.code === "codex_unavailable", `${r.status} ${r.body?.error?.code}`);
-  const after = await api.get(`/research/sessions/${sid}`);
-  check("L9. refused POST added nothing", after.body.items.length === detail.body.items.length && after.body.version === detail.body.version);
-}
-check("L9. no unconfirmed send kept for definitive 503", !(await page.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(sessionStorage).filter(([k]) => k.includes(":session-send:")))))).includes("실물 질문"));
-await page.reload();
-check("L9. session persists after reload", (await appears(chatPanel.getByRole("button", { name: "← 대화 목록" }))) && (await appears(chatPanel.getByLabel("메시지"))));
-
 // LW. #22 실제 API(0005_writing): 서버 초안 자동 저장·새로고침 복구·명시 저장, 다른 곳 저장 뒤 비교해야 저장, 버리기
 {
   const created = await api.send("POST", "/research/documents", { title: "실물 편집 문서", content: "실물 원래 본문\n" });
@@ -542,16 +469,13 @@ check("L9. session persists after reload", (await appears(chatPanel.getByRole("b
   check("LW. discard: no draft, no version", (await draftOf()) === null && (await api.get(`/research/documents/${id}`)).body.latestVersion.number === 3);
 }
 
-// L10. 다른 승인 계정(B): A의 자료·세션은 404로 숨김, B 목록은 비어 있음
+// L10. 다른 승인 계정(B): A의 자료는 404로 숨김, B 목록은 비어 있음
 {
   const B = await newPage();
   await approvedAccount("B", B.page);
   const bm = B.page.locator("main");
   await B.page.goto(materialAUrl);
   check("L10. foreign material -> not found", await appears(bm.getByText("항목을 찾을 수 없습니다")));
-  await B.page.goto(sessionUrl);
-  // #9: 대화 링크는 대화창에서 열린다. 다른 계정에는 찾을 수 없음으로 보인다.
-  check("L10. foreign session -> not found", await appears(B.page.locator("#chat-panel").getByText("항목을 찾을 수 없습니다")));
   await B.page.goto(U("/research/"));
   check("L10. B list empty", await appears(bm.getByText("아직 저장한 자료가 없습니다")));
   await B.context.close();
@@ -592,13 +516,6 @@ check("L9. session persists after reload", (await appears(chatPanel.getByRole("b
   check("L13. editor cannot use admin screen", await appears(main.getByText("승인된 관리자만 이용할 수 있습니다")));
   const forbidden = await api.get("/admin/accounts");
   check("L13. editor admin API -> 403 (real)", forbidden.status === 403, String(forbidden.status));
-  // 작성자는 방문자 세션을 볼 수 없다: 새 편집자 P가 A의 공개 글 질문 세션 URL로 접근 → 404
-  await P.page.goto(publicSessionUrl);
-  const pPanel = P.page.locator("#chat-panel");
-  check(
-    "L13. other editor cannot open A's question session",
-    (await appears(pPanel.getByText("항목을 찾을 수 없습니다"))) && !(await pPanel.innerText()).includes("공개 글에서 시작")
-  );
   await P.context.close();
   await ADM.context.close();
 }
@@ -637,7 +554,7 @@ check("L9. session persists after reload", (await appears(chatPanel.getByRole("b
 await page.goto(U("/research/"));
 check("L12. after logout API 401", (await api.get("/research/materials")).status === 401);
 check("L12. after logout UI asks login", await appears(main.getByText("로그인이 필요합니다")));
-// #119 A2: 남아도 되는 것은 로그아웃 상태의 메뉴 자리 힌트(세 값 모두 false) 하나뿐이다. 계정별 대화·요청·토큰은 없어야 한다.
+// #119 A2: 남아도 되는 것은 로그아웃 상태의 메뉴 자리 힌트(세 값 모두 false) 하나뿐이다. 계정별 요청·토큰은 없어야 한다.
 {
   const stored = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
   const hint = stored.local["anxious:nav-hint"];

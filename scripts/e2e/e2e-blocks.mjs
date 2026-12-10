@@ -61,7 +61,7 @@ function steps(ch) {
   return c % 28 ? [CHO[l], lv, ch] : [CHO[l], lv];
 }
 
-await setMock("me=normal&health=normal&logout=normal&nextLogin=approved&access=approved&codex=fixture&window=&remaining=&runner=&runnerAll=");
+await setMock("me=normal&health=normal&logout=normal&nextLogin=approved&access=approved");
 // 같은 모의 서버에서 앞서 돈 시험(e2e-write의 의도한 거절 등)과 섞이지 않게 이 시험 시작 시점의 거절 수를 기준으로 센다
 const rejectsAtStart = (await fetch(`${ORIGIN}/__mock/counts`).then((r) => r.json())).postRevisionRejects ?? 0;
 

@@ -1,7 +1,6 @@
 // #32 모의 API용 post-blocks 도우미. 실제 backend 변환기·validator가 아니다(계약 형태만 흉내 낸다).
-// - fromMarkdown: 이관 seed와 모의 Codex 제안용 아주 작은 Markdown → 블록 변환(제목·코드·표·문단, 인라인 기호는 글자 그대로).
+// - fromMarkdown: 이관 seed용 아주 작은 Markdown → 블록 변환(제목·코드·표·문단, 인라인 기호는 글자 그대로).
 // - projection/imageIds: 계약 README의 plain projection·구조적 이미지 참조.
-// - changes: 같은 id끼리 속성 비교만 하는 단순 formatChanges(모의 comparison용).
 import crypto from "node:crypto";
 
 const uuid = () => crypto.randomUUID();
@@ -97,24 +96,3 @@ function project(n) {
 export const projection = (d) => d.blocks.map(project).join("\n\n");
 export const imageIds = (d) => [...new Set(nodes(d).filter((n) => n.type === "image").map((n) => n.imageId))];
 export const visible = (d) => projection(d).trim() !== "" || nodes(d).some((n) => n.type === "image" || n.type === "embed");
-
-const local = (n) => JSON.stringify(Object.fromEntries(Object.entries(n).filter(([k]) => k !== "id" && !CHILDREN.includes(k)).sort()));
-export function changes(base, cand) {
-  const left = new Map(nodes(base).map((n) => [n.id, n]));
-  const out = [];
-  const seen = new Set();
-  for (const n of nodes(cand)) {
-    const o = left.get(n.id);
-    if (!o) {
-      out.push({ baseBlockId: null, candidateBlockId: n.id, kind: "added", changedProperties: ["structure"] });
-      continue;
-    }
-    seen.add(n.id);
-    if (local(o) !== local(n)) {
-      const keys = [...new Set([...Object.keys(o), ...Object.keys(n)])].filter((k) => k !== "id" && !CHILDREN.includes(k) && JSON.stringify(o[k]) !== JSON.stringify(n[k])).sort();
-      out.push({ baseBlockId: o.id, candidateBlockId: n.id, kind: "format-only", changedProperties: keys });
-    }
-  }
-  for (const id of left.keys()) if (!seen.has(id)) out.push({ baseBlockId: id, candidateBlockId: null, kind: "removed", changedProperties: ["structure"] });
-  return out;
-}

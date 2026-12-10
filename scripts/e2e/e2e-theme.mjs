@@ -14,7 +14,7 @@ const BASE = process.env.BASE_PATH ?? "";
 const SHOTS = process.env.SHOTS_DIR ?? "/tmp";
 const U = (p) => `${ORIGIN}${BASE}${p}`;
 
-await fetch(`${ORIGIN}/__mock/set?me=normal&health=normal&nextLogin=admin&access=approved&codex=fixture`); // #94: 서비스 상태 화면은 관리자만 본다
+await fetch(`${ORIGIN}/__mock/set?me=normal&health=normal&nextLogin=admin&access=approved`); // #94: 서비스 상태 화면은 관리자만 본다
 
 const results = [];
 function check(name, ok, detail = "") {
@@ -509,7 +509,7 @@ for (const scheme of ["light", "dark"]) {
   check(`T. ${scheme} post with a YouTube card: card shown, no AA color-contrast violations`, shown && bad.length === 0, `shown=${shown} ${bad.slice(0, 4).map((b) => `${b.target} ${b.ratio} ${b.fg}/${b.bg}`).join(" | ")}`);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 
-  // slice 2: 로그인 화면(내 글·글 화면·연구 목록·문서·자료·상태·대화창). 계정마다 자료를 만든다(모의 로그인은 새 계정일 수 있다).
+  // slice 2: 로그인 화면(내 글·글 화면·연구 목록·문서·자료·상태). 계정마다 자료를 만든다(모의 로그인은 새 계정일 수 있다).
   await page.goto(U("/api/auth/github/start"), { waitUntil: "domcontentloaded" });
   await page.locator("header").getByText("mock-user").first().waitFor({ timeout: 15000 });
   const csrf = (await (await page.request.get(U("/api/auth/me"))).json()).csrfToken;
@@ -554,17 +554,6 @@ for (const scheme of ["light", "dark"]) {
   }
   // slice 3: 편집기 화면과 D-38-1 사용자 색
   await editorScreens(page, scheme, send, csrf);
-  // 대화창
-  await page.goto(U("/research/"), { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "대화창 열기" }).click();
-  const panel = page.locator("#chat-panel");
-  if (!(await ready(page, "chat", scheme, [panel, panel.getByRole("heading", { name: "대화", exact: true }), panel.getByRole("button", { name: "새 대화" })]))) {
-    await ctx.close();
-    continue;
-  }
-  await page.screenshot({ path: `${SHOTS}/theme-${scheme}-chat.png`, fullPage: false });
-  const chatBad = await contrast(page);
-  check(`T. ${scheme} chat panel: no WCAG AA color-contrast violations`, chatBad.length === 0, chatBad.slice(0, 4).map((b) => `${b.target} ${b.ratio} ${b.fg}/${b.bg}`).join(" | "));
   await ctx.close();
 }
 await browser.close();

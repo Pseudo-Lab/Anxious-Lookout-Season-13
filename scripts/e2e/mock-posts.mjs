@@ -1,8 +1,8 @@
 // #28 글(post) 모의 API(api-contracts/issue28-posts.md, #31 issue31-write-ux.md). mock-research.mjs가 문서·자료 조회 함수를 넘겨 호출한다.
 // 실제 backend를 대체하지 않으며 front가 쓰는 계약 경로와 409/422 갈래만 흉내 낸다.
-// #32: 본문은 post-blocks 문서다(형식만 확인, 응답에 textProjection을 붙인다). Codex 제안 비교(comparison)도 흉내 낸다.
+// #32: 본문은 post-blocks 문서다(형식만 확인, 응답에 textProjection을 붙인다).
 import crypto from "node:crypto";
-import { changes, doc, fromMarkdown, imageIds, isDoc, projection, visible } from "./mock-blocks.mjs";
+import { fromMarkdown, imageIds, isDoc, projection, visible } from "./mock-blocks.mjs";
 
 const BASE = process.env.BASE_PATH ?? "";
 const now = () => new Date().toISOString();
@@ -10,12 +10,11 @@ const uuid = () => crypto.randomUUID();
 const fail = (status, code, message, extra = {}) => ({ status, body: { error: { code, message, ...extra } } });
 const ok = (status, body) => ({ status, body });
 const notFound = () => fail(404, "not_found", "Not found");
-const conflict = (reason) => fail(409, "conflict", "The post, draft or proposal changed; compare before retrying", { details: { reason } });
+const conflict = (reason) => fail(409, "conflict", "The post or draft changed; compare before retrying", { details: { reason } });
 
 const posts = new Map(); // id -> { id, owner, legacy, version, archived, createdAt, updatedAt, authorLogin, authorName, versions[], publication, slug }
 const drafts = new Map(); // id -> draft row(+owner)
 const images = new Map(); // id -> { id, owner, ... }
-const proposals = new Map(); // id -> post proposal row(+owner)
 const reservedSlugs = new Set();
 
 function page(list, url) {
@@ -28,10 +27,10 @@ function page(list, url) {
 
 const REF_MAX = 50;
 const idList = (v) => Array.isArray(v) && v.length <= REF_MAX && new Set(v).size === v.length && v.every((x) => typeof x === "string");
-// #31 W1: 새 글 주소는 첫 commit/accept 때 서버가 정한다.
+// #31 W1: 새 글 주소는 첫 commit 때 서버가 정한다.
 const newSlug = () => `post-${uuid().replace(/-/g, "")}`;
 
-/** 초안·제안 공통 PostText 형식 검사. strict=true면 commit/accept 규칙(본문·제목 필수). slug·materialIds는 선택. */
+/** 초안 PostText 형식 검사. strict=true면 commit 규칙(본문·제목 필수). slug·materialIds는 선택. */
 function textFields(b, strict) {
   const f = [];
   const str = (k, max) => {
@@ -76,7 +75,7 @@ function materialsOf(owner, documentIds, materialIds, docs) {
   const materialSources = ids.map((mid) => ({ materialId: mid, documentIds: documentIds.filter((d) => docs.docMaterials(owner, d).includes(mid)) }));
   return { materialIds: [...ids], materialSources };
 }
-/** 초안·제안 저장 때 자료 검증: 남의 것·없는 것 404, 보관 422, 50개 초과 422(잘라내지 않는다). */
+/** 초안 저장 때 자료 검증: 남의 것·없는 것 404, 보관 422, 50개 초과 422(잘라내지 않는다). */
 function materialFailure(owner, ids, docs) {
   if (ids.some((id) => !docs.material(owner, id))) return notFound();
   const archived = ids.filter((id) => docs.material(owner, id).archived);
@@ -97,7 +96,7 @@ const slugMismatch = (b, p) => typeof b.slug === "string" && b.slug !== "" && b.
 const contentImages = (content) => (isDoc(content) ? imageIds(content) : []);
 const imageIdsOf = (t) => [...new Set([...(t.coverImageId ? [t.coverImageId] : []), ...contentImages(t.content)])];
 
-/** commit/accept/publish 재검증: 문서는 본인 활성, 표지·본문 이미지는 본인 이미지. */
+/** commit/publish 재검증: 문서는 본인 활성, 표지·본문 이미지는 본인 이미지. */
 function refsFields(owner, t, docs) {
   const f = [];
   for (const id of contentImages(t.content)) if (images.get(id)?.owner !== owner) f.push({ path: "body.content", message: `unknown image: ${id}` });
@@ -364,19 +363,6 @@ export function handlePostRead(owner, path, url, docs) {
     const d = drafts.get(m[1]);
     return d && d.owner === owner ? ok(200, draftView(d)) : notFound();
   }
-  if (path === "/research/post-proposals") {
-    const postId = url.searchParams.get("postId");
-    if (postId && !ownedPost(owner, postId)) return notFound();
-    const list = [...proposals.values()]
-      .filter((p) => p.owner === owner && (!postId || p.postId === postId))
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
-      .map((p) => draftView(p, false));
-    return ok(200, page(list, url));
-  }
-  if ((m = /^\/research\/post-proposals\/([^/]+)$/.exec(path))) {
-    const p = proposals.get(m[1]);
-    return p && p.owner === owner ? ok(200, draftView(p)) : notFound();
-  }
   if ((m = /^\/research\/posts\/([^/]+)(\/draft|\/versions|\/versions\/([^/]+)|\/publication-preview)?$/.exec(path))) {
     const p = ownedPost(owner, m[1]);
     if (!p) return notFound();
@@ -472,53 +458,6 @@ export function handlePostMutation(owner, method, path, b, user, docs) {
       return ok(200, { draft: draftView(d), post: postView(post) });
     }
   }
-  if (method === "POST" && (m = /^\/research\/post-proposals\/([^/]+)\/(accept|discard)$/.exec(path))) {
-    const p = proposals.get(m[1]);
-    if (!p || p.owner !== owner) return notFound();
-    if (p.status !== "pending" || b.expectedProposalVersion !== p.version) return conflict("proposal_closed");
-    if (m[2] === "discard") {
-      Object.assign(p, { status: "discarded", version: p.version + 1, updatedAt: now() });
-      return ok(200, draftView(p));
-    }
-    const fields = textFields(b, true);
-    if (fields.length) return invalid(fields);
-    const tw = textWith(owner, b, docs);
-    if (tw.failure) return tw.failure;
-    const refs = refsFields(owner, tw.value, docs);
-    if (refs.length) return invalid(refs);
-    let post = p.postId ? ownedPost(owner, p.postId) : null;
-    let draft = null;
-    if (post) {
-      if (post.archived) return conflict("archived");
-      if (b.expectedVersion !== post.version) return conflict("post_version");
-      if (b.resolvedBaseVersionId !== latest(post).id) return conflict("base_changed");
-      if (slugMismatch(b, post)) return invalid([{ path: "body.slug", message: "slug is fixed" }]);
-      draft = activeDraftOf(owner, post.id) ?? null;
-    } else {
-      if (b.expectedVersion !== undefined || b.resolvedBaseVersionId !== undefined) return invalid([{ path: "body", message: "new post proposal has no base" }]);
-      if (p.baseDraftId) draft = drafts.get(p.baseDraftId) ?? null;
-      else if (b.draftId) draft = drafts.get(b.draftId) ?? null;
-    }
-    if (draft) {
-      if (b.draftId !== draft.id || draft.postId !== (post ? post.id : null)) return conflict("draft_revision");
-      if (draft.state !== "active") return conflict("draft_closed");
-      if (b.expectedDraftRevision !== draft.revision) return conflict("draft_revision");
-    } else if (b.draftId !== undefined) return conflict("draft_closed");
-    const t = now();
-    if (!post) {
-      let slug = newSlug();
-      while (reservedSlugs.has(slug)) slug = newSlug();
-      post = { id: uuid(), owner, legacy: false, version: 0, archived: false, createdAt: t, updatedAt: t, authorLogin: user.login, authorName: user.login, versions: [], publication: null, slug };
-      posts.set(post.id, post);
-      reservedSlugs.add(slug);
-    }
-    post.versions.push({ id: uuid(), number: post.versions.length + 1, ...tw.value, slug: post.slug, createdAt: t });
-    post.version++;
-    post.updatedAt = t;
-    if (draft) Object.assign(draft, { postId: post.id, state: "committed", revision: draft.revision + 1, updatedAt: t });
-    Object.assign(p, { status: "accepted", acceptedPostId: post.id, acceptedVersionId: latest(post).id, version: p.version + 1, updatedAt: t });
-    return ok(200, { proposal: draftView(p), post: postView(post), draft: draft ? draftView(draft) : null });
-  }
   if ((m = /^\/research\/posts\/([^/]+)(\/publications|\/publication)?$/.exec(path))) {
     const p = ownedPost(owner, m[1]);
     if (!p) return notFound();
@@ -548,61 +487,6 @@ export function handlePostMutation(owner, method, path, b, user, docs) {
   return null;
 }
 
-/** 모의 Codex의 research_post_propose: 제안만 만들고 글·초안은 바꾸지 않는다. 대상이 없으면 null.
- *  target: { postId } 기존 글 / { draftId } 작성 중인 새 글 초안 / {} 새 글 */
-export function createPostProposal(owner, target, patch, docs) {
-  const t = now();
-  let base = { postId: null, basePostVersion: null, baseVersionId: null, baseDraftId: null, baseDraftRevision: null };
-  let from = { title: "", content: doc([]), description: "", tags: [], coverImageId: null, documentIds: [], materialIds: [] };
-  let slug = "";
-  const pick = ({ title, content, description, tags, coverImageId, documentIds, materialIds }) => ({ title, content, description, tags, coverImageId, documentIds, materialIds });
-  if (target.postId) {
-    const p = ownedPost(owner, target.postId);
-    if (!p || p.archived) return null;
-    base = { ...base, postId: p.id, basePostVersion: p.version, baseVersionId: latest(p).id };
-    from = pick(latest(p));
-    slug = p.slug;
-  } else if (target.draftId) {
-    const d = drafts.get(target.draftId);
-    if (!d || d.owner !== owner || d.state !== "active" || d.postId !== null) return null;
-    base = { ...base, baseDraftId: d.id, baseDraftRevision: d.revision };
-    from = pick(d);
-  }
-  // 새 글 제안의 slug는 보내도 무시한다(#31 W1)
-  const next = { ...from, ...patch(from) };
-  const sel = materialsOf(owner, next.documentIds, next.materialIds, docs);
-  const row = {
-    id: uuid(), owner, ...base, version: 1, ...next, ...sel, slug, origin: "codex", status: "pending", acceptedPostId: null, acceptedVersionId: null,
-    baseTextProjection: projection(from.content), formatChanges: changes(from.content, next.content), conversionWarnings: next.conversionWarnings ?? [],
-    createdAt: t, updatedAt: t,
-  };
-  proposals.set(row.id, row);
-  return draftView(row, false);
-}
-
-/** POST /research/post-proposals/{id}/comparison: 지금 기준(현재 글 head 또는 새 글 연결 초안)과 후보 비교. 저장하지 않는다. */
-export function comparePostProposal(owner, path, b) {
-  const m = /^\/research\/post-proposals\/([^/]+)\/comparison$/.exec(path);
-  if (!m) return null;
-  const row = proposals.get(m[1]);
-  if (!row || row.owner !== owner) return notFound();
-  if (!b || Object.keys(b).join() !== "content") return fail(422, "validation_error", "Only content is accepted");
-  if (!isDoc(b.content)) return fail(422, "invalid_block_document", "Invalid block document", { details: { path: "/content", code: "invalid_block_document" } });
-  const post = row.postId ? ownedPost(owner, row.postId) : null;
-  const draft = !post && row.baseDraftId ? drafts.get(row.baseDraftId) : null;
-  const base = post ? latest(post).content : draft ? draft.content : doc([]);
-  const hash = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex");
-  return ok(200, {
-    baseVersionId: post ? latest(post).id : null,
-    baseDraftRevision: draft ? draft.revision : null,
-    baseContentHash: hash(base),
-    candidateHash: hash(b.content),
-    baseTextProjection: projection(base),
-    textProjection: projection(b.content),
-    formatChanges: changes(base, b.content),
-  });
-}
-
 /** POST /research/post-material-options/resolve: 연결 문서가 가리키는 자료(직접 관계만, 보관 자료는 excluded). 읽기 전용. */
 export function resolvePostMaterials(owner, b, docs) {
   if (!b || !idList(b.documentIds)) return invalid([{ path: "body.documentIds", message: "unique uuids<=50" }]);
@@ -628,20 +512,6 @@ export function resolvePostMaterials(owner, b, docs) {
   return ok(200, { items, excludedArchivedIds });
 }
 
-/** 대화 페이지 문맥 확인용: 본인 활성 글 제목 / 현재 발행본 제목(postId 기준). 없으면 null. */
-export function postTitle(owner, id) {
-  const p = ownedPost(owner, id);
-  return p && !p.archived ? latest(p).title : null;
-}
-export function publicPostTitle(postId) {
-  const p = posts.get(postId);
-  return p?.publication ? p.versions.find((v) => v.id === p.publication.versionId).title : null;
-}
-export function newPostDraftOf(owner, draftId) {
-  const d = drafts.get(draftId);
-  return d && d.owner === owner && d.state === "active" && d.postId === null ? d : null;
-}
-
 // ---- 이미지(D2) ----
 
 // 1×1 투명 PNG(모의 원본). 실제 서버는 형식 검사·재인코딩한다.
@@ -661,14 +531,12 @@ export function uploadImage(owner, type, bytes) {
 const imageView = (r) => ({ id: r.id, url: imageUrl(r.id), mimeType: r.mimeType, size: r.size, width: r.width, height: r.height, createdAt: r.createdAt });
 const imageInUse = (id) =>
   [...posts.values()].some((p) => p.versions.some((v) => imageIdsOf(v).includes(id))) ||
-  [...drafts.values()].some((d) => imageIdsOf(d).includes(id)) ||
-  [...proposals.values()].some((p) => imageIdsOf(p).includes(id));
+  [...drafts.values()].some((d) => imageIdsOf(d).includes(id));
 
 /** #36 D-36-2: 이미지를 쓰는 곳의 종류(순서 고정, 중복 없음). 삭제 409와 같은 참조 집합(본문+표지). */
 function imageUsage(id) {
   const out = [];
   if ([...drafts.values()].some((d) => imageIdsOf(d).includes(id))) out.push("draft");
-  if ([...proposals.values()].some((p) => imageIdsOf(p).includes(id))) out.push("proposal");
   if ([...posts.values()].some((p) => p.versions.some((v) => imageIdsOf(v).includes(id)))) out.push("version");
   if ([...posts.values()].some((p) => p.publication && p.versions.some((v) => v.id === p.publication.versionId && imageIdsOf(v).includes(id)))) out.push("publication");
   return out;

@@ -1,5 +1,5 @@
 // #97 F4: 다른 작성자가 편집 중 새 버전을 저장해도 입력·서버 버전을 보존하고 비교 뒤에만 저장한다.
-// review가 모의 API 뒤에서 실행한다. 실제 Codex의 저장 경로·작성자 검증은 별도 개발 VM gate다.
+// review가 모의 API 뒤에서 실행한다. 실제 API의 저장 경로 검증은 backend PAT 테스트가 맡는다.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
@@ -37,7 +37,7 @@ async function send(method, path, data) {
 }
 
 try {
-  await fetch(`${ORIGIN}/__mock/set?me=normal&health=normal&logout=normal&nextLogin=approved&access=approved&codex=unavailable`);
+  await fetch(`${ORIGIN}/__mock/set?me=normal&health=normal&logout=normal&nextLogin=approved&access=approved`);
   await page.goto(U("/"));
   await page.locator("header").getByRole("link", { name: "GitHub 로그인" }).first().click();
   await page.locator("header").getByText("mock-user").first().waitFor();

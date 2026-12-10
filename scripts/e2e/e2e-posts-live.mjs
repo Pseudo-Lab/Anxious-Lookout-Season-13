@@ -1,0 +1,269 @@
+// 실제 API 글 흐름 화면 검증: back의 격리 fixture(backend/compose.m3-integration.yml)에서 실제 FastAPI/PostgreSQL/Traefik + front web.
+// 이관 글 공개 → /write 초안 자동 저장·복구 → 저장 → 발행·익명 공개 → 이미지·재발행 diff → 발행 취소. 모의 API(__mock)를 쓰지 않는다.
+// #124: 예전 offline Codex fixture 세션 검증(e2e-research-offline.mjs)에서 챗봇과 무관한 글 구간(IP1–IP4, IP8)만 남겼다.
+// 조율(live-posts.sh): A.id → 운영자 승인 → A.ok.
+import { chromium } from "playwright";
+import fs from "node:fs/promises";
+
+const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:18100";
+const SHARED = process.env.SHARED ?? "/shared";
+const U = (p) => `${ORIGIN}${p}`;
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push({ name, ok: !!ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
+}
+async function appears(locator, timeout = 20000) {
+  try {
+    await locator.first().waitFor({ state: "visible", timeout });
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function waitFile(name, timeoutMs = 300_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await fs.access(`${SHARED}/${name}`);
+      return;
+    } catch {
+      if (Date.now() > deadline) throw new Error(`timeout waiting for ${name}`);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+}
+
+const browser = await chromium.launch();
+const consoleErrors = [];
+async function newPage() {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/Failed to load resource/.test(m.text())) consoleErrors.push(m.text());
+  });
+  page.on("dialog", (d) => void d.accept());
+  return { context, page };
+}
+async function signIn(page) {
+  await page.goto(U("/"));
+  await page.locator("header").getByRole("link", { name: "GitHub 로그인" }).first().click();
+  await page.waitForURL(U("/"));
+  await page.locator("header").getByRole("button", { name: /계정 메뉴/ }).first().waitFor();
+}
+async function approvedAccount(name, page) {
+  await signIn(page);
+  const me = await (await page.request.get(U("/api/auth/me"))).json();
+  await fs.writeFile(`${SHARED}/${name}.id`, me.user.githubId);
+  await waitFile(`${name}.ok`);
+  await signIn(page); // 승인은 기존 session을 폐기한다
+  return (await (await page.request.get(U("/api/auth/me"))).json()).user;
+}
+function apiClient(page) {
+  async function csrf() {
+    return (await (await page.request.get(U("/api/auth/me"))).json()).csrfToken;
+  }
+  return {
+    async get(path) {
+      const r = await page.request.get(U(`/api${path}`));
+      return { status: r.status(), body: await r.json().catch(() => null) };
+    },
+    async send(method, path, data) {
+      const r = await page.request.fetch(U(`/api${path}`), {
+        method,
+        data,
+        headers: { Origin: ORIGIN, "X-CSRF-Token": await csrf(), "Idempotency-Key": crypto.randomUUID() },
+      });
+      return { status: r.status(), body: await r.json().catch(() => null) };
+    },
+  };
+}
+
+const A = await newPage();
+const userA = await approvedAccount("A", A.page);
+check("setup. approved fixture account", userA.isApproved && userA.role === "editor");
+
+const page = A.page;
+const main = page.locator("main");
+// #32 글 본문은 블록 편집기다. 전부 지우고 줄마다 입력한다("# " 제목 입력 규칙, 줄 사이 Enter = 새 문단).
+const bodyBox = () => main.locator(".ProseMirror");
+async function writeBody(lines) {
+  await bodyBox().waitFor({ timeout: 20000 });
+  await bodyBox().click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Control+Alt+0");
+  for (const [i, line] of lines.entries()) {
+    if (i) await page.keyboard.press("Enter");
+    await page.keyboard.type(line);
+  }
+}
+const api = apiClient(page);
+// 1×1 PNG(서버가 실제로 decode·재인코딩한다)
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+// IP. #28 글: 이관 글 공개 → 초안 자동 저장·복구 → 저장 → 발행·익명 공개 → 이미지·재발행 diff → 발행 취소
+{
+  const anonCtx = await browser.newContext();
+  const anon = await anonCtx.newPage();
+  await anon.goto(U("/posts/"));
+  check("IP1. legacy MDX posts imported (0006 seed) and listed", await appears(anon.getByRole("link", { name: /Observatory에 오신 것을 환영합니다/ })));
+  await anon.goto(U("/posts/welcome-to-observatory/"));
+  await anon.locator("article h1").first().waitFor().catch(() => {});
+  const legacy = await anon.locator("main").innerText();
+  check("IP1. legacy post detail with original author", legacy.includes("Observatory에 오신 것을 환영합니다") && legacy.includes("관리자"), legacy.slice(0, 160));
+  {
+    const r = await anon.request.get(U("/api/public/posts/welcome-to-observatory"));
+    const body = r.ok() ? await r.json() : null;
+    check(
+      "IP1. #32: 0007 migrated legacy post to post-blocks; renderer shows it without a format error",
+      body?.content?.format === "post-blocks" && typeof body.textProjection === "string" && (await anon.locator("article [role=alert]").count()) === 0 && (await anon.locator("article .prose h2").count()) >= 1,
+      JSON.stringify({ format: body?.content?.format, projection: body?.textProjection?.slice(0, 60), articleAlerts: await anon.locator("article [role=alert]").allInnerTexts(), h2: await anon.locator("article .prose h2").count() })
+    );
+  }
+  await anon.goto(U("/tags/AI/"));
+  check("IP1. legacy tag page", await appears(anon.getByRole("link", { name: /Transformer 아키텍처 이해하기/ })));
+
+  const doc = await api.send("POST", "/research/documents", { title: "글 바탕 문서", content: "비공개 바탕 본문" });
+  check("IP2. setup: document", doc.status === 201, String(doc.status));
+  // #31 W3: 문서가 가리키는 자료(문서→자료 관계)와 직접 고를 자료
+  const mat = await api.send("POST", "/research/materials", { title: "글 바탕 자료", sourceUrl: "https://example.com/offline-source", collectedAt: "2026-10-18T00:00:00Z", contentKind: "excerpt", content: "자료 비공개 메모" });
+  const mat2 = await api.send("POST", "/research/materials", { title: "직접 고른 오프라인 자료", sourceUrl: "https://example.com/offline-direct", collectedAt: "2026-10-18T00:00:00Z", contentKind: "summary", content: "직접 자료 비공개 메모" });
+  const rel = await api.send("POST", "/research/relations", { source: { type: "document", id: doc.body.id }, target: { type: "material", id: mat.body.id }, kind: "supports", description: "e2e 근거" });
+  check("IP2. setup: materials + document->material relation", mat.status === 201 && mat2.status === 201 && rel.status === 201, `${mat.status} ${mat2.status} ${rel.status}`);
+  await page.goto(U("/write/new/"));
+  await main.getByLabel("제목").fill("오프라인 첫 글");
+  check("IP2. W1: no slug input", (await main.getByLabel(/주소\(slug\)/).count()) === 0);
+  await main.getByLabel("태그", { exact: true }).fill("오프라인");
+  await main.getByLabel("태그", { exact: true }).press("Enter");
+  // #44: 글 편집기에는 요약 입력이 없다(e2e-write WP3와 같은 현재 계약).
+  check("IP2. #44: no summary input", (await main.getByRole("button", { name: "요약 추가(선택)" }).count()) === 0 && (await main.getByLabel("요약").count()) === 0);
+  await main.getByRole("button", { name: "문서 연결" }).click();
+  await main.getByLabel("연결할 문서 찾기").fill("글 바탕");
+  await main.getByRole("button", { name: "글 바탕 문서 연결" }).click();
+  const matBox = main.getByRole("region", { name: "바탕이 된 자료" });
+  check("IP2. W3: real resolve adds the document's material", await appears(matBox.locator("li", { hasText: "글 바탕 자료" }).getByText("문서에서 자동 포함", { exact: false }), 20000), (await matBox.innerText()).slice(0, 300));
+  await matBox.getByRole("button", { name: "자료 추가" }).click();
+  await matBox.getByLabel("추가할 자료 찾기").fill("직접 고른");
+  await matBox.getByRole("button", { name: "직접 고른 오프라인 자료 추가" }).click();
+  check("IP2. W3: material added directly", await appears(matBox.locator("li", { hasText: "직접 고른 오프라인 자료" }).getByText("직접 추가")));
+  await writeBody(["# 오프라인 본문", "첫 버전 문장"]);
+  await main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 20000 });
+  await page.waitForURL(/[?&]draft=/, { timeout: 10000 }).catch(() => {});
+  const draftId = new URL(page.url()).searchParams.get("draft");
+  const d = draftId ? await api.get(`/research/post-drafts/${draftId}`) : null;
+  check(
+    "IP2. real API draft holds all post fields",
+    d?.status === 200 &&
+      d.body.slug === "" &&
+      d.body.tags?.[0] === "오프라인" &&
+      d.body.documentIds?.[0] === doc.body.id &&
+      JSON.stringify(d.body.materialIds) === JSON.stringify([mat.body.id, mat2.body.id]) &&
+      d.body.postId === null,
+    JSON.stringify(d?.body ?? null).slice(0, 200)
+  );
+  check(
+    "IP2. #32: real API accepted the canonical block document (server projection matches)",
+    d?.body?.content?.format === "post-blocks" && d.body.content.blocks.map((b) => b.type).join(",") === "heading,paragraph" && d.body.textProjection === "오프라인 본문\n\n첫 버전 문장",
+    JSON.stringify({ types: d?.body?.content?.blocks?.map((b) => b.type), projection: d?.body?.textProjection })
+  );
+  await page.reload();
+  await main.getByLabel("제목").waitFor();
+  check(
+    "IP2. reload restores server draft (with materials)",
+    (await main.getByLabel("제목").inputValue()) === "오프라인 첫 글" && (await appears(matBox.locator("li", { hasText: "직접 고른 오프라인 자료" }).getByText("직접 추가")))
+  );
+  await main.getByRole("button", { name: "글 저장" }).click();
+  await page.waitForURL(/\/write\/[0-9a-f-]{36}\//, { timeout: 20000 }).catch(() => {});
+  const postId = /* #119 B2 경로형 */ new URL(page.url()).pathname.split("/").filter(Boolean).pop();
+  const p1 = postId ? await api.get(`/research/posts/${postId}`) : null;
+  const slug = p1?.body?.latestVersion?.slug ?? "";
+  check(
+    "IP2. commit: post v1 with server-generated slug and material sources, draft committed",
+    p1?.status === 200 &&
+      p1.body.latestVersion.number === 1 &&
+      /^post-[0-9a-f]{32}$/.test(slug) &&
+      JSON.stringify(p1.body.latestVersion.materialSources) === JSON.stringify([{ materialId: mat.body.id, documentIds: [doc.body.id] }, { materialId: mat2.body.id, documentIds: [] }]) &&
+      (await api.get(`/research/post-drafts/${draftId}`)).body.state === "committed",
+    JSON.stringify({ slug, sources: p1?.body?.latestVersion?.materialSources })
+  );
+
+  // 발행: 미리보기의 문서 제목 공개 안내 → 발행 → 익명 조회(문서 본문 비공개)
+  const pub = main.getByRole("region", { name: "발행" });
+  await pub.getByRole("button", { name: "발행 미리보기" }).click();
+  check("IP3. preview lists based-on documents (#119 F4)", await appears(pub.getByText("바탕이 된 참고 문서 (1)")));
+  check("IP3. W3: preview lists public material title + URL", await appears(pub.getByText("글 바탕 자료 — https://example.com/offline-source")));
+  await pub.getByRole("button", { name: "이 버전 발행" }).click();
+  check("IP3. published", await appears(pub.getByText("발행했습니다", { exact: false })));
+  await anon.goto(U(`/posts/${slug}/`));
+  await anon.locator("article h1").first().waitFor().catch(() => {});
+  const pubText = await anon.locator("main").innerText();
+  check("IP3. anonymous public post shows v1", pubText.includes("첫 버전 문장") && pubText.includes("오프라인 첫 글"));
+  check("IP3. private based-on document hidden from readers (#119 F4)", !pubText.includes("글 바탕 문서") && !pubText.includes("비공개 바탕 본문"));
+  check(
+    "IP3. W3: based-on materials show linked title + domain only (#119 F3)",
+    pubText.includes("글 바탕 자료") && pubText.includes("직접 고른 오프라인 자료") && (await anon.getByRole("link", { name: /^글 바탕 자료/ }).getAttribute("href")) === "https://example.com/offline-source" && !pubText.includes("비공개 메모")
+  );
+  const pubRes = await anon.request.get(U(`/api/public/posts/${slug}`));
+  check(
+    "IP3. public API revalidation headers (ETag + must-revalidate)",
+    pubRes.status() === 200 && !!pubRes.headers()["etag"] && (pubRes.headers()["cache-control"] ?? "").includes("must-revalidate"),
+    `${pubRes.status()} ${pubRes.headers()["cache-control"]}`
+  );
+  await anon.goto(U("/"));
+  check("IP3. home lists the new post first", await appears(anon.locator("main article").first().getByText("오프라인 첫 글")));
+
+  // 수정 → v2 → 현재 공개본 대비 diff → 재발행 → 발행 취소
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await writeBody(["# 오프라인 본문", "두 번째 버전 문장"]);
+  // 이미지(#44): 본문 도구 막대의 '이미지 올리기'(파일 선택 → 원본 바이트 업로드 → 커서 위치에 이미지 블록). 표지 지정 UI는 없다.
+  // 서버가 형식 검사·재인코딩한다.
+  {
+    const button = main.getByRole("toolbar", { name: "서식", exact: true }).getByRole("button", { name: "이미지 올리기" });
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), button.click()]);
+    await chooser.setFiles({ name: "offline.png", mimeType: "image/png", buffer: PNG });
+  }
+  check("IP4. image uploaded via real API (toolbar)", await appears(bodyBox().locator("figure[data-type=post-image]"), 20000));
+  check("IP4. #44: no image panel or cover control", (await main.getByRole("region", { name: "이미지" }).count()) === 0 && (await main.getByRole("button", { name: "표지로" }).count()) === 0);
+  const uploaded = (await api.get("/research/post-images")).body?.items?.[0];
+  check("IP4. image url is canonical own path", !!uploaded && uploaded.url === `/api/media/post-images/${uploaded.id}` && uploaded.mimeType === "image/png", JSON.stringify(uploaded));
+  await bodyBox().locator("figure[data-type=post-image] img").first().waitFor({ timeout: 20000 }).catch(() => {});
+  check("IP4. #32: image block inserted by imageId", (await bodyBox().locator("figure[data-type=post-image] img").first().getAttribute("src").catch(() => null)) === uploaded?.url);
+  await main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 20000 });
+  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
+  await pub.getByLabel("발행할 버전").selectOption((await api.get(`/research/posts/${postId}`)).body.latestVersion.id);
+  await pub.getByRole("button", { name: "발행 미리보기" }).click();
+  check("IP4. republish diff vs current publication", await appears(pub.locator('[data-diff="add"]', { hasText: "두 번째 버전 문장" })));
+  await pub.getByRole("button", { name: "이 버전으로 다시 발행" }).click();
+  check("IP4. republished", await appears(pub.getByText("발행했습니다", { exact: false })));
+  await anon.goto(U(`/posts/${slug}/`));
+  check("IP4. anonymous sees v2", await appears(anon.getByText("두 번째 버전 문장")));
+  await anon.locator("article .prose img").first().waitFor({ timeout: 20000 }).catch(() => {});
+  const pubImgs = await anon.locator("article img").evaluateAll((els) => els.map((e) => [e.getAttribute("src"), e.complete && e.naturalWidth > 0]));
+  check("IP4. anonymous: body image loads from real API (no cover, #44)", pubImgs.length === 1 && pubImgs.every(([src, loaded]) => src === uploaded?.url && loaded), JSON.stringify(pubImgs));
+  const media = await anon.request.get(U(uploaded?.url ?? "/x"));
+  check(
+    "IP4. published image public with nosniff + revalidate",
+    media.status() === 200 && media.headers()["x-content-type-options"] === "nosniff" && (media.headers()["cache-control"] ?? "").includes("must-revalidate"),
+    `${media.status()} ${media.headers()["cache-control"]}`
+  );
+
+  // 발행 취소: 익명 404, 목록에서 빠짐
+  await page.goto(U(`/write/${postId}/`));
+  await pub.getByRole("button", { name: "발행 취소…" }).click();
+  await pub.getByRole("button", { name: "발행 취소", exact: true }).click();
+  check("IP8. unpublished", await appears(pub.getByText("발행을 취소했습니다", { exact: false })));
+  await anon.goto(U(`/posts/${slug}/`));
+  check("IP8. anonymous 404 after unpublish", await appears(anon.getByText("글을 찾을 수 없습니다")));
+  check("IP8. public API 404", (await anon.request.get(U(`/api/public/posts/${slug}`))).status() === 404);
+  check("IP8. image no longer public after unpublish", (await anon.request.get(U(uploaded?.url ?? "/x"))).status() === 404);
+  await anonCtx.close();
+}
+
+check("console has no errors", consoleErrors.length === 0, consoleErrors.join(" | "));
+await browser.close();
+const failed = results.filter((r) => !r.ok);
+console.log(`\nRESULT ${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length ? 1 : 0);
