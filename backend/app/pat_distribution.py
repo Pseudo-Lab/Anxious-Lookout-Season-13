@@ -15,7 +15,7 @@ def register(app, settings, response):
         from .post_block_contract import Language
         from .wiki_rules import rules
         api = settings.origin + settings.base_path + '/api/research'
-        operations = ', '.join(name for name in TOOLS if name != 'research_page_context')
+        operations = ', '.join(TOOLS)
         languages = ', '.join(get_args(Language))
         content = f'''# Anxious Lookout research API
 
@@ -135,4 +135,4 @@ The relation vocabulary is also served as JSON (GET, no authentication):
     @app.get(prefix + '/operations.json')
     def schema():
         return response({name: {'description': description, 'argumentsSchema': model.model_json_schema()}
-                         for name, (model, description) in TOOLS.items() if name != 'research_page_context'})
+                         for name, (model, description) in TOOLS.items()})

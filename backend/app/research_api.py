@@ -1,7 +1,6 @@
-"""Agent research router `/api/research/agent/v1/{operation}` (#124 B1: no chatbot imports).
+"""Agent research router `/api/research/agent/v1/{operation}`: PAT (rpat1.) bearers only (#124).
 
-PAT calls (rpat1.) run in pat_calls. A chatbot turn grant runs only through
-`app.state.research_turn_call`, which the chatbot installs while it exists.
+The calls run in pat_calls. Any other bearer is 401 (the chatbot turn grants are gone).
 """
 from .research import ResearchError, fail
 from .research_tools import TOOLS
@@ -9,7 +8,7 @@ from .research_credentials import redact
 from . import research_api_budget as budget
 from . import research_receipts as receipts
 
-OPERATIONS = frozenset(TOOLS) - {'research_page_context'}
+OPERATIONS = frozenset(TOOLS)
 
 
 def require_schema(connection):
@@ -59,8 +58,6 @@ def register(app, sessions, settings, response):
     """Route and request-local SQL/lock budget for PAT management, rate admission and agent calls."""
     from fastapi import Request
     budget.install(app.state.engine)
-    if not hasattr(app.state, 'research_turn_call'):
-        app.state.research_turn_call = None
 
     @app.post(settings.base_path + '/api/research/agent/v1/{operation}')
     def call(operation: str, body: dict, request: Request):
@@ -69,10 +66,7 @@ def register(app, sessions, settings, response):
         if operation not in OPERATIONS:
             fail('tool_not_allowed', 'Research operation is unavailable', 403)
         token = bearer(request)
-        if token.startswith('rpat1.'):
-            from .pat_calls import call as pat_call
-            return pat_call(app, sessions, operation, body, token, response)
-        turn = app.state.research_turn_call
-        if turn is None:
+        if not token.startswith('rpat1.'):
             fail('unauthenticated', 'Research authentication required', 401)
-        return turn(operation, body, token)
+        from .pat_calls import call as pat_call
+        return pat_call(app, sessions, operation, body, token, response)

@@ -1,5 +1,7 @@
 # #22 writing editor backend
 
+> **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
+
 Server drafts are mutable private working copies. Only explicit draft commit or
 proposal acceptance creates a content version. Codex `research_document_update`
 now creates a pending proposal and returns its status/base identifiers instead of
@@ -59,12 +61,4 @@ above for #22. Tests use a disposable Docker/PostgreSQL project, never live stat
 
 ## Offline proposal fixture
 
-With the offline native protocol fixture, send
-`/fixture/document-update <document UUID> <positive expectedVersion>` as a chat
-message. It calls `research_document_update` with title `Fixture proposal` and
-content `Complete fixture proposal content`. The real API creates a pending
-proposal; document latest changes only after explicit user acceptance. Use the
-current document version, and migrate the disposable API database to 0005 first.
-Rebuild the fixture runner image after pulling this change: the executable is
-copied into the image, so mounting API source alone does not update it. This is
-an offline test command, not a real Codex/provider capability.
+Removed with the chatbot and its native fixture in #124.

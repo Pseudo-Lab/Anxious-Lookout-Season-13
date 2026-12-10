@@ -1,5 +1,7 @@
 # x86_64 development VM
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 Issue [#48](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/48). Production stays on the OCI aarch64 node. Development and procedure rehearsal run in one KVM guest on the x86_64 development server, so k3s, Cilium, firewalld and SELinux never touch that server's own Docker containers, firewall or ports. This document specifies the guest; it does not authorize host package installation, which is a human/PM action.
 
 ## Difference from the production node

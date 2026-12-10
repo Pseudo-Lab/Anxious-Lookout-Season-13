@@ -1,6 +1,6 @@
 # arm64 release images from the x86_64 development server
 
-Issue [#48](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/48) R3. Production stays linux/arm64. This only changes **where** the arm64 api/web/runner images can be built. Digest recording, `docker save` archives with checksums and `k3s ctr images import` follow [README.md](README.md) "Build and release" unchanged; no registry and no new transfer path is introduced.
+Issue [#48](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/48) R3. Production stays linux/arm64. This only changes **where** the arm64 api/web images can be built (the runner image is gone since #124). Digest recording, `docker save` archives with checksums and `k3s ctr images import` follow [README.md](README.md) "Build and release" unchanged; no registry and no new transfer path is introduced.
 
 ## Prerequisite: arm64 emulation on the build host
 
@@ -16,39 +16,30 @@ Check: `ls /proc/sys/fs/binfmt_misc/qemu-aarch64` exists and `docker run --rm --
 
 ## Build
 
-Use the existing reviewed builder unchanged; it already passes `--platform linux/arm64` for all three roles, refuses a dirty tree and runs `access_image_audit.py` (default architecture `arm64`):
+The old three-role builder (`m3/build_common_chatbot.sh`, api/runner/web with `access_image_audit.py`) and the runner role were removed with the chatbot in #124. Two roles remain, api (`runtime` target) and web.
 
-```sh
-bash infra/hosting/m3/build_common_chatbot.sh FINAL_APPROVED_SHA /tmp/issue9-chatbot-build-SUFFIX
-```
+**Archives need a Docker daemon with the containerd image store.** The development server has the containerd image store turned off (`/etc/docker/daemon.json`: `"containerd-snapshotter": false`; storage driver `overlay2`). With that setting, BuildKit's `containerimage.digest` is the image config digest. `docker save` then writes an OCI layout whose `index.json` points to a manifest generated at save time, not to that digest, so an archive from this host cannot be tied to the build output. The cause is the image store, not emulation. Do not switch the host daemon to produce them here: that hides every image the host's other projects have in the classic store. Release archives therefore keep coming from the OCI node. Emulated builds on the development server are for checking that a change builds and installs correctly on arm64.
 
-**This needs a Docker daemon with the containerd image store.** The development server has the containerd image store turned off (`/etc/docker/daemon.json`: `"containerd-snapshotter": false`; storage driver `overlay2`). With that setting, BuildKit's `containerimage.digest` is the image config digest. `docker save` then writes an OCI layout whose `index.json` points to a manifest generated at save time, not to that digest. `access_image_audit.py` reads the target digest as an index or manifest, so it refuses the archive. That is correct: it cannot tie the archive to the build output. As a result, `build_common_chatbot.sh` stops after the api build on this host (measured 2026-10-25, below). The cause is the image store, not emulation. Production references are index digests from the containerd image store (`m3/multi-user-runners/rollout/README.md`). Do not switch the host daemon to produce them here: that hides every image the host's other projects have in the classic store. Release archives therefore keep coming from the OCI node. Emulated builds on the development server are for checking that a change builds and installs correctly on arm64.
-
-For a single role outside that script, the arguments are the same as on the OCI node with only the platform made explicit:
+The arguments are the same as on the OCI node with only the platform made explicit:
 
 ```sh
 docker buildx build --load --platform linux/arm64 -f backend/Dockerfile --target runtime \
-  --build-arg APP_GIT_SHA=FULL_SHA --build-arg APP_BUILT_AT=UTC -t IMAGE .
-docker buildx build --load --platform linux/arm64 -f backend/Dockerfile --target runner \
   --build-arg APP_GIT_SHA=FULL_SHA --build-arg APP_BUILT_AT=UTC -t IMAGE .
 docker buildx build --load --platform linux/arm64 -f infra/hosting/web.Dockerfile \
   --build-arg WEB_GIT_SHA=FULL_SHA --build-arg WEB_BUILT_AT=UTC --build-arg NEXT_PUBLIC_BASE_PATH= -t IMAGE .
 ```
 
-The runner stage receives `TARGETARCH=arm64` from BuildKit and installs the unchanged production aarch64 Codex pin set; a missing or mismatched `TARGETARCH` fails the build. Verify before saving:
+Verify before saving:
 
 ```sh
-docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' IMAGE   # linux/arm64, user 10001:10001 (api, runner) or node (web)
-docker run --rm --platform linux/arm64 --network none --entrypoint sha256sum RUNNER_IMAGE \
-  /usr/local/bin/codex /usr/local/bin/codex-code-mode-host
-# fbbaec80…bceb3e  codex, fbccde22…f4fd8  codex-code-mode-host
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' IMAGE   # linux/arm64, user 10001:10001 (api) or node (web)
 ```
 
 Then `docker save`, checksum and import exactly as README.md describes.
 
 ### Expected digest relationship
 
-Image digests are never identical across releases: `APP_GIT_SHA` / `APP_BUILT_AT` and the `backend/runner` copy (which now contains the amd64 pin table) are image inputs. "Unchanged production pin" is shown by the runner's installed `codex` and `codex-code-mode-host` SHA256 above, which are the same bytes as every earlier production runner, and by `PINS["arm64"]` in `backend/runner/install_codex.py` being byte-identical to the previous constants (`backend/config_tests/test_install_codex.py`).
+Image digests are never identical across releases: `APP_GIT_SHA` / `APP_BUILT_AT` are image inputs. (Until #124 the runner's installed Codex pins were also checked here; the runner is gone.)
 
 ## Release archives: build on the OCI node
 

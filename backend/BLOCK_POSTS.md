@@ -1,10 +1,12 @@
 # Block post storage (0007)
 
+> **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
+
 Post content now uses the v1 `post-blocks` object described in
 `contracts/post-blocks-v1/`. Research material/document Markdown is unchanged.
 The new runtime requires `0007_post_blocks`; it fails readiness for post operations
 on the old marker. The old runtime cannot serve the new object storage format.
-Deploy the matching frontend, API and runner tool definitions together.
+Deploy the matching frontend and API together (the runner tool definitions went with the chatbot, #124).
 
 ## API and Codex boundary
 

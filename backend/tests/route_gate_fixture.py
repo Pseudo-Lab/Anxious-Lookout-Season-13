@@ -1,8 +1,8 @@
-"""#62 routing fixture: the real public-listener gate, switch flag on, behind real Traefik.
+"""#62 routing fixture: the real public-listener gate behind real Traefik (no internal route since #124).
 
 check-public-routes.sh routes a test-only Host here to prove the second layer: even if a route
-forwarded the /api/internal prefix, the public listener refuses it, because Traefik's own proxy
-headers mark the request as proxied and uvicorn's path decoding is the one the gate sees.
+forwarded the /api/internal prefix, the public listener refuses the whole prefix, and uvicorn's
+path decoding is the one the gate sees.
 """
 import json
 
@@ -26,5 +26,5 @@ async def echo(scope, receive, send):
 
 
 if __name__ == '__main__':
-    config = uvicorn.Config(serve.gate(echo, '', True), access_log=False, proxy_headers=False, log_level='warning')
+    config = uvicorn.Config(serve.gate(echo, ''), access_log=False, proxy_headers=False, log_level='warning')
     uvicorn.Server(config).run(sockets=[serve.listener(serve.PUBLIC_PORT)])

@@ -41,7 +41,7 @@ def test_every_api_readiness_check_requires_exactly_0011():
     for path in (ROOT / 'app').glob('*.py'):
         text = path.read_text()
         assert "!= '0010_research_wiki'" not in text and '!= "0010_research_wiki"' not in text, path.name
-    for name in ('posts.py', 'post_publications.py', 'research_api.py', 'research.py', 'conversations.py'):
+    for name in ('posts.py', 'post_publications.py', 'research_api.py', 'research.py'):  # conversations.py went with #124
         assert "'0011_ui_feedback'" in (ROOT / 'app' / name).read_text(), name
 
 

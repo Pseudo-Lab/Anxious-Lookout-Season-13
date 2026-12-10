@@ -1,5 +1,4 @@
 """Review-owned #104 DB/API gate; no live tokens, migration, VM or model."""
-from copy import deepcopy
 import hashlib
 import json
 from uuid import uuid4
@@ -9,8 +8,6 @@ from sqlalchemy import text
 from app.research import mutation_fingerprint
 from tests.test_research import identity, headers, create, material
 from tests.test_research_pats import pat_client, issue, call
-from tests.test_agent_research_saves import turn
-from tests.test_page_chat import callback
 from tests.test_posts import proposal_content
 from tests.test_policy_publication import connect
 
@@ -68,32 +65,6 @@ def test_pre104_issue_fingerprint_ack_loss_keeps_same_row_and_no_secret(pat_clie
         assert db.execute(text('SELECT scope FROM research.credentials WHERE id=:id'),{'id':created['credential']['id']}).scalar_one()=='read'
     with admin.begin() as db:db.execute(text('UPDATE auth.accounts SET is_approved=false WHERE id=:id'),{'id':owner})
     assert pat_client.post('/api/research/pats',json={'name':'Legacy issue'},headers=headers(auth,key)).status_code==403
-
-
-def test_old_cached_codex_result_is_hidden_without_rewriting_version_receipt_or_cache(client,admin):
-    owner,auth=identity(client,admin);doc=create(client,auth,'documents')
-    session,runner=turn(client,owner,auth)
-    args={'id':doc['id'],'expectedVersion':1,'title':'Codex version','content':'Saved','mutationId':str(uuid4())}
-    saved=callback(client,session,runner,'research_document_update',args)
-    assert saved.status_code==200,saved.text
-    result=saved.json();legacy=deepcopy(result)
-    legacy['latestVersion']['author']={'kind':'codex','conversationId':session['id']}
-    with admin.begin() as db:
-        db.execute(text('UPDATE research.idempotency SET response=CAST(:response AS jsonb) WHERE owner_id=:owner AND key=:key'),
-                   {'response':json.dumps(legacy),'owner':owner,'key':args['mutationId']})
-    replay=callback(client,session,runner,'research_document_update',args)
-    assert replay.status_code==200 and replay.json()==result
-    conflict=callback(client,session,runner,'research_document_update',{**args,'mutationId':str(uuid4())})
-    assert conflict.status_code==409 and 'author' not in conflict.json()['error']['details']['current']['latestVersion']
-    versions=client.get('/api/research/documents/'+doc['id']+'/versions').json()['items']
-    assert len(versions)==2 and all('author' not in version for version in versions)
-    with admin.connect() as db:
-        rows=db.execute(text('SELECT author_kind,author_conversation_id FROM research.versions WHERE item_id=:id ORDER BY number'),{'id':doc['id']}).all()
-        assert rows[0].author_kind=='human' and rows[0].author_conversation_id is None
-        assert rows[1].author_kind=='codex' and str(rows[1].author_conversation_id)==session['id']
-        assert db.execute(text('SELECT response FROM research.idempotency WHERE owner_id=:owner AND key=:key'),{'owner':owner,'key':args['mutationId']}).scalar_one()==legacy
-    receipts=client.get('/api/research/sessions/'+session['id']+'/research-calls').json()['items']
-    assert receipts[0]['saved']['versionId']==receipts[1]['saved']['versionId']==result['latestVersion']['id']
 
 
 def test_material_post_version_dtos_omit_provenance_but_public_owner_stays(pat_client,admin):

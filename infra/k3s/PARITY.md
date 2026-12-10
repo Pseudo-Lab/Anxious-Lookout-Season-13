@@ -1,5 +1,7 @@
 # Production ↔ development parity
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). Production is the OCI aarch64 node. Development is the x86_64 KVM guest `anxious-dev` on the development server ([DEV-VM.md](DEV-VM.md), issue #48). This table is the single place that says how the two differ and whether each difference is allowed. DEV-VM.md and the hosting documents describe how to build each side, and point here for the judgement.
 
 ## Classes

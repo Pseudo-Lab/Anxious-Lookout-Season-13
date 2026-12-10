@@ -1,5 +1,7 @@
 # Execution evidence — 2026-09-25 UTC
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 Permanent chronological record: [issue #1](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/1), especially [installation and firewall recovery](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/1#issuecomment-5833811335). PM/root performed host changes and container lifecycle operations; backend authored configuration and inspected DNS metadata/logs read-only. Results below distinguish the initial installation checks, actual reboot verification and remaining limitations.
 
 ## Installed and observed

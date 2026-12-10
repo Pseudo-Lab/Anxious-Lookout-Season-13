@@ -1,5 +1,7 @@
 # Issue #13: default-allow transition (decision C)
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 > **Partly superseded by #62 (2026-11-14).** m2-hosting gets ingress policy again:
 > - the renderer emits `hosting-api-ingress`, `hosting-web-ingress` and `hosting-postgres-ingress`;
 > - the runner CNP's `toEntities: all` egress is replaced by an allowlist;

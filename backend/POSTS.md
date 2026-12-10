@@ -33,8 +33,7 @@ Stage 3 adds immutable publication snapshots, preview tokens bound to reference
 state, republish/withdraw, anonymous listing/detail/tags and revalidation ETags.
 Only the current head is public. References expose titles and public links, never
 private document bodies. Archiving a post atomically withdraws its publication.
-Public-post conversations use the accepted publication snapshot and have no
-owner tools, shell or web-search authority.
+(Public-post chatbot conversations were removed with the chatbot, #124.)
 
 The original three MDX files are frozen in db/legacy-posts; 0006 imports them once
 with deterministic IDs, original slugs/dates/authors/body and owner=NULL. They are
@@ -84,7 +83,8 @@ Prerequisites: full-scope approval for exact SHA/image and 0006, current API
 Deployment snapshot, reviewed renderer values and a recoverable populated 0005
 backup. Do not apply an earlier provisional 0006. Run the renderer from the
 approved SHA's runtime digest (or same-SHA provisioner), using the mandatory
-module hash preflight in [the rollout runbook](../infra/hosting/m3/multi-user-runners/rollout/README.md).
+module hash preflight in the rollout runbook (`infra/hosting/m3/multi-user-runners/rollout/README.md`,
+removed with the runner in #124; this checklist is the #28 record).
 A `/source` bind does not prove which module Python imports. Record actual module
 path/hash from stdout and renderer-provenance.json. Inspect post-images-pvc.json,
 api-candidate.json and api-patch.json; missing PVC, wrong claim/root, read-only
@@ -197,23 +197,14 @@ permissions, the API first verifies it owns that real directory and tightens its
 mode to 0700. Foreign ownership and symlink paths are rejected. The private parent
 gate protects any retained file mode widened by the storage driver.
 
-### Offline frontend integration fixture
+### Frontend integration fixture
 
-The integration Compose API now mounts project-scoped `post-images` at
-`/var/lib/posts/images`; the offline overlay preserves this mount alongside its
-read-only fixture credentials. Rebuild the test image from this branch and set
-M3_FIXTURE_IMAGE to that image. Its Dockerfile seeds UID10001 mount ownership.
-Use a fresh disposable database migrated explicitly to 0006_posts, as in the
-frontend live-offline script; older provisional schemas/images are incompatible.
-
-In the offline native fixture only, a user message containing
-`/fixture/post-propose` reads the current post with research_get on a post page,
-or the latest draft revision with research_post_draft_get on a post_workspace
-page with draftId, then calls research_post_propose with a complete candidate.
-Without either hint it proposes a new post. Source metadata is retained and
-"Complete fixture post proposal" is appended to title/body. Read failure stops
-without a proposal. This creates a pending proposal only; acceptance remains the
-human HTTP action. The production native binary has no such fixture command.
+The integration Compose (`backend/compose.m3-integration.yml`) API mounts
+project-scoped `post-images` at `/var/lib/posts/images`. The Dockerfile seeds
+UID10001 mount ownership. The offline native-fixture overlay
+(`compose.m3-offline.yml`) and its `/fixture/post-propose` command were removed
+with the chatbot in #124; the frontend runs the post flow on the real API
+(live-posts).
 
 ## #31 writing input update (W1/W3)
 

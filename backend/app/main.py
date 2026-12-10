@@ -26,7 +26,6 @@ from starlette.exceptions import HTTPException
 from .database import check_ready, database
 from .models import Account, LoginSession, OAuthTransaction
 from .settings import Settings
-from .user_runners import feature_enabled, can_prepare, selected_account, selected_allowlist
 
 SESSION_COOKIE = "anxious_session"
 TRANSACTION_COOKIE = "anxious_oauth"
@@ -67,32 +66,13 @@ def create_app(settings=None):
             raise RuntimeError("Invalid release timestamp")
         datetime.fromisoformat(built.replace("Z", "+00:00"))
         app.state.release = release
-        # #90: open event streams end on SIGTERM/SIGINT before uvicorn waits for responses (no change otherwise).
-        import asyncio
-        from .chat_stream import install_shutdown
-        app.state.chat_stream_shutdown = asyncio.Event()
-        restore = install_shutdown(app.state.chat_stream_shutdown, asyncio.get_running_loop())
         yield
-        restore()
-        if getattr(app.state, "chat_stream_client", None) is not None:
-            await app.state.chat_stream_client.aclose()  # #90 relay connections
-        if app.state.user_runner_runtime:
-            app.state.user_runner_runtime.close()
         engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.engine = engine
-    # #114: the pre-stop sync's SQL deadline listener, registered once before any request; adding an event
-    # listener to an engine that is executing statements is not safe (review 77faa81).
-    from . import sql_budget
-    sql_budget.install(engine)
     app.state.sessions = sessions
     app.state.settings = settings
-    app.state.user_runners_enabled = feature_enabled()
-    app.state.user_runner_account = selected_account()
-    app.state.user_runner_allowlist = selected_allowlist()
-    from .user_runner_runtime import load
-    app.state.user_runner_runtime = load(engine, app.state.user_runner_account) if app.state.user_runners_enabled else None
     prefix = settings.base_path + "/api"
 
     class AuthTransport:
@@ -190,13 +170,10 @@ def create_app(settings=None):
         from .research import ResearchError
         try:
             check_ready(engine)
-            if app.state.user_runners_enabled or app.state.research_agent_api_enabled:
+            if app.state.research_agent_api_enabled:
                 from .research_api import require_schema
                 with engine.connect() as connection:
                     require_schema(connection)
-                    if app.state.user_runners_enabled:
-                        from .runner_schema import validate
-                        validate(connection)
         except (SQLAlchemyError, RuntimeError, ResearchError):
             return error("not_ready", "Service is not ready", 503)
         return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
@@ -293,7 +270,7 @@ def create_app(settings=None):
         if not session:
             return None
         account = db.get(Account, session.account_id)
-        return {"user": {"accountId": str(account.id), "githubId": account.github_id, "login": account.login, "role": account.role, "isApproved": account.is_approved, "codexRunner": can_prepare(app, account)}, "csrfToken": session.csrf_token}
+        return {"user": {"accountId": str(account.id), "githubId": account.github_id, "login": account.login, "role": account.role, "isApproved": account.is_approved}, "csrfToken": session.csrf_token}
 
     @app.get(prefix + "/auth/me")
     def me(request: Request):
@@ -314,20 +291,11 @@ def create_app(settings=None):
     def logout(request: Request):
         if request.headers.get("origin") != settings.origin:
             return error("origin_not_allowed", "Origin not allowed", 403)
-        owner = None
         with sessions.begin() as db:
             session = current_session(db, request)
             if session:
                 if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session.csrf_token):
                     return error("csrf_invalid", "Invalid CSRF token", 403)
-                owner = session.account_id
-                from .user_runners import selected, stop_runtime
-                if selected(app, owner):
-                    # Keep the session if cleanup fails so the user can retry.
-                    # The runtime fences dispatch before attempting deletion.
-                    stop_runtime(app, owner)
-                from .research_credentials import revoke_sessions
-                revoke_sessions(db, owner=owner, login_hash=session.token_hash)
                 db.delete(session)
         response = Response(status_code=204, headers={"Cache-Control": "no-store"})
         clear_cookie(response, SESSION_COOKIE, settings.cookie_path)

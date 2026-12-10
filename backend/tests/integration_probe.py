@@ -74,19 +74,14 @@ def run(mode, origin, filename):
             assert client.get("/api/public/releases/" + released.json()["id"]).status_code == 200
             assert write("DELETE", document_root + "/publication", {"expectedVersion": 2}).status_code == 200
             assert client.get("/api/public/releases/" + released.json()["id"]).status_code == 404
-            session = write("POST", "/api/research/sessions", {"title": "Unavailable native fixture"})
-            assert session.status_code == 201
-            session_root = "/api/research/sessions/" + session.json()["id"]
-            unavailable = write("POST", session_root + "/messages", {"text": "No provider credential", "expectedVersion": 1})
-            assert unavailable.status_code == 503 and unavailable.json()["error"]["code"] == "codex_unavailable"
-            assert client.get(session_root).json()["state"] == "idle"
-            state["materialId"], state["sessionId"] = material["id"], session.json()["id"]
+            # #124: the chatbot session routes are gone.
+            assert write("POST", "/api/research/sessions", {"title": "Removed chatbot"}).status_code == 404
+            state["materialId"] = material["id"]
             save(path, state)
-            print("PASS runtime API fixture: storage/version/relation/retry/conflict/policy/session-unavailable")
+            print("PASS runtime API fixture: storage/version/relation/retry/conflict/policy/chat-removed")
         elif mode == "foreign":
             foreign = json.loads(Path(sys.argv[4]).read_text())
             assert client.get("/api/research/materials/" + foreign["materialId"]).status_code == 404
-            assert client.get("/api/research/sessions/" + foreign["sessionId"]).status_code == 404
             assert client.get("/api/research/materials").json()["items"] == []
             assert client.post("/api/auth/logout", headers=auth).status_code == 204
             assert client.get("/api/research/materials").status_code == 401

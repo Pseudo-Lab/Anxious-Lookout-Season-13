@@ -49,8 +49,8 @@ http:
       entryPoints: [web]
       service: fixture
       middlewares: [android]
-    # #62 test-only: a route that leaks every path to the real API public-listener gate with the
-    # runner switch flag on (tests/route_gate_fixture.py), to prove the second layer.
+    # #62 test-only: a route that leaks every path to the real API public-listener gate
+    # (tests/route_gate_fixture.py), to prove the second layer.
     leak:
       rule: 'Host(\`leak.invalid\`)'
       priority: 30

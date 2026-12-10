@@ -1,5 +1,7 @@
 # Single-node k3s infrastructure
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 The active network baseline is [issue #13 decision C](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/13#issuecomment-6205986419), dated 2026-10-16. [DEFAULT-ALLOW.md](DEFAULT-ALLOW.md) contains the ordered transition, rollback and live acceptance procedure. Source changes do not establish that the live transition passed. Issue #1 and `VERIFICATION.md` retain historical evidence, including the earlier global isolation policy.
 
 ## Layout and installation

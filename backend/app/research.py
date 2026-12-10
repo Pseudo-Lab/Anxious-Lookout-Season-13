@@ -1,4 +1,4 @@
-"""Owner-scoped storage shared by HTTP handlers and Codex tools."""
+"""Owner-scoped storage shared by HTTP handlers and agent (PAT) tools."""
 import base64
 import hashlib
 import hmac
@@ -804,11 +804,9 @@ def register_research(app, sessions, settings, current_session, error):
     register_publications(app, authorized, sessions, settings, response, write)
     from .membership import register_membership
     register_membership(app, authorized, settings, response, write)
-    # #124 B1: the agent router and its SQL/lock budget belong to the research API, not the chatbot.
+    # #124: the agent router and its SQL/lock budget belong to the research API (the chatbot is gone).
     from .research_api import register as register_agent_api
     register_agent_api(app, sessions, settings, response)
-    from .conversations import register_conversations
-    register_conversations(app, authorized, sessions, settings, response, write, current_session)
     from .pat_management import register as register_pats
     register_pats(app, sessions, settings, current_session, response)
     from .url_metadata import register as register_url_metadata

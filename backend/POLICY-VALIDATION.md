@@ -1,5 +1,7 @@
 # Confirmed M3 policy: backend verification
 
+> **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
+
 Issue #6, 2026-10-08. Backend implementation only; front UI integration and independent review remain separate. No operating DB, deployed service, real OAuth account, model credential, provider turn or paid resource was used.
 
 The additive `0004_publication` migration preserves every M2 column and the `auth.alembic_version=0001_auth` marker. Immutable publication rows contain the selected document version and all direct document→material reference versions. Only the current head is publicly readable; withdrawal and replacement retain private versions, references and visitor-owned saved page contexts. Publication preview exposes archived reference targets and refuses publishing until their relations are explicitly removed. An owner graph advisory lock orders reference/content/archive changes against preview and publication.
@@ -21,7 +23,7 @@ Build the Dockerfile's test/runtime stages from the shared task SHA under your o
 
 For recovery, stop new API/native work, use the existing `infra/hosting/db-backup.sh` with an explicit fixture compose/project/DB and new private absolute archive, create a new `restore_*` candidate, restore without owner/privileges, then run `tests.recovery_probe restore` with RESTORE_FIXTURE_DATABASE set to that candidate. Source rows must stay quiescent until comparison completes. All source conversations must be idle for the byte-equivalence probe; interrupted-turn recovery logic is retained in restore_candidate but was not exercised by this idle-data rehearsal. A DB archive alone does not restore native homes or prove real-provider resume. Use [RECOVERY.md](RECOVERY.md) for that reviewed boundary.
 
-[AUTH-FEASIBILITY.md](AUTH-FEASIBILITY.md) records the official-document investigation of operator-funded authentication. It makes no credential, billing, model or deployment selection. Complete shared UI/reviewer evidence and explicit real-provider authorization remain pending.
+`AUTH-FEASIBILITY.md` (removed with the chatbot in #124) recorded the official-document investigation of operator-funded authentication. It makes no credential, billing, model or deployment selection. Complete shared UI/reviewer evidence and explicit real-provider authorization remain pending.
 
 ## Review P1 follow-up
 

@@ -63,15 +63,15 @@ def restore_candidate(url, password, expected_database):
             if since(marker, '0007_post_blocks'):
                 from research_alembic.post_blocks_migration import verify_backups
                 verify_backups(connection)
-            # Restore revokes browser and tool grants without deleting any
-            # personal conversations, versions, relations or original homes.
+            # Restore revokes browser and PAT grants without deleting any versions or relations.
             connection.execute(text("DELETE FROM auth.sessions"))
             connection.execute(text("DELETE FROM auth.oauth_transactions"))
-            from .research_credentials import revoke_sessions
-            revoke_sessions(connection)
             if since(marker, '0009_research_pats'):
                 connection.execute(text('UPDATE research.credentials SET revoked_at=COALESCE(revoked_at,clock_timestamp())'))
-            if since(marker, '0003_sessions'):
+            # A pre-#124 backup still holds chatbot conversations: clear their tool grants (#124: no
+            # code reads them any more; the table is absent once the chatbot data migration ran).
+            if since(marker, '0003_sessions') and connection.execute(
+                    text("SELECT to_regclass('research.conversations')")).scalar_one() is not None:
                 connection.execute(text("""
                     UPDATE research.conversations
                     SET tool_token_hash=NULL, tool_expires_at=NULL, login_hash=NULL,

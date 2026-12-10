@@ -56,13 +56,8 @@ check iptables -S CILIUM_FORWARD
 check iptables -t nat -S CILIUM_POST_nat
 check resource_absent ccnp anxious-lookout-node-protection anxious-lookout-tenant-boundary
 check resource_absent cnp -n m2-hosting hosting-boundary hosting-access-web-link-v1
-# Presence only. Compare retained specs with the private pre-transition snapshot manually.
-check /usr/local/bin/k3s kubectl -n codex-runner get cnp runner-callback-draft -o name
-check /usr/local/bin/k3s kubectl -n codex-runner get networkpolicy runner-default-deny -o name
 # #62: m2-hosting ingress policies (render.sh). A node not yet switched to #62 fails here by design.
 check /usr/local/bin/k3s kubectl -n m2-hosting get cnp hosting-api-ingress hosting-web-ingress hosting-postgres-ingress -o name
-# #62 step E: runner subresource admission guard (policy and its Deny binding).
-check /usr/local/bin/k3s kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding runner-subresources -o name
 rule='rule family="ipv4" source address="10.42.0.0/16" port port="6443" protocol="tcp" accept'
 check firewall-cmd --zone=public --query-rich-rule="$rule"
 check firewall-cmd --permanent --zone=public --query-rich-rule="$rule"
@@ -87,5 +82,5 @@ if (( failed )); then
   echo 'FAIL: postboot infrastructure/network checks need intervention'
   exit 1
 fi
-echo 'PENDING: baseline passed; compare retained policy specs and verify API/runner flow and external Docker response (DEFAULT-ALLOW.md). Metrics may be degraded.'
+echo 'PENDING: baseline passed; compare retained policy specs and verify API flow and external Docker response (DEFAULT-ALLOW.md). Metrics may be degraded.'
 exit 2
