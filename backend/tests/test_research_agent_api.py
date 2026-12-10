@@ -81,13 +81,13 @@ def test_invalid_success_rolls_back_write_and_idempotency_but_records_failure(cl
 @pytest.mark.parametrize('known', [True, False])
 def test_domain_error_after_mutation_rolls_back_action_but_commits_safe_failure(client, admin, monkeypatch, known):
     from app.research import ResearchError
-    from app.research_api import dispatch
+    from app.research_turn_api import dispatch
     _, _, session, runner, _, _ = prepared(client, admin)
     def fail_after_write(store, operation, arguments):
         dispatch(store, operation, arguments)
         raise ResearchError('unsupported_content' if known else 'future_internal', 'private message', 422,
             {'code': 'unsupported_content', 'path': '/contentInput/text'} if known else {'private': 'private detail'})
-    monkeypatch.setattr('app.research_api.dispatch', fail_after_write)
+    monkeypatch.setattr('app.research_turn_api.dispatch', fail_after_write)
     key = str(uuid.uuid4())
     reply = callback(client, session, runner, 'research_document_save',
                      {'title': 'Rollback domain error', 'content': 'Must not commit', 'mutationId': key})

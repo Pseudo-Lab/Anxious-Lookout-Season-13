@@ -10,7 +10,6 @@ import secrets
 import uuid
 
 from .research import fail, stamp
-from .page_scope import shell_allowed
 
 PURPOSE = 'research-public-v1'
 TOKEN = re.compile(r'rturn1\.[0-9a-f-]{36}\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}')
@@ -84,6 +83,7 @@ def locate(token):
 
 
 def issue(conversation, request, scope, login_expiry, now=None, *, owner):
+    from .page_scope import shell_allowed  # chatbot turn grants only (#124 B1: PAT path never imports it)
     if not shell_allowed(scope):
         fail('tool_not_allowed', 'Research API is unavailable in this mode', 403)
     now = now or datetime.now(timezone.utc)
@@ -105,6 +105,7 @@ class Principal:
 
 def resolve(row, token, metadata, now=None):
     """Call again on fresh locked data, including before an idempotent replay."""
+    from .page_scope import shell_allowed
     conversation, request = locate(token)
     grant = (metadata or {}).get('researchGrant') or {}
     try:

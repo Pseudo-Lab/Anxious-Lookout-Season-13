@@ -892,14 +892,15 @@ def register_conversations(app, authorized, sessions, settings, response, write,
             receipts.append(row, value)
             return response(result)
 
-    from .research_api import register as register_agent_api
+    from .research_turn_api import handler as turn_handler
     def research_runner_for(owner):
         # No extra health RPC: this request's live research-authorize is the
         # auth check and uses the verified bound transport directly.
         if not selected(app, owner) or app.state.user_runner_runtime is None:
             fail('not_ready', 'Research runner transport is unavailable', 503)
         return app.state.user_runner_runtime.runner(owner)
-    register_agent_api(app, sessions, settings, response, research_runner_for)
+    # The router is registered by research.register_research (#124 B1); turns plug in here.
+    app.state.research_turn_call = turn_handler(app, sessions, response, research_runner_for)
 
     @app.get(prefix + '/sessions/{identity}/research-calls')
     def research_calls(identity: uuid.UUID, request: Request):

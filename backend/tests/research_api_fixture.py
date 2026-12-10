@@ -20,6 +20,7 @@ from app.models import LoginSession
 from app.page_scope import request_metadata, shell_allowed
 from app import research_credentials as credentials
 from app.research_api import register
+from app.research_turn_api import handler as turn_handler
 
 LOCK = threading.RLock()
 
@@ -58,7 +59,8 @@ def api_client(app):
             def research_binding(self, db, result):
                 # Explicitly no registry/Kube proof in this storage fixture.
                 assert result['ownerId'] == str(self.owner)
-        register(fixture, app.state.sessions, app.state.settings, response, Status)
+        register(fixture, app.state.sessions, app.state.settings, response)
+        fixture.state.research_turn_call = turn_handler(fixture, app.state.sessions, response, Status)
         existing = TestClient(fixture, base_url=app.state.settings.origin, raise_server_exceptions=False)
         app.state.research_db_fixture_client = existing
         return existing
