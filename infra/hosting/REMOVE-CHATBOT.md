@@ -3,12 +3,16 @@
 This runbook takes a site running the pre-#124 images to the #124 images and research revision `0012_remove_chatbot`, then removes what the runner left behind. Scope: [#124](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124) (PM decision on the patch scope and order, 2026-12-10; review conditions on the B4/B5 design, 2026-12-10).
 
 Roles:
-- back writes this runbook and, for each run, the exact step sheets;
-- review checks each sheet;
-- on the development VM, PM runs the checked sheets;
-- in production, the user runs them on the node (no remote production access from the agents), after the approvals marked below.
+- back writes this runbook; review checks it.
+- **Production:** the user's production agent runs it on the node, working from this runbook and the #124 comments, at the user approvals marked below. The agents of this repository have no remote production access.
 
-Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → checks → ③ stop writes + paired backup + candidate check → GATE → 0012 → resume → ④ cleanup.** The development VM rehearses the whole order, including both rollback forms (R1, R2), before production starts.
+Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → checks → ③ stop writes + paired backup + candidate check → GATE → 0012 → resume → ④ cleanup.**
+
+**Rehearsal (development VM, December 2026; the VM is retired since then, user decision D5 of 2026-12-11):**
+- Rehearsed, each with rc 0: ⓪; ① and ②; R1 and R2 (rollback, then forward again through ① and ②); ③; GATE; 0012; R.
+- **④ was not rehearsed.** Production is the first run of every ④ item, including each "immediately before" re-read in it (see ④).
+
+**Scope of ④ (user decision D6, 2026-12-11):** every Codex resource in production goes, `codex-trial` included. No data of them is kept.
 
 ## Fixed rules for every step
 
@@ -27,7 +31,7 @@ Production: this step needs the user's approval because it reads the live cluste
    - research marker `0011_ui_feedback`;
    - the api runtime image `sha256:bc8faf7a851df80ae0629a15068b75032f47e5fac0af229a7c06c552737764a5`, in both the `api` container and the initContainer `runner-pool-input`;
    - the web image `sha256:3e5811856ee6f9c8707f7f058a136046b9db91f01ec62fd7779c961773ffcbba`.
-   **Any difference stops the run and is reported:** a different image or marker means a different rollback target and a different 0012 start. The development VM reaches the same start with its baseline step B0 (images built from `b326d38`, then 0011).
+   **Any difference stops the run and is reported:** a different image or marker means a different rollback target and a different 0012 start. The development VM rehearsal reached the same start with its baseline step B0 (images built from `b326d38`, then 0011).
 1. Objects:
    - `$K -n m2-hosting get deployment api -o json` → `api-before.json`; the same for `web` → `web-before.json`.
    - `get configmap hosting-config -o json` → `hosting-config.json`.
@@ -48,7 +52,12 @@ Production: this step needs the user's approval because it reads the live cluste
      - chatbot keys in the `envFrom` ConfigMap.
    - The flag input must equal the live literal. #124 never turns the PAT API on or off.
 3. Runner leftovers, names and counts only:
-   - namespaces `codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker` (`get ns --ignore-not-found`), and per namespace `get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ciliumnetworkpolicy -o name`;
+   - namespaces `codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker` and `codex-trial` (`get ns --ignore-not-found`), and per namespace `get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ciliumnetworkpolicy -o name`;
+   - **`codex-trial` (D6) is treated as a runner namespace.** Wherever this runbook says "runner namespaces", that includes `codex-trial`:
+     - it is recorded here, in the gate packet, and read again right before ④3–④5;
+     - **nothing of it is kept:** no backup or archive of its database or volumes. Its PostgreSQL is its own (`postgres.codex-trial`, `PARITY.md`), not `m2-hosting`'s;
+     - **its storage:** the removed #7 renderer (`infra/codex-trial/render.py`, last at `cba79aa^`) gave its PVCs StorageClass `codex-trial-retain`, a cluster-scoped object with provisioner `rancher.io/local-path` and `reclaimPolicy: Retain`. Its PVs therefore stay after the namespace goes, and each one's backing is a node directory, which deleting the PV does not remove (④4);
+     - **the provisioner is not removed:** `local-path` is part of k3s, and other StorageClasses may use it.
    - **Cluster-scoped, by kind and by reference to the runner namespaces, not by name.** A name filter over a few kinds missed the runner's admission policy on the development VM, and it matched other drivers' roles (TopoLVM's `*-runner` ClusterRoles).
      - `get clusterrolebinding -o json`: every binding with a subject in a runner namespace, plus the ClusterRole it binds.
      - **Users of each candidate ClusterRole:** `get rolebinding -A -o json` and `get clusterrolebinding -o json`, every binding whose `roleRef` names it.
@@ -63,23 +72,25 @@ Production: this step needs the user's approval because it reads the live cluste
      - Name matches (`runner`, `broker`, `codex`, `issue16`) on `clusterrole,clusterrolebinding` without such a reference are printed **apart, as review candidates**. Review decides each from its source (for example, the repo renderer that wrote it) and its subjects.
      - The gate packet's ④5 is an explicit list of kind and name, each with its reason: subject namespace, reference, or reviewed source. For a ClusterRole the reason includes its users; for an admission or network policy object, its scope. Another component's object is never in it.
    - **Volumes (OpenEBS and any other CSI or static PV):**
-     - `get pv -o json`, listing each PV's name, `claimRef` namespace/name/**UID**, storageClass, reclaimPolicy, phase, capacity, CSI driver and **`volumeHandle`**;
+     - `get pv -o json`, listing each PV's name, `claimRef` namespace/name/**UID**, storageClass, reclaimPolicy, phase, capacity, CSI driver and **`volumeHandle`**. For a PV without CSI (local-path), record its `hostPath` or `local` path and node instead, plus that directory's size (`du -sx`, never its contents);
+     - `get storageclass -o json`, and for `codex-trial-retain` every PVC and PV anywhere that uses it;
      - `-n openebs get lvmvolumes.local.openebs.io -o json` (names, owner node, size), if that CRD exists;
      - every Pod in every namespace whose volumes name a PVC.
-     - Each runner-namespace PVC is matched as PVC UID → PV → `volumeHandle` → LVMVolume (or other backing).
+     - Each runner-namespace PVC is matched as PVC UID → PV → `volumeHandle` → LVMVolume (or other backing; for local-path, the node directory).
      - **A `Delete` PV is deleted, with its backing storage, as soon as its PVC goes**, which happens when its namespace is deleted. It is therefore a cleanup item of namespace deletion itself. A `Retain` PV stays and is deleted explicitly.
      - **Protected objects:** `m2-hosting` and every other namespace that is not a runner namespace (`kube-system`, `cilium-secrets`, `default`, …), with all their PVCs, the PVs those claims are bound to, and those PVs' backing volumes. ⓪ records them as a list (namespace, PVC UID, PV, class, driver, reclaim policy), and this runbook never deletes any of them. The one exception is the namespace of a storage driver installed for the runner (`openebs`), which only ④9 may remove, under its own condition. A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate.
      - A storage driver (OpenEBS LVM, or any other CSI driver) is removed in ④9 only if no protected object uses it at that time. While a protected PVC or PV of that driver remains, the driver and its StorageClass stay, and the gate shows why.
-     - On the development VM, the old test namespaces (`csi-test`, `topolvm-system`, …) are disposed of by their own sheet before ④. Production ⓪ shows which non-runner namespaces exist; they are protected, not cleaned up.
+     - Production ⓪ shows which non-runner namespaces exist. They are protected, not cleaned up. (The development VM's old test namespaces were never part of this runbook.)
    - **API discovery:** `get apiservice -o json`, recording each APIService's name and its `Available` condition (status and reason).
      - A deleted namespace finishes only when every API group can be discovered. While one APIService is unavailable, every namespace deleted in ④3 stays `Terminating`, even after its content is gone.
-     - `infra/k3s/PARITY.md` records `v1beta1.metrics.k8s.io` `Available=False (MissingEndpoints)` on both sides: production read 2026-11-01, and on the development VM two test namespaces have been stuck since October. metrics-server cannot reach the kubelet port, and #13 grants no TCP 10250.
+     - `infra/k3s/PARITY.md` records `v1beta1.metrics.k8s.io` `Available=False (MissingEndpoints)` on both sides (production read 2026-11-01). metrics-server cannot reach the kubelet port, and #13 grants no TCP 10250.
+     - **Seen on the development VM:** with that APIService `Available=False`, the deleted namespaces `shell-full` and `shell-pilot` stayed `Terminating` from October 2026 on, with no content left. GATE lists the decisions recorded so far.
    - systemd: `systemctl list-unit-files 'issue16-*'` and `systemctl list-units --all 'issue16-*'` (supply, controller, observer, restore, storage-root timers/services);
    - systemd dependencies: `systemctl show k3s.service -p Requires,After,DropInPaths`, and for each `issue16-*` unit `-p ActiveState,SubState,MainPID,RequiredBy`. The runner installer wrote the drop-in `/etc/systemd/system/k3s.service.d/issue16.conf` (`Requires=` and `After=issue16-restore.service`), and `issue16-restore.service` requires `issue16-storage-root.service`. **Stopping either of those two stops k3s**, because systemd stops a unit when a unit it requires is stopped. Record whether the drop-in is there, its sha256 and its owner/mode (never edited here), and the two units' state. ③ and ④ depend on it.
    - node paths, **sizes only** (`du -sx`, never contents): `/etc/anxious-lookout/issue16`, `/var/lib/anxious-lookout/user-runners`, `/var/lib/anxious-lookout/issue16-d4`, `/var/lib/anxious-lookout/runner-rehearsal`;
    - containerd image refs with the digest each points to (`k3s ctr -n k8s.io images ls`: REF and DIGEST), and the images every workload in every namespace uses. That means the `spec` images of Pods, Deployments, **ReplicaSets** (old ones included), StatefulSets, DaemonSets, Jobs and CronJobs, in containers, initContainers and (Pods) ephemeralContainers, plus Pod `imageID`s. The same applies wherever ④6 reads these again.
      - **Usage is matched by digest, not by ref.** Each `spec` image and `imageID` is resolved to its digest through this listing (a `@sha256:` reference is its own digest). Every ref that points to a used digest counts as used, whatever its tag.
-     - The gate packet's ④6 is an explicit list of **ref → digest** pairs: the digests the runner/broker workloads use, plus runner/broker refs whose digest nothing else uses.
+     - The gate packet's ④6 is an explicit list of **ref → digest** pairs: the digests the runner, broker and `codex-trial` workloads use, plus refs of theirs whose digest nothing else uses.
      - Never in ④6: a digest that an api, web or ops object uses, or one of the rollback digests ⓪1 records (the current api and web Pod `imageID`s, which the ③ pair needs) — even when a runner workload also runs it. Any ref pointing to such a digest stays.
 4. Database: `$K -n m2-hosting exec -i postgres-0 -c postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d hosting < infra/hosting/issue124-removal-plan.sql > $W/live/plan.txt`. This is one read-only transaction. It prints:
    - `marker|`: must be `0011_ui_feedback`; anything else stops;
@@ -113,7 +124,7 @@ Production: this step needs the user's approval because it reads the live cluste
    - a human write: create, then CAS PATCH with `Origin` and `expectedVersion`, a stale version is 409, read back;
    - **PAT, by environment:**
      - production (HTTPS origin, flag `true`): a PAT read and a PAT write succeed;
-     - development VM (plain HTTP, flag `false`): `POST /api/research/agent/v1/research_list` is 404.
+     - a site with flag `false` (the development VM rehearsal, plain HTTP): `POST /api/research/agent/v1/research_list` is 404.
 
 ② immediately after:
 1. Import and check the release images (RELEASE-ROUNDTRIP.md).
@@ -128,7 +139,7 @@ Production: this step needs the user's approval because it reads the live cluste
      - two existing routes answer as controls: `GET …/relation-kinds` 200 and an anonymous `POST …/relations` 401. These prove the requests passed the transport check and reached routing.
      - in the Pod's network namespace, something listens on 8080 and nothing on 8081 (the retired internal listener).
    - the human write as in ①4;
-   - PAT as in ①4: production read and write succeed; development VM 404;
+   - PAT as in ①4: production read and write succeed; a flag-`false` site 404;
    - the web root 200 with no chatbot entry (front's check list).
 
 ### Rollback while the database is still 0011
@@ -141,7 +152,7 @@ The old image accepts only research revision `0011_ui_feedback`, so these exist 
   2. Server dry-run, then `verify <current> <dry> --expect restore --original $W/live/api-before.json`, then apply.
   3. Web back with `render-image-patch.sh` and its old ref.
   4. R2 needs what the old spec mounts: Secret `hosting-runner-pool-v2` and the old images. ④ removes them only after 0012.
-- Development VM: run R1 and R2 for real (with the ①4 checks after each), then go forward again through ① and ②, before production starts.
+- **Rehearsed on the development VM:** R1 and R2 for real, the ①4 checks after each, then forward again through ① and ②. All rc 0. In production they run only if needed.
 
 ## ③ Stop writes, paired backup, candidate check
 
@@ -181,7 +192,7 @@ Writers stay stopped from the start of ③ until the resume point.
 
 ## GATE: one approval for every irreversible item
 
-Production stops here for one approval from the user via PM. The packet shows real names and counts from ⓪ and ③, not expectations:
+Production stops here for one approval from the user. The packet shows real names and counts from ⓪ and ③, not expectations:
 - the backup identity: run-id, Q, `SHA256SUMS`, the candidate pass line;
 - from `plan-Q.txt` (③6), its sha256 included:
   - the 0012 counts;
@@ -189,12 +200,20 @@ Production stops here for one approval from the user via PM. The packet shows re
   - the login members;
   - the classified objects, dependencies and privileges, ending in **`total|remaining|0`**;
 - every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
+- `codex-trial` (D6), as one ✗ item with its parts:
+  - its object counts;
+  - each PVC UID → PV (`Retain`) → node directory with its size;
+  - StorageClass `codex-trial-retain` with its users;
+  - its database, which goes with its volume;
+  - the line "nothing kept (D6)".
 - ④5 and ④6 as explicit lists from ⓪3 (kind and name with users or scope; image ref → digest), never as a name search. Name matches that are not on the list are shown apart as not approved.
 - every APIService ⓪3 found not `Available`, with its reason. ④3 cannot finish while one is.
-  - **How ④3's namespaces may finish is a user decision in the packet.** This runbook does not choose it, and whatever is chosen runs only as the user decides.
+  - **Seen on the development VM:** while `v1beta1.metrics.k8s.io` was `Available=False (MissingEndpoints)`, deleted namespaces stayed `Terminating` with no content left (`shell-full` and `shell-pilot`, from October 2026). Production records the same APIService state (`PARITY.md`, 2026-11-01).
+  - **How ④3's namespaces may finish is a user decision at the production gate.** This runbook does not choose it, and whatever is chosen runs only as the user decides.
   - Recorded so far:
-    - a TCP 10250 grant to the pod network conflicts with the #13 decision (`infra/k3s/README.md`, `PARITY.md`);
-    - for #61 the user chose to finalize one namespace only once its content was proven gone, pinned to its UID (`issue61/w1c-finalize-ns.py`, decision of 2026-11-02).
+    - [#13](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/13): no TCP 10250 grant to the pod network (`infra/k3s/README.md`, `PARITY.md` "Must match"). Opening it conflicts with that decision.
+    - [#61](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/61) option 1 (user decision of 2026-11-02): finalize one namespace only once its content is proven gone, pinned to its UID (`issue61/w1c-finalize-ns.py`).
+    - Neither has been run in production for ④3. Whether and how either applies there is the user's decision at that gate.
 
 Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that appears later and is not in the packet needs a new approval.
 
@@ -229,12 +248,19 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
      - rows: `python3 -I -B backend/ops/issue124_candidate.py rowdiff $W_Q/backup/row-keys-Q.txt $W_F/backup/row-keys-Q.txt`. This gives rows added, removed or changed per table, by primary key. 0012's own removals are known from `plan-Q.txt` and are expected.
      - files: `diff` of the two `manifest-live.txt`;
      - images: the inventory difference, as image IDs that are added or gone.
-  4. The user decides, via PM, before anything switches. The ③ pair is switched as one unit (DB and PVC together, POSTS.md), and never one without the other.
+  4. The user decides before anything switches. The ③ pair is switched as one unit (DB and PVC together, POSTS.md), and never one without the other.
   - Changes made after R are **not merged automatically**. PM and the user decide which to re-enter by hand, and participants are told which window was lost. The failed-state pair is kept.
 
 ## ④ Cleanup (after R; ✗ = irreversible, needs the gate)
 
-Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this order:
+Each ✗ item shows its ⓪ name and count in the gate packet.
+
+**First run is production.** ④ was not rehearsed on the development VM (see "Rehearsal" at the top), so none of these items, and none of their "immediately before" re-reads, has run anywhere before.
+- Read each re-read's output whole before the action it guards.
+- Anything the text here does not decide clearly stops the item, per the fixed rules: an unexpected shape, an empty or extra field, or a lookup that answers differently than described.
+- Report what was seen. Do not adapt the step on the node.
+
+Run them in this order:
 1. ✗ The `issue16-*` units and their unit files (the batch units are stopped since ③). k3s stays up throughout, in this order:
    1. **The drop-in now against ⓪, always.** Read whether `/etc/systemd/system/k3s.service.d/issue16.conf` exists now, and its sha256. That must equal what ⓪ recorded: absent then and absent now, or present then and present now with the same sha256. Any difference, or a failed read, stops.
       - If present, remove it and run `systemctl daemon-reload`.
@@ -248,17 +274,25 @@ Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this 
    5. Remove the unit files and run `daemon-reload`. `list-unit-files 'issue16-*'` must be empty.
    - A unit removed while the drop-in remains would leave k3s requiring a missing unit, and k3s would then fail to start at the next boot.
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
-3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, whichever exist). **Immediately before**, read again and compare with the gate packet:
+3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, `codex-trial`, whichever exist). For `codex-trial` its Pods, database and PVCs go with it, and nothing is kept (D6). **Immediately before**, read again and compare with the gate packet:
    - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else;
    - each PVC's UID → PV → reclaimPolicy → `volumeHandle` → LVMVolume (or other backing);
    - every Pod in every namespace that mounts one of those PVCs: only Pods of the namespace being deleted;
    - that no `m2-hosting` claim or PV appears in the list.
    Any difference, or a failed lookup, stops. A `Delete` PV and its backing volume go with the namespace, which is why they are in the packet.
 4. ✗ After that, delete the `Retain` PVs left from those namespaces' claims, and their backing volumes. Check each one again first: it is `Released` with the recorded claim UID, no PVC or Pod anywhere refers to it, and it is not claimed from `m2-hosting`. Then delete it explicitly.
-5. ✗ Delete exactly the cluster-scoped objects on the gate packet's ④5 list (RBAC, admission policies and their bindings, webhooks, cluster-wide network policies), and nothing else. **Immediately before**, read each one again by kind and name, with what the packet gives as its reason:
+   - **A local-path PV (`codex-trial-retain`):** its backing is the node directory from ⓪3, and deleting the PV leaves it.
+   - After the PV is gone, read again that:
+     - the directory is the ⓪3 path, a plain directory (not a link);
+     - no remaining PV names it or a path inside it.
+   - Then remove it, without copying (D6). Anything else stops.
+5. ✗ Delete exactly the cluster-scoped objects on the gate packet's ④5 list (RBAC, admission policies and their bindings, webhooks, cluster-wide network policies, and StorageClass `codex-trial-retain`), and nothing else.
+   - **StorageClass `codex-trial-retain`:** on the list only if ⓪3 found no user of it outside `codex-trial`.
+   - It is deleted only after ④4, when no PVC or PV anywhere uses it any more. **Immediately before**, read each one again by kind and name, with what the packet gives as its reason:
    - binding subjects, or the runner namespace its spec names;
    - for a ClusterRole, every RoleBinding and ClusterRoleBinding whose `roleRef` names it;
-   - for a policy or webhook, its scope and every binding of the policy.
+   - for a policy or webhook, its scope and every binding of the policy;
+   - for the StorageClass, every PVC and PV that uses it (none).
    - A missing object, a changed reference, a new user or binding not on the list, a scope that now also selects something outside the runner namespaces, or a failed lookup stops this item.
    - An object found now that is not on the list is reported, not deleted. It needs a new approval.
 6. ✗ Delete Secret `hosting-runner-pool-v2` and exactly the image refs on the gate packet's ④6 list. **Immediately before**, read the ref → digest listing and the images every workload uses, as in ⓪3. A ref stops (it is not deleted) if:
@@ -267,7 +301,7 @@ Each ✗ item shows its ⓪ name and count in the gate packet. Run them in this 
    - any Pod `imageID` or workload image outside the ④3 namespaces resolves to its digest, through any ref or tag;
    - or the lookup fails.
    This ends R2, which is already impossible after 0012.
-7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. The gate decides between deleting without copying (default) and a private archive first. Never send their contents anywhere.
+7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. They are deleted without copying (D6: no data is kept). Never send their contents anywhere.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
 9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:
    - no PVC or PV anywhere uses that driver or its StorageClasses;
