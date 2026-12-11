@@ -451,6 +451,47 @@ def test_verify_pod_refuses_selinux_options_of_its_own_and_any_other_claim():
         verify_pod(renamed, 's0:c1,c2')
 
 
+def _without_mount(spec):
+    spec['containers'][0]['volumeMounts'] = [m for m in spec['containers'][0]['volumeMounts'] if m['name'] != 'post-images']
+
+
+def _mount(spec, **change):
+    for mount in spec['containers'][0]['volumeMounts']:
+        if mount['name'] == 'post-images':
+            mount.update(change)
+
+
+@pytest.mark.parametrize('change', [
+    _without_mount,                                                       # claim declared, image path not mounted
+    lambda spec: _mount(spec, subPath='data'),                            # part of the claim only
+    lambda spec: _mount(spec, mountPath='/var/lib/posts'),                # another path
+    lambda spec: _mount(spec, mountPropagation='HostToContainer'),
+    lambda spec: spec['containers'][0]['volumeMounts'].append({'name': 'post-images', 'mountPath': '/x'}),
+    lambda spec: spec['volumes'].append({'name': 'scratch', 'csi': {'driver': 'local.csi.openebs.io'}}),
+    lambda spec: spec['volumes'].append({'name': 'host', 'hostPath': {'path': '/var/lib/rancher'}}),
+    lambda spec: spec['volumes'].append({'name': 'eph', 'ephemeral': {'volumeClaimTemplate': {'spec': {}}}}),
+    lambda spec: spec['volumes'].append({'name': 'token', 'projected': {'sources': [{'serviceAccountToken': {'path': 't'}}]}}),
+    lambda spec: spec['volumes'].append({'name': 'two', 'secret': {'secretName': 'a'}, 'emptyDir': {}}),
+    lambda spec: spec['containers'][0].update(volumeDevices=[{'name': 'post-images', 'devicePath': '/dev/x'}]),
+])
+def test_verify_pod_refuses_any_other_storage_or_image_mount(change):
+    """#128 review major: the image claim is mounted once, whole, at the image path; no other storage source."""
+    from ops.api_env_patch import verify_pod
+    patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
+    change(patched['spec']['template']['spec'])
+    with pytest.raises(Refused):
+        verify_pod(patched, 's0:c1,c2')
+
+
+def test_verify_pod_takes_secret_configmap_emptydir_and_projected_secret():
+    from ops.api_env_patch import verify_pod
+    patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
+    patched['spec']['template']['spec']['volumes'] += [
+        {'name': 'cm', 'configMap': {'name': 'x'}},
+        {'name': 'mix', 'projected': {'sources': [{'secret': {'name': 'a'}}, {'configMap': {'name': 'b'}}]}}]
+    assert verify_pod(patched, 's0:c1,c2')['spec']['securityContext']['seLinuxOptions'] == {'level': 's0:c1,c2'}
+
+
 def test_verify_pod_cli_requires_the_level(tmp_path, capsys):
     current = tmp_path / 'api-new.json'
     current.write_text(json.dumps(server_side(live(), apply(live(), render(live(), 'true')[0]))))

@@ -130,9 +130,15 @@ def terminating(name='codex-trial', uid=NS_UID):
                 {'type': 'NamespaceDeletionDiscoveryFailure', 'status': 'True', 'message': DISCOVERY_MESSAGE}]}}
 
 
+def service(name, status='True', reason='Passed'):
+    return {'metadata': {'name': name}, 'status': {'conditions': [{'type': 'Available', 'status': status, 'reason': reason}]}}
+
+
 class FakeCluster:
-    def __init__(self, namespace, lists=None, failing=('metrics.k8s.io/v1beta1',)):
+    def __init__(self, namespace, lists=None, failing=('metrics.k8s.io/v1beta1',), services=None):
         self.namespace, self.lists, self.failing = namespace, lists or {}, set(failing)
+        self.services = services if services is not None else [
+            service('v1.apps'), service('v1beta1.metrics.k8s.io', 'False', 'MissingEndpoints')]
         self.calls, self.replaced = [], []
 
     def __call__(self, args, **_):
@@ -159,6 +165,7 @@ class FakeCluster:
             '/apis/apps/v1': {'resources': [{'name': 'deployments', 'namespaced': True, 'verbs': ['list']}]},
             '/apis/metrics.k8s.io/v1beta1': {'resources': []},
             '/apis/cilium.io/v2': {'resources': [{'name': 'ciliumnetworkpolicies', 'namespaced': True, 'verbs': ['list']}]},
+            '/apis/apiregistration.k8s.io/v1/apiservices': {'items': self.services, 'metadata': {}},
         }
         if path.startswith('/apis/') and path[len('/apis/'):] in self.failing:  # discovery of a failing group
             return SimpleNamespace(returncode=1, stdout=b'')
@@ -232,3 +239,42 @@ def test_a_discovery_condition_naming_another_group_refuses(cluster):
     fake = cluster(namespace)
     assert fin.main(['codex-trial', NS_UID]) == 3
     assert fake.replaced == []
+
+
+@pytest.mark.parametrize('version', [None, '', 9123])
+def test_a_namespace_without_a_resource_version_refuses_before_the_put(cluster, version):
+    """#128 review major: without a resourceVersion the finalize PUT would not be conditional."""
+    namespace = terminating()
+    if version is None:
+        del namespace['metadata']['resourceVersion']
+    else:
+        namespace['metadata']['resourceVersion'] = version
+    fake = cluster(namespace)
+    assert fin.main(['codex-trial', NS_UID]) == 3
+    assert fake.replaced == []
+
+
+def test_an_object_of_another_name_refuses(cluster):
+    fake = cluster(terminating(name='codex-runner'))
+    assert fin.main(['codex-trial', NS_UID]) == 3
+    assert fake.replaced == []
+
+
+@pytest.mark.parametrize('services', [
+    [service('v1.apps'), service('v1beta1.metrics.k8s.io', 'False', 'MissingEndpoints'),
+     service('v2.cilium.io', 'False', 'MissingEndpoints')],                       # another APIService down
+    [service('v1beta1.metrics.k8s.io', 'False', 'FailedDiscoveryCheck')],          # metrics, another reason
+    [service('v1beta1.metrics.k8s.io', 'Unknown', 'MissingEndpoints')],
+    [{'metadata': {'name': 'v1.apps'}, 'status': {'conditions': []}}],             # no Available condition
+    [],                                                                             # an empty list is not proof
+])
+def test_apiservices_other_than_the_approved_g2_state_refuse(cluster, services):
+    """#128 review major: G2 approved metrics.k8s.io Available=False (MissingEndpoints) only; read just before."""
+    fake = cluster(terminating(), services=services)
+    assert fin.main(['codex-trial', NS_UID]) == 3
+    assert fake.replaced == []
+
+
+def test_metrics_available_again_is_fine(cluster):
+    fake = cluster(terminating(), services=[service('v1.apps'), service('v1beta1.metrics.k8s.io')])
+    assert fin.main(['codex-trial', NS_UID]) == 0 and len(fake.replaced) == 1

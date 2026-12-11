@@ -33,6 +33,7 @@ REVIEWED_INIT = {'runner-pool-input': {('pool-input', '/run/pool-input', True), 
 REVIEWED_API_MOUNTS = {'pool-private': ('/run/pool-private', True), 'runner-kube': ('/run/runner-kube', True)}
 RETIRED_NAMES = {'runner-private-input', 'runner-input', 'runner-private', 'owner-input'}  # older writers: never reviewed
 KEPT_SECRET_VOLUMES = {'hosting-api'}
+VERIFY_POD_SOURCES = {'persistentVolumeClaim', 'secret', 'configMap', 'emptyDir', 'downwardAPI', 'projected'}
 SELINUX_LEVEL = re.compile(r's0:c(0|[1-9][0-9]{0,3}),c(0|[1-9][0-9]{0,3})')
 
 
@@ -196,7 +197,9 @@ def verify_pod(deployment, level):
     it); every PersistentVolumeClaim and its mounts read-only; never restarts; stops itself after one hour.
     #128: a read-only mount is not relabelled, so on an SELinux-enforcing node the Pod runs with the MCS level the
     image volume already carries (read on the node, ops/issue124_selinux.py). The template must mount exactly one
-    claim, hosting-post-images, and set no SELinux options of its own; anything else refuses."""
+    claim, hosting-post-images, once and whole at /var/lib/posts/images; its other volumes may only be Secret,
+    ConfigMap, emptyDir, downwardAPI or projected Secret/ConfigMap/downwardAPI (no CSI, hostPath, ephemeral or
+    other storage); no block device and no SELinux options of its own. Anything else refuses (#128 review)."""
     api_index(deployment)
     selinux_level(level)
     spec = copy.deepcopy(deployment['spec']['template']['spec'])
@@ -204,17 +207,29 @@ def verify_pod(deployment, level):
         raise Refused('the verify Pod is made only from the patched spec (no initContainers)')
     if any('seLinuxOptions' in (part.get('securityContext') or {}) for part in [spec] + spec['containers']):
         raise Refused('the api template sets SELinux options of its own')
-    claims = set()
+    claims = []
     for volume in spec.get('volumes', []):
+        sources = set(volume) - {'name'}
+        # #128 review: only sources that cannot write to or relabel existing storage, besides the one claim
+        if len(sources) != 1 or not sources <= VERIFY_POD_SOURCES:
+            raise Refused('the api template has a volume source the verify Pod does not take')
+        if 'projected' in sources and any(set(part) - {'secret', 'configMap', 'downwardAPI'}
+                                          for part in volume['projected'].get('sources', [])):
+            raise Refused('the api template has a projected source the verify Pod does not take')
         if 'persistentVolumeClaim' in volume:
             volume['persistentVolumeClaim']['readOnly'] = True
-            claims.add((volume['name'], volume['persistentVolumeClaim'].get('claimName')))
-    if len(claims) != 1 or next(iter(claims))[1] != 'hosting-post-images':
+            claims.append((volume['name'], volume['persistentVolumeClaim'].get('claimName')))
+    if len(claims) != 1 or claims[0][1] != 'hosting-post-images':
         raise Refused('the api template must mount exactly one claim, hosting-post-images')
-    names = {name for name, _ in claims}
-    for mount in spec['containers'][0].get('volumeMounts', []):
-        if mount['name'] in names:
-            mount['readOnly'] = True
+    container = spec['containers'][0]
+    if container.get('volumeDevices'):
+        raise Refused('the api template has a block device')
+    mounts = [mount for mount in container.get('volumeMounts', []) if mount.get('name') == claims[0][0]]
+    # The claim is mounted once, whole, at the image path the image tools read (POST_IMAGE_ROOT's parent)
+    if len(mounts) != 1 or set(mounts[0]) - {'name', 'mountPath', 'readOnly'} \
+            or mounts[0].get('mountPath') != '/var/lib/posts/images':
+        raise Refused('the api template must mount hosting-post-images once, whole, at /var/lib/posts/images')
+    mounts[0]['readOnly'] = True
     spec.setdefault('securityContext', {})['seLinuxOptions'] = {'level': level}
     spec['restartPolicy'] = 'Never'
     spec['activeDeadlineSeconds'] = 3600

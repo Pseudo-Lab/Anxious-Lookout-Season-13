@@ -5,19 +5,22 @@ gone, pinned to its UID (#61 option 1, user decision 2026-11-02). Run as root on
 
 This is the tool G2 names, infra/hosting/m3/multi-user-runners/issue61/w1c-finalize-ns.py of b326d38
 (sha256 970dbec96fc96b65ee02bb0a8d7220d97bbb7ca818aad135f4ccd5326dd0467b). That copy fixed the development VM's
-`runner-control` and its UID in the source. Here the name and the UID are the two arguments: NAMESPACE must be one of the #124 runner namespaces and UID a lowercase UUID, else rc 3
-before any read. The checks, the call and the exit codes are unchanged (#128).
+`runner-control` and its UID in the source. Here the name and the UID are the two arguments: NAMESPACE must be
+one of the #124 runner namespaces and UID a lowercase UUID, else rc 3 before any read. #128 review adds two
+prechecks (a non-empty resourceVersion, the APIService state G2 approved); the call and the exit codes are the same.
 
 Why: a namespace deleted in step 4.3 stays Terminating with all content removed, because namespace finalization
 waits on API discovery, which fails while the metrics.k8s.io APIService has no endpoints (no TCP10250 grant, #13).
 Only this namespace is touched; the APIService and the firewall are not.
 
 1. precheck (read-only; any failure refuses, nothing changed):
-   - the namespace exists with exactly that name and UID, phase Terminating, a deletionTimestamp, and
-     spec.finalizers == ["kubernetes"];
+   - the namespace exists with exactly that name and UID, a non-empty resourceVersion, phase Terminating, a
+     deletionTimestamp, and spec.finalizers == ["kubernetes"];
    - its conditions say NamespaceContentRemaining=False, NamespaceDeletionContentFailure=False and
      NamespaceFinalizersRemaining=False (each present); NamespaceDeletionDiscoveryFailure, if True, names only
      metrics.k8s.io/v1beta1;
+   - every APIService is Available, except v1beta1.metrics.k8s.io, which may be Available=False with reason
+     MissingEndpoints (G2);
    - authoritative enumeration through the API: GET /api/v1 and every group version from GET /apis; every
      namespaced resource with the list verb (subresources excluded) is listed in NAMESPACE and must be
      empty. The only group version allowed to fail is metrics.k8s.io/v1beta1 (an aggregated API that computes
@@ -90,8 +93,14 @@ def precheck():
     if ns is None:
         raise Stop(3, 'precheck: namespace %s is absent; nothing to finalize' % NS)
     meta, status = ns['metadata'], ns.get('status') or {}
+    if meta.get('name') != NS:
+        raise Stop(3, 'precheck: the object read is not namespace %s' % NS)
     if meta.get('uid') != UID:
         raise Stop(3, 'precheck: namespace %s has uid %s, not %s' % (NS, meta.get('uid'), UID))
+    # #128 review: the finalize PUT is conditional only with a resourceVersion; without one the API server may
+    # apply it unconditionally, so a missing or empty one refuses here.
+    if not isinstance(meta.get('resourceVersion'), str) or not meta['resourceVersion']:
+        raise Stop(3, 'precheck: namespace %s has no resourceVersion; the finalize would not be conditional' % NS)
     if status.get('phase') != 'Terminating' or not meta.get('deletionTimestamp'):
         raise Stop(3, 'precheck: namespace %s is %s (deletionTimestamp %s), not Terminating'
                    % (NS, status.get('phase'), meta.get('deletionTimestamp')))
@@ -109,6 +118,29 @@ def precheck():
     say('namespace %s uid %s Terminating since %s, resourceVersion %s; conditions ok'
         % (NS, UID, meta['deletionTimestamp'], meta.get('resourceVersion')))
     return ns
+
+
+def apiservices():
+    """#128 review, G2: every APIService is Available, except v1beta1.metrics.k8s.io, which may be
+    Available=False with reason MissingEndpoints (the state the user approved). Anything else refuses."""
+    ok, listing = raw('/apis/apiregistration.k8s.io/v1/apiservices')
+    if not ok or not isinstance(listing, dict) or not isinstance(listing.get('items'), list) or not listing['items'] \
+            or not isinstance(listing.get('metadata'), dict) or listing['metadata'].get('continue'):
+        raise Stop(3, 'precheck: the APIService list failed or is incomplete')
+    unavailable = []
+    for item in listing['items']:
+        name = (item.get('metadata') or {}).get('name') if isinstance(item, dict) else None
+        conditions = [c for c in ((item.get('status') or {}).get('conditions') or []) if c.get('type') == 'Available'] \
+            if isinstance(name, str) else []
+        if len(conditions) != 1:
+            raise Stop(3, 'precheck: an APIService has no single Available condition')
+        if conditions[0].get('status') == 'True':
+            continue
+        if name != 'v1beta1.metrics.k8s.io' or conditions[0].get('status') != 'False' \
+                or conditions[0].get('reason') != 'MissingEndpoints':
+            raise Stop(3, 'precheck: APIService %s is not Available and not the approved case' % name)
+        unavailable.append(name)
+    say('%d APIServices read; not Available (approved, G2): %s' % (len(listing['items']), ', '.join(unavailable) or 'none'))
 
 
 def resources_of(doc, gv):
@@ -219,6 +251,7 @@ def main(argv=None):
     try:
         arguments(sys.argv[1:] if argv is None else argv)
         ns = precheck()
+        apiservices()
         enumerate_content()
         stage = 'finalize'
         finalize(ns)
