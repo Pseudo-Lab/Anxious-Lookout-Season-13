@@ -208,4 +208,3 @@ def register_writing(app, authorized, settings, response, write):
         with authorized(request, True) as store:
             ready(store)
             return write(store, request, DraftCommit, body, lambda parsed: commit_draft(store, identity, parsed))
-

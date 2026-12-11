@@ -95,6 +95,9 @@ Production: this step needs the user's approval because it reads the live cluste
        - `findmnt -rn -o TARGET` shows no mount at or under the directory;
        - its size (`du -sx`, never its contents).
        - **No overlap, in either direction:** every other PV's `hostPath`/`local` path, and every Pod's direct `hostPath`, must neither equal the directory, lie inside it, nor contain it.
+         - The comparison is made twice, both times both ways: once on the literal paths, and once on canonical paths.
+         - **Canonical paths:** for each such path on the same node (the PV's node affinity, or the Pod's `spec.nodeName`), its `realpath -m` is taken on that node. An alias through a symlink then compares as the directory it points to.
+         - A path whose canonical form cannot be read, or a consumer whose node cannot be told, stops.
        - Anything else (another root, a link, a mount, an overlap) leaves the directory off the list, shown as unresolved.
      - **A `Delete` PV is deleted, with its backing storage, as soon as its PVC goes**, which happens when its namespace is deleted. It is therefore a cleanup item of namespace deletion itself. A `Retain` PV stays and is deleted explicitly.
      - **Protected objects:** `m2-hosting` and every other namespace that is not a runner namespace (`kube-system`, `cilium-secrets`, `default`, …), with all their PVCs, the PVs those claims are bound to, and those PVs' backing volumes. ⓪ records them as a list (namespace, PVC UID, PV, class, driver, reclaim policy), and this runbook never deletes any of them. The one exception is the namespace of a storage driver installed for the runner (`openebs`), which only ④9 may remove, under its own condition. A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate.
@@ -227,7 +230,10 @@ Production stops here for one approval from the user. The packet shows real name
 - every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
 - **Each ④3 namespace's whole deletion scope:**
   - its UID;
-  - its content inventory from ⓪3 (kind, name and UID; generated kinds as counts per owner);
+  - **the gate inventory:** its content listed again as in ⓪3 when the packet is made, after ③.
+    - It is shown with its difference from ⓪3. The only explained differences are ③'s own scale-downs: a runner-control Deployment at 0 replicas, and its Pods gone.
+    - Any other difference is shown for the user's decision.
+    - This gate inventory, not ⓪3's, is what ④3 compares against.
   - every PV whose claim is in it, in any phase, with PV UID, claim UID, reclaim policy and backing;
   - the group versions whose listing failed. Only those may fail when ④3 reads again.
 - `codex-trial` (D6), as one ✗ item with its parts:
@@ -313,11 +319,12 @@ Run them in this order:
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, `codex-trial`, whichever exist). For `codex-trial` its Pods, database and PVCs go with it, and nothing is kept (D6). **Immediately before**, read again and compare with the gate packet:
    - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else;
    - **the namespace's UID** equals the packet's;
-   - **its whole content, listed again as in ⓪3,** against the packet's inventory:
+   - **its whole content, listed again as in ⓪3,** against the packet's gate inventory (taken after ③, so ③'s scale-downs are already in it):
      - the same kinds, names and UIDs;
      - generated kinds with the same count per owner;
      - nothing new: no new Secret, workload or kind;
      - only the group versions the gate approved may fail to list;
+   - **every PV bound to a claim in it, whatever its reclaim policy, is on the approval list with the same PV UID and claim UID.** Namespace deletion removes a `Delete` PV with its volume at once, so a PV that is unapproved or unresolved stops the deletion of this namespace. It does not merely drop out of ④4;
    - each PVC's UID → PV → reclaimPolicy → `volumeHandle` → LVMVolume (or other backing);
    - every Pod in every namespace that mounts one of those PVCs: only Pods of the namespace being deleted;
    - that no `m2-hosting` claim or PV appears in the list.
@@ -325,6 +332,7 @@ Run them in this order:
    - **Then delete it with the UID as a precondition:** `$K delete --raw /api/v1/namespaces/<ns> -f -`, with `{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"<packet UID>"}}` on stdin. A conflict means it is not the approved namespace: stop.
 4. ✗ After that, delete exactly the PVs on the packet's list (the `Retain` PVs whose claim was in a ④3 namespace), and their backing volumes. Check each one again first:
    - its UID is the packet's PV UID;
+   - its current reclaim policy, storageClass, node (node affinity) and source equal the packet's. The source is its `hostPath`/`local` path, or its CSI driver and `volumeHandle`. So a changed link or policy under the same UID stops;
    - it is `Released` (or `Available`) with the recorded claim UID;
    - no PVC or Pod anywhere refers to it;
    - it is not claimed from `m2-hosting`.
@@ -338,7 +346,7 @@ Run them in this order:
      - a direct child of the root;
      - the same `device:inode`, file type and owner as the packet;
      - no mount at or under it;
-     - no overlap, either way, with any other PV's path or any Pod's direct `hostPath`, read now across all namespaces.
+     - no overlap, either way, with any other PV's path or any Pod's direct `hostPath`, read now across all namespaces. This is compared on literal and on canonical paths, as in ⓪3.
    - Then remove it, without copying (D6): `rm -rf --one-file-system -- <canonical path>`, as root on that node.
    - Any difference, or a failed read, stops. A directory left that way is reported, not removed.
 5. ✗ Delete exactly the cluster-scoped objects on the gate packet's ④5 list (RBAC, admission policies and their bindings, webhooks, cluster-wide network policies, and StorageClass `codex-trial-retain`), and nothing else.
@@ -400,16 +408,22 @@ Closing #124 is not the end: the PR merge closes it before production runs.
 
 Even without a recorded switch, these must hold right before ⑤ starts, or nothing in ⑤ runs:
 - the api Deployment's volumes do not name the candidate PVC;
-- no Pod mounts the candidate PVC;
+- **the api's effective database is the main one:**
+  - in the serving api Pod, run `python -B -c 'from sqlalchemy.engine import make_url; from app.settings import secret; d = make_url(secret("DATABASE_URL")).database; print("main:", d == "hosting", "candidate:", d == "restore_124_<run-id>")'`;
+  - it must print `main: True candidate: False`. Only these booleans are printed, never the URL or credentials;
+- no Pod mounts the candidate PVC, **other than the recorded candidate Pod** (same name and UID as ③5), which ⑤1 removes first;
 - no connection to the candidate database, read twice 30 s apart.
 
-**Delete these, ✗, without copying.** Each is checked again right before its deletion against the identity ③5 recorded; any difference or failed read stops that item:
-1. **The candidate Pod** `issue124-images-candidate`, if it still exists: same name and UID.
+**Delete these, ✗, without copying, in this order.** Each is checked again right before its deletion against the identity ③5 recorded; any difference or failed read stops that item:
+1. **The candidate Pod** `issue124-images-candidate`, if it still exists: same name and UID. Delete it with `preconditions.uid`, and wait until it is gone.
 2. **The candidate database** `restore_124_<run-id>` in `postgres-0`:
    - the same name and OID in `pg_database`, and no connection to it (`pg_stat_activity`);
    - then `DROP DATABASE restore_124_<run-id>`. The main `hosting` database is never named here.
 3. **The candidate PVC** `m2-hosting/hosting-post-images-restore-<run-id>`:
-   - check the same UID, `Bound` to the recorded PV, and no Pod mounting it;
+   - check the same UID and `Bound` to the recorded PV;
+   - **right before the delete, no mount is left:**
+     - no Pod in any namespace names it;
+     - for a CSI volume, no VolumeAttachment for its PV;
    - delete it with `preconditions.uid` (`$K delete --raw … -f -`, the body on stdin).
    - Then its PV, if it stays (`Retain`): `Released` with the recorded claim UID, the same PV UID, deleted with `preconditions.uid`.
    - **Then its backing:**
