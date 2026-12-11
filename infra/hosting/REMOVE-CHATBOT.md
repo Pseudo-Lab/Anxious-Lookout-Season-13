@@ -6,7 +6,7 @@ Roles:
 - back writes this runbook; review checks it.
 - **Production:** the user's production agent runs it on the node, working from this runbook and the #124 comments, at the user approvals marked below. The agents of this repository have no remote production access.
 
-Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → checks → ③ stop writes + paired backup + candidate check → GATE → 0012 → resume → ④ cleanup.**
+Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → checks → ③ stop writes + paired backup + candidate check → GATE → 0012 → resume → ④ cleanup → ⑤ recovery copies deleted after the window ends (own approval).**
 
 **Rehearsal (development VM, December 2026; the VM is retired since then, user decision D5 of 2026-12-11):**
 - Rehearsed, each with rc 0: ⓪; ① and ②; R1 and R2 (rollback, then forward again through ① and ②); ③; GATE; 0012; R.
@@ -52,7 +52,13 @@ Production: this step needs the user's approval because it reads the live cluste
      - chatbot keys in the `envFrom` ConfigMap.
    - The flag input must equal the live literal. #124 never turns the PAT API on or off.
 3. Runner leftovers, names and counts only:
-   - namespaces `codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker` and `codex-trial` (`get ns --ignore-not-found`), and per namespace `get all,pvc,secret,configmap,serviceaccount,role,rolebinding,networkpolicy,ciliumnetworkpolicy -o name`;
+   - namespaces `codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker` and `codex-trial` (`get ns --ignore-not-found -o json`): each one's **UID** and phase;
+   - **per namespace, its whole content, not a fixed kind list:**
+     - every namespaced type that supports `list`, from `api-resources --namespaced --verbs=list -o name`;
+     - each listed as kind, name and UID (`get <type> -n <ns> -o json`);
+     - Events (`events`, `events.events.k8s.io`) are counted only.
+     - **Generated objects are compared by count per owner**, because their names and UIDs change between ⓪ and ④: Pods, ReplicaSets, ControllerRevisions, EndpointSlices, Endpoints, CiliumEndpoints, Leases. Everything else is compared by kind, name and UID.
+     - A group version whose discovery or listing fails is recorded by name with its error. The gate approves exactly those (see GATE).
    - **`codex-trial` (D6) is treated as a runner namespace.** Wherever this runbook says "runner namespaces", that includes `codex-trial`:
      - it is recorded here, in the gate packet, and read again right before ④3–④5;
      - **nothing of it is kept:** no backup or archive of its database or volumes. Its PostgreSQL is its own (`postgres.codex-trial`, `PARITY.md`), not `m2-hosting`'s;
@@ -72,11 +78,24 @@ Production: this step needs the user's approval because it reads the live cluste
      - Name matches (`runner`, `broker`, `codex`, `issue16`) on `clusterrole,clusterrolebinding` without such a reference are printed **apart, as review candidates**. Review decides each from its source (for example, the repo renderer that wrote it) and its subjects.
      - The gate packet's ④5 is an explicit list of kind and name, each with its reason: subject namespace, reference, or reviewed source. For a ClusterRole the reason includes its users; for an admission or network policy object, its scope. Another component's object is never in it.
    - **Volumes (OpenEBS and any other CSI or static PV):**
-     - `get pv -o json`, listing each PV's name, `claimRef` namespace/name/**UID**, storageClass, reclaimPolicy, phase, capacity, CSI driver and **`volumeHandle`**. For a PV without CSI (local-path), record its `hostPath` or `local` path and node instead, plus that directory's size (`du -sx`, never its contents);
-     - `get storageclass -o json`, and for `codex-trial-retain` every PVC and PV anywhere that uses it;
+     - `get pv -o json`, listing each PV's name, **UID**, `claimRef` namespace/name/**UID**, storageClass, reclaimPolicy, phase, capacity, CSI driver and **`volumeHandle`**. For a PV without CSI, record its `hostPath` or `local` path and the node from its `nodeAffinity` instead;
+     - `get storageclass -o json`: each one's name, **UID**, provisioner, reclaimPolicy and default-class annotation (`storageclass.kubernetes.io/is-default-class`). For `codex-trial-retain`, also every PVC and PV anywhere that uses it;
      - `-n openebs get lvmvolumes.local.openebs.io -o json` (names, owner node, size), if that CRD exists;
-     - every Pod in every namespace whose volumes name a PVC.
+     - snapshots: `get volumesnapshot -A`, `get volumesnapshotcontent` (driver, deletionPolicy, `volumeSnapshotRef`, `snapshotHandle`) and `-n openebs get lvmsnapshots.local.openebs.io`, each if its CRD exists. Also the node's LVs (`lvs -o vg_name,lv_name,origin,lv_attr`), for the volume groups the OpenEBS StorageClasses name;
+     - every Pod in every namespace: the PVCs its volumes name, and **its direct `hostPath` volumes** (path).
      - Each runner-namespace PVC is matched as PVC UID → PV → `volumeHandle` → LVMVolume (or other backing; for local-path, the node directory).
+     - **PVs whose `claimRef.namespace` is a runner namespace, in any phase** (`Released` and `Available` included, with or without a PVC now). Each one is either:
+       - on the approval list with its PV UID, original claim UID and backing; or
+       - shown in the packet as unresolved, and not deleted.
+     - **A local-path directory** (a non-CSI PV of a runner namespace) is fixed by identity, on its node:
+       - the local-path root for that node, from ConfigMap `kube-system/local-path-config` (`config.json`, `nodePathMap`);
+       - `realpath -e` of the root and of the directory must each equal the literal path. That means no symlink in any component;
+       - the directory must be a direct child of the root;
+       - `stat -c '%d:%i %F %u:%g'` of the directory, and the device of the root (they must be the same filesystem);
+       - `findmnt -rn -o TARGET` shows no mount at or under the directory;
+       - its size (`du -sx`, never its contents).
+       - **No overlap, in either direction:** every other PV's `hostPath`/`local` path, and every Pod's direct `hostPath`, must neither equal the directory, lie inside it, nor contain it.
+       - Anything else (another root, a link, a mount, an overlap) leaves the directory off the list, shown as unresolved.
      - **A `Delete` PV is deleted, with its backing storage, as soon as its PVC goes**, which happens when its namespace is deleted. It is therefore a cleanup item of namespace deletion itself. A `Retain` PV stays and is deleted explicitly.
      - **Protected objects:** `m2-hosting` and every other namespace that is not a runner namespace (`kube-system`, `cilium-secrets`, `default`, …), with all their PVCs, the PVs those claims are bound to, and those PVs' backing volumes. ⓪ records them as a list (namespace, PVC UID, PV, class, driver, reclaim policy), and this runbook never deletes any of them. The one exception is the namespace of a storage driver installed for the runner (`openebs`), which only ④9 may remove, under its own condition. A PV bound to `m2-hosting` (PostgreSQL data, `hosting-post-images`) is never a candidate.
      - A storage driver (OpenEBS LVM, or any other CSI driver) is removed in ④9 only if no protected object uses it at that time. While a protected PVC or PV of that driver remains, the driver and its StorageClass stay, and the gate shows why.
@@ -186,7 +205,13 @@ Writers stay stopped from the start of ③ until the resume point.
    - Unpack into the new volume: `exec -i issue124-images-candidate -- tar --numeric-owner -xpf - -C /var/lib/posts/images < images.tar`. This creates `data` under the candidate volume's own root and never touches that root's owner, mode or times.
    - `manifest /var/lib/posts/images/data` in the candidate Pod must equal `manifest-live.txt` byte for byte, and the data directory's `stat` line must equal the live one.
    - Copy `inventory.json` to the Pod's `/tmp`, then `exec … -- python -B -m ops.issue124_candidate check --database restore_124_<run-id> --marker 0011_ui_feedback --inventory /tmp/inventory.json --confirm-isolated-candidate`. This runs the existing `restore_candidate` (reviewed grants), then, **as the API role**, checks the schema, readiness and the image inventory against the copy. It must print `"pass": true`.
-   - Keep the candidate DB, PVC and Pod spec until PM closes #124. They are the restore target if 0012 goes wrong.
+   - Keep the candidate DB, PVC and Pod spec until the recovery window ends (⑤). They are the restore target if 0012 goes wrong.
+   - **Record their identity for ⑤:**
+     - the candidate database's name and OID (`pg_database`);
+     - the candidate PVC's UID, its PV's name and UID, reclaim policy, and backing (CSI driver and `volumeHandle`; or, for a local path, its node and the values of ⓪3's local-path identity checks: root, canonical path, `device:inode`, file type and owner);
+     - the candidate Pod's name and UID;
+     - `$W/backup/SHA256SUMS` with its own sha256;
+     - every place a copy of `$W/backup` was made, with its path and hashes.
    - The pair passes only when DB and images both pass. An incident switch moves both together (POSTS.md "Isolated restore before cutover"). Never mix generations.
 6. **Removal plan at Q:** `issue124-removal-plan.sql` again (as ⓪4) → `$W/backup/plan-Q.txt`. Writers are stopped, so this is what 0012 will remove. The gate shows it.
 
@@ -200,12 +225,23 @@ Production stops here for one approval from the user. The packet shows real name
   - the login members;
   - the classified objects, dependencies and privileges, ending in **`total|remaining|0`**;
 - every ✗ item in ④ with its name and count or size. That includes each `Delete` PV that namespace deletion removes with its backing volume, shown as PVC UID → PV → `volumeHandle` → backing.
+- **Each ④3 namespace's whole deletion scope:**
+  - its UID;
+  - its content inventory from ⓪3 (kind, name and UID; generated kinds as counts per owner);
+  - every PV whose claim is in it, in any phase, with PV UID, claim UID, reclaim policy and backing;
+  - the group versions whose listing failed. Only those may fail when ④3 reads again.
 - `codex-trial` (D6), as one ✗ item with its parts:
-  - its object counts;
-  - each PVC UID → PV (`Retain`) → node directory with its size;
-  - StorageClass `codex-trial-retain` with its users;
+  - its namespace scope as above;
+  - each PV (`Retain`, UID) → node directory, with:
+    - its node and local-path root;
+    - the canonical path;
+    - `device:inode`;
+    - size;
+    - the no-overlap and no-mount result.
+  - StorageClass `codex-trial-retain`: UID, provisioner, reclaim policy, default-class annotation and users;
   - its database, which goes with its volume;
   - the line "nothing kept (D6)".
+- **Unresolved items:** anything ⓪3 could not place on a list. Examples: a runner-namespace PV with an unclear backing, a directory that failed the identity or overlap checks, or a StorageClass with another user. Each is shown apart, and is not deleted.
 - ④5 and ④6 as explicit lists from ⓪3 (kind and name with users or scope; image ref → digest), never as a name search. Name matches that are not on the list are shown apart as not approved.
 - every APIService ⓪3 found not `Available`, with its reason. ④3 cannot finish while one is.
   - **Seen on the development VM:** while `v1beta1.metrics.k8s.io` was `Available=False (MissingEndpoints)`, deleted namespaces stayed `Terminating` with no content left (`shell-full` and `shell-pilot`, from October 2026). Production records the same APIService state (`PARITY.md`, 2026-11-01).
@@ -276,23 +312,53 @@ Run them in this order:
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, `codex-trial`, whichever exist). For `codex-trial` its Pods, database and PVCs go with it, and nothing is kept (D6). **Immediately before**, read again and compare with the gate packet:
    - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else;
+   - **the namespace's UID** equals the packet's;
+   - **its whole content, listed again as in ⓪3,** against the packet's inventory:
+     - the same kinds, names and UIDs;
+     - generated kinds with the same count per owner;
+     - nothing new: no new Secret, workload or kind;
+     - only the group versions the gate approved may fail to list;
    - each PVC's UID → PV → reclaimPolicy → `volumeHandle` → LVMVolume (or other backing);
    - every Pod in every namespace that mounts one of those PVCs: only Pods of the namespace being deleted;
    - that no `m2-hosting` claim or PV appears in the list.
    Any difference, or a failed lookup, stops. A `Delete` PV and its backing volume go with the namespace, which is why they are in the packet.
-4. ✗ After that, delete the `Retain` PVs left from those namespaces' claims, and their backing volumes. Check each one again first: it is `Released` with the recorded claim UID, no PVC or Pod anywhere refers to it, and it is not claimed from `m2-hosting`. Then delete it explicitly.
-   - **A local-path PV (`codex-trial-retain`):** its backing is the node directory from ⓪3, and deleting the PV leaves it.
-   - After the PV is gone, read again that:
-     - the directory is the ⓪3 path, a plain directory (not a link);
-     - no remaining PV names it or a path inside it.
-   - Then remove it, without copying (D6). Anything else stops.
+   - **Then delete it with the UID as a precondition:** `$K delete --raw /api/v1/namespaces/<ns> -f -`, with `{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"<packet UID>"}}` on stdin. A conflict means it is not the approved namespace: stop.
+4. ✗ After that, delete exactly the PVs on the packet's list (the `Retain` PVs whose claim was in a ④3 namespace), and their backing volumes. Check each one again first:
+   - its UID is the packet's PV UID;
+   - it is `Released` (or `Available`) with the recorded claim UID;
+   - no PVC or Pod anywhere refers to it;
+   - it is not claimed from `m2-hosting`.
+   Then delete it with `$K delete --raw /api/v1/persistentvolumes/<pv> -f -`, sending its UID as `preconditions.uid` on stdin. A conflict stops.
+   - **A local-path PV (`codex-trial-retain`):** its backing is the node directory the packet fixed, and deleting the PV leaves it. Its identity is re-checked twice, with every ⓪3 check:
+     - **before the PV delete;**
+     - **right before the directory is removed.**
+   - **The checks each time:**
+     - the node's local-path root unchanged;
+     - `realpath -e` equal to the literal path for both root and directory;
+     - a direct child of the root;
+     - the same `device:inode`, file type and owner as the packet;
+     - no mount at or under it;
+     - no overlap, either way, with any other PV's path or any Pod's direct `hostPath`, read now across all namespaces.
+   - Then remove it, without copying (D6): `rm -rf --one-file-system -- <canonical path>`, as root on that node.
+   - Any difference, or a failed read, stops. A directory left that way is reported, not removed.
 5. ✗ Delete exactly the cluster-scoped objects on the gate packet's ④5 list (RBAC, admission policies and their bindings, webhooks, cluster-wide network policies, and StorageClass `codex-trial-retain`), and nothing else.
-   - **StorageClass `codex-trial-retain`:** on the list only if ⓪3 found no user of it outside `codex-trial`.
-   - It is deleted only after ④4, when no PVC or PV anywhere uses it any more. **Immediately before**, read each one again by kind and name, with what the packet gives as its reason:
+   - **StorageClass `codex-trial-retain`:**
+     - it is on the list only if ⓪3 found:
+       - no user of it outside `codex-trial`;
+       - provisioner `rancher.io/local-path` and `Retain`;
+       - that it is not the default class.
+     - It is deleted only after ④4, when no PVC or PV anywhere uses it any more.
+
+   **Immediately before**, read each one again by kind and name, with what the packet gives as its reason:
    - binding subjects, or the runner namespace its spec names;
    - for a ClusterRole, every RoleBinding and ClusterRoleBinding whose `roleRef` names it;
    - for a policy or webhook, its scope and every binding of the policy;
-   - for the StorageClass, every PVC and PV that uses it (none).
+   - for the StorageClass:
+     - its UID, provisioner and reclaim policy equal the packet's;
+     - the default-class annotation is not `true`;
+     - no PVC or PV uses it.
+
+   Each object is deleted with its UID as `preconditions.uid` (`$K delete --raw <path> -f -`, the body on stdin). A conflict stops.
    - A missing object, a changed reference, a new user or binding not on the list, a scope that now also selects something outside the runner namespaces, or a failed lookup stops this item.
    - An object found now that is not on the list is reported, not deleted. It needs a new approval.
 6. ✗ Delete Secret `hosting-runner-pool-v2` and exactly the image refs on the gate packet's ④6 list. **Immediately before**, read the ref → digest listing and the images every workload uses, as in ⓪3. A ref stops (it is not deleted) if:
@@ -305,10 +371,54 @@ Run them in this order:
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
 9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:
    - no PVC or PV anywhere uses that driver or its StorageClasses;
-   - no backing volume of it (LVMVolume) remains.
+   - no backing volume of it (LVMVolume) remains;
+   - **no snapshot of it remains:**
+     - no VolumeSnapshot in any namespace whose class or content uses this driver;
+     - no VolumeSnapshotContent with this driver, whatever its deletionPolicy (a `Retain` content outlives its PVC and VolumeSnapshot);
+     - no LVMSnapshot;
+     - on the node, no LV left in the OpenEBS volume groups, snapshot LVs (with an origin) included;
+   - each of these lookups succeeds. A missing CRD counts as none only when ⓪3 also found it missing.
+   - The gate packet shows ⓪3's snapshot objects and LVs with this item. Any of them still present now stops ④9.
    - If a protected object still uses it, the driver stays. That is reported, not a failure. The gate packet shows the driver item with the ⓪ consumer list. A consumer that appears later stops this item.
 
-Keep all backups, the ③ pair and the candidate until PM closes #124.
+**Recovery copies stay through ④.** No step up to here deletes the ③ pair (the full DB dump, the image archive, the candidate DB `restore_124_<run-id>`, the candidate PVC), its `$W` files, or a failed-state pair from "Incident after 0012". They end only in ⑤.
+
+## ⑤ End of the recovery window: delete #124's recovery copies (PM decision D7, 2026-12-11)
+
+The ③ pair holds pre-0012 data, including the removed chatbot and runner tables. Nothing of it is kept after the window (D1, D6).
+
+**The window ends when all of these hold, in this order:**
+1. 0012, R and ④ have finished in production.
+2. The site checks have passed.
+3. The user has recorded "운영 복구 기간 종료" (production recovery window closed) in #124.
+
+Closing #124 is not the end: the PR merge closes it before production runs.
+
+**Approval:** ⑤ is not covered by the GATE approval. It needs its own user approval, given when the window is recorded as closed, for the list below.
+
+**Delete these, ✗, without copying.** Each is checked again right before its deletion against the identity ③5 recorded; any difference or failed read stops that item:
+1. **The candidate Pod** `issue124-images-candidate`, if it still exists: same name and UID.
+2. **The candidate database** `restore_124_<run-id>` in `postgres-0`:
+   - the same name and OID in `pg_database`, and no connection to it (`pg_stat_activity`);
+   - then `DROP DATABASE restore_124_<run-id>`. The main `hosting` database is never named here.
+3. **The candidate PVC** `m2-hosting/hosting-post-images-restore-<run-id>`:
+   - check the same UID, `Bound` to the recorded PV, and no Pod mounting it;
+   - delete it with `preconditions.uid` (`$K delete --raw … -f -`, the body on stdin).
+   - Then its PV, if it stays (`Retain`): `Released` with the recorded claim UID, the same PV UID, deleted with `preconditions.uid`.
+   - **Then its backing:**
+     - a local-path directory is removed with ④4's identity checks;
+     - for a CSI volume, the driver removes the backing. The method is shown in the ⑤ approval. If it is not clear, stop and report.
+   - `hosting-post-images` and its PV are never candidates. The name, the UIDs and the claim UID must all differ from theirs.
+4. **The ③ files under `$W/backup`** (`db.dump` with its checksum file, `images.tar`, `inventory.json`, row digests and keys, manifests):
+   - `sha256sum -c` against the recorded `SHA256SUMS` first;
+   - then remove them;
+   - the same for each recorded copy, and for a failed-state pair `$W_F`, if one was made.
+   - A file that is not in `SHA256SUMS` is reported, not removed.
+
+**Never in ⑤:**
+- the main `m2-hosting` database and its PVC;
+- `hosting-post-images` and its PV;
+- the scheduled backups that existed before #124. They follow their own retention (`infra/hosting/README.md`), which ⑤ does not change.
 
 ## Files
 
