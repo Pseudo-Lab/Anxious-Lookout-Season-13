@@ -20,7 +20,7 @@ Only this namespace is touched; the APIService and the firewall are not.
      NamespaceFinalizersRemaining=False (each present); NamespaceDeletionDiscoveryFailure, if True, names only
      metrics.k8s.io/v1beta1;
    - every APIService is Available, except v1beta1.metrics.k8s.io, which may be Available=False with reason
-     MissingEndpoints (G2);
+     MissingEndpoints (G2); read before the enumeration and again right before the finalize call;
    - authoritative enumeration through the API: GET /api/v1 and every group version from GET /apis; every
      namespaced resource with the list verb (subresources excluded) is listed in NAMESPACE and must be
      empty. The only group version allowed to fail is metrics.k8s.io/v1beta1 (an aggregated API that computes
@@ -253,6 +253,7 @@ def main(argv=None):
         ns = precheck()
         apiservices()
         enumerate_content()
+        apiservices()  # #128 review r2: read again right before the PUT; the enumeration can take a while
         stage = 'finalize'
         finalize(ns)
         gone()

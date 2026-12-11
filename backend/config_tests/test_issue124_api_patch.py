@@ -501,3 +501,26 @@ def test_verify_pod_cli_requires_the_level(tmp_path, capsys):
     assert main(['verify-pod', str(current), '--selinux-level', 's0:c3,c9']) == 0
     pod = json.loads(capsys.readouterr().out)
     assert pod['spec']['securityContext']['seLinuxOptions'] == {'level': 's0:c3,c9'}
+
+
+@pytest.mark.parametrize('path', ['/var/lib/posts/images', '/var/lib/posts/images/data', '/var/lib/posts/images/',
+                                  '//var/lib/posts/images/data', '/var/lib/posts/images/x/../data'])
+def test_verify_pod_refuses_a_volume_covering_the_image_path(path):
+    """#128 review r2: an emptyDir at or under the image path would hide the claim's data from the checks."""
+    from ops.api_env_patch import verify_pod
+    patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
+    spec = patched['spec']['template']['spec']
+    spec['volumes'].append({'name': 'cover', 'emptyDir': {}})
+    spec['containers'][0]['volumeMounts'].append({'name': 'cover', 'mountPath': path})
+    with pytest.raises(Refused):
+        verify_pod(patched, 's0:c1,c2')
+
+
+@pytest.mark.parametrize('path', ['/var/lib/posts/images2', '/var/lib/posts', '/var/lib/posts/other', '/tmp/images'])
+def test_verify_pod_keeps_sibling_mounts(path):
+    from ops.api_env_patch import verify_pod
+    patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
+    spec = patched['spec']['template']['spec']
+    spec['volumes'].append({'name': 'side', 'emptyDir': {}})
+    spec['containers'][0]['volumeMounts'].append({'name': 'side', 'mountPath': path})
+    assert verify_pod(patched, 's0:c1,c2')['spec']['restartPolicy'] == 'Never'

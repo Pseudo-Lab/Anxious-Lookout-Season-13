@@ -238,7 +238,7 @@ This applies when an earlier run stopped in ③ **before 0012** and resumed the 
      - the api at 1 replica, Ready.
    - **②4's checks, as written:** version, `/readyz` and `/api/health`, removed routes, the human write, PAT and the web root.
    - **The runner writers as the earlier ③1 left them:**
-     - `issue16-{controller,observer,supply}` timers and services inactive;
+     - `issue16-{controller,observer,supply}` timers and services inactive, except a unit ⓪ recorded as `not-found`/`failed`, which must still read exactly as ③1 describes for it (`issue16-supply` in production);
      - `issue16-restore` and `issue16-storage-root` `active`/`exited`;
      - any runner-control Deployment at 0.
      - ③1 checks them again.
@@ -282,6 +282,11 @@ Writers stay stopped from the start of ③ until the resume point.
 
 1. **Stop every writer:**
    - runner writers: the batch units, `issue16-{controller,observer,supply}`. Before the first stop, run the stop-path check of ④1.2 on these six. Every unit their `RequiredBy`/`RequisiteOf`/`BoundBy`/`ConsistsOf`/`PropagatesStopTo` name must be one of the six; anything else, or a failed read, stops. Then `systemctl stop` their timers, then their services. Then `systemctl is-active` reports `inactive` for those six, including `issue16-controller.timer` and `issue16-controller.service`.
+     - **A unit already gone (#128 review).** ⓪ may record one of the six as `LoadState=not-found` with `ActiveState=failed`. In production run `r202612110254` that was `issue16-supply`: its file is gone, and systemd keeps only the failed state.
+       - Such a unit is not stopped. In its place, read now: `systemctl show <unit> -p LoadState,ActiveState,MainPID,ControlPID,FragmentPath,TasksCurrent`, and `systemctl list-unit-files <unit>`.
+       - It passes only if all of these hold: the same name as ⓪; `not-found` and `failed`; `MainPID=0` and `ControlPID=0`; an empty `FragmentPath`; `TasksCurrent` not a positive number; and no unit file listed. Then nothing of it runs and nothing can start it.
+       - Its `is-active` stays `failed`. Every other unit of the six still has to read `inactive`.
+       - **This applies only to a unit ⓪ recorded so.** Any other state, a unit ⓪ saw differently, or a failed read stops, as before.
      - **Never stop `issue16-restore.service` or `issue16-storage-root.service` here.** While ⓪ shows k3s requiring restore, stopping either one stops k3s, and with it PostgreSQL and the site.
      - They are not writers. They are boot-order oneshots (`RemainAfterExit=yes`) that ran before k3s started, and the restore container has `--network=none`. ③ records them as `active`/`exited` with `MainPID=0`; any other state stops.
      - All units stay installed until ④1.
@@ -368,7 +373,7 @@ Production stops here for one approval from the user. The packet shows real name
   - **Production decision G2** (2026-12-11, run `r202612110254`, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)):
     - The ④3 namespaces are deleted while `v1beta1.metrics.k8s.io` is `Available=False (MissingEndpoints)`.
     - They finish by #61 option 1: a namespace is finalized only once its content is proven gone again, pinned to its UID. That is ④3's last step.
-    - Another APIService that is not `Available` stops.
+    - The exception is exactly `v1beta1.metrics.k8s.io` with `Available=False` and reason `MissingEndpoints`. Another status or reason for it, or another APIService that is not `Available`, stops. The same rule holds before ④3's DELETE and in the finalize tool.
     - The tool G2 names, `w1c-finalize-ns.py` of b326d38, fixed the development VM's namespace name and UID in its source. This runbook runs it as `backend/ops/issue124_finalize_ns.py`, which takes the name and UID as arguments and is otherwise the same (#128).
     - G2 stays valid for a new run until the user changes it.
 
@@ -438,12 +443,13 @@ Run them in this order:
       - Any other unit (`k3s.service`, `docker.service`, …), a unit not in the ⓪ list, or a failed read stops before any unit is touched. This holds whatever item 1 found: a requirement from somewhere other than the drop-in stops here too.
       - Record k3s's `MainPID`.
    3. Disable and stop all `issue16-*` units. k3s is `active` with the same `MainPID` after each stop, and the node is still Ready.
+      - **A unit ⓪ recorded as `not-found`/`failed`** (③1) has no file to disable and nothing to stop. Read it again exactly as ③1 describes; it must still pass. Then leave it to 4, where `reset-failed` clears it by name.
    4. Still before the files go, the units are loaded: `systemctl is-failed` on each ⓪ `issue16-*` unit. Only for the ones that report `failed`, run `systemctl reset-failed <those names>`. Never run it without names: that would clear every other unit's failed state and restart counters on the host. After the files are removed and `daemon-reload` has run, an inactive unit is unloaded and naming it would fail.
    5. Remove the unit files and run `daemon-reload`. `list-unit-files 'issue16-*'` must be empty.
    - A unit removed while the drop-in remains would leave k3s requiring a missing unit, and k3s would then fail to start at the next boot.
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, `codex-trial`, whichever exist). For `codex-trial` its Pods, database and PVCs go with it, and nothing is kept (D6). **Immediately before**, read again and compare with the gate packet:
-   - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else. In production that is G2: `v1beta1.metrics.k8s.io` alone may be unavailable;
+   - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else. In production that is G2: `v1beta1.metrics.k8s.io` alone may be unavailable, and only as `Available=False` with reason `MissingEndpoints`; any other status or reason, or any other APIService not `Available`, stops. `issue124_finalize_ns.py` applies the same rule before its PUT;
    - **the namespace's UID** equals the packet's;
    - **its whole content, listed again as in ⓪3,** against the packet's gate inventory (taken after ③, so ③'s scale-downs are already in it):
      - the same kinds, names and UIDs;
@@ -464,6 +470,8 @@ Run them in this order:
        - `Terminating` with only the `kubernetes` finalizer;
        - the content conditions;
        - a discovery failure naming `metrics.k8s.io/v1beta1` alone;
+       - a non-empty `resourceVersion`, so the finalize call stays conditional;
+       - the APIServices against G2's exact rule (above), read before the enumeration and again right before the call;
        - every listable namespaced type in every group version listing empty. Only `metrics.k8s.io/v1beta1` may fail to list.
      - It then sends the finalize call with the object as read (UID and resourceVersion), and waits up to 60 s for the namespace to be gone.
      - **Exit codes:**

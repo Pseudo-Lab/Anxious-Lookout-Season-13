@@ -20,6 +20,7 @@ It reads saved dumps only: no cluster access, no credentials. Standard library o
 """
 import copy
 import json
+import posixpath
 import re
 import sys
 
@@ -33,6 +34,7 @@ REVIEWED_INIT = {'runner-pool-input': {('pool-input', '/run/pool-input', True), 
 REVIEWED_API_MOUNTS = {'pool-private': ('/run/pool-private', True), 'runner-kube': ('/run/runner-kube', True)}
 RETIRED_NAMES = {'runner-private-input', 'runner-input', 'runner-private', 'owner-input'}  # older writers: never reviewed
 KEPT_SECRET_VOLUMES = {'hosting-api'}
+IMAGE_PATH = '/var/lib/posts/images'
 VERIFY_POD_SOURCES = {'persistentVolumeClaim', 'secret', 'configMap', 'emptyDir', 'downwardAPI', 'projected'}
 SELINUX_LEVEL = re.compile(r's0:c(0|[1-9][0-9]{0,3}),c(0|[1-9][0-9]{0,3})')
 
@@ -227,8 +229,13 @@ def verify_pod(deployment, level):
     mounts = [mount for mount in container.get('volumeMounts', []) if mount.get('name') == claims[0][0]]
     # The claim is mounted once, whole, at the image path the image tools read (POST_IMAGE_ROOT's parent)
     if len(mounts) != 1 or set(mounts[0]) - {'name', 'mountPath', 'readOnly'} \
-            or mounts[0].get('mountPath') != '/var/lib/posts/images':
+            or mounts[0].get('mountPath') != IMAGE_PATH:
         raise Refused('the api template must mount hosting-post-images once, whole, at /var/lib/posts/images')
+    # #128 review r2: no other volume may cover the image path or anything under it (a sibling such as /tmp is fine)
+    for mount in container.get('volumeMounts', []):
+        path = posixpath.normpath('/' + (mount.get('mountPath') or '').lstrip('/'))  # '//x' and 'x' compare as '/x'
+        if mount is not mounts[0] and (path == IMAGE_PATH or path.startswith(IMAGE_PATH + '/')):
+            raise Refused('another volume is mounted at or under /var/lib/posts/images')
     mounts[0]['readOnly'] = True
     spec.setdefault('securityContext', {})['seLinuxOptions'] = {'level': level}
     spec['restartPolicy'] = 'Never'

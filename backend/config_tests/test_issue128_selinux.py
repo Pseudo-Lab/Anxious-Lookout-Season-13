@@ -278,3 +278,22 @@ def test_apiservices_other_than_the_approved_g2_state_refuse(cluster, services):
 def test_metrics_available_again_is_fine(cluster):
     fake = cluster(terminating(), services=[service('v1.apps'), service('v1beta1.metrics.k8s.io')])
     assert fin.main(['codex-trial', NS_UID]) == 0 and len(fake.replaced) == 1
+
+
+def test_apiservices_are_read_again_right_before_the_put(cluster):
+    """#128 review r2: the APIService state is checked after the enumeration too; a change in between refuses."""
+    fake = cluster(terminating())
+    original = fake.__call__
+    reads = []
+
+    def changing(args, **kwargs):
+        if args[2:5] == ['get', '--raw', '/apis/apiregistration.k8s.io/v1/apiservices']:
+            reads.append(len(fake.calls))
+            if len(reads) == 2:  # the second read sees another APIService down
+                fake.services = fake.services + [service('v2.cilium.io', 'False', 'FailedDiscoveryCheck')]
+        return original(args, **kwargs)
+    fin.subprocess.run = changing
+    assert fin.main(['codex-trial', NS_UID]) == 3
+    assert len(reads) == 2 and fake.replaced == []
+    listed = [i for i, call in enumerate(fake.calls) if call[1:3] == ['get', '--raw'] and '/namespaces/' in call[3]]
+    assert reads[0] < min(listed) and reads[1] > max(listed)  # before and after the enumeration
