@@ -396,6 +396,13 @@ Closing #124 is not the end: the PR merge closes it before production runs.
 
 **Approval:** ⑤ is not covered by the GATE approval. It needs its own user approval, given when the window is recorded as closed, for the list below.
 
+**Not after a switch.** If "Incident after 0012" switched the site to the ③ pair, that pair is the live data (POSTS.md "Isolated restore before cutover"), and ⑤ does not run. What to delete then (the pre-switch DB and PVC, the failed-state pair) is a new user decision.
+
+Even without a recorded switch, these must hold right before ⑤ starts, or nothing in ⑤ runs:
+- the api Deployment's volumes do not name the candidate PVC;
+- no Pod mounts the candidate PVC;
+- no connection to the candidate database, read twice 30 s apart.
+
 **Delete these, ✗, without copying.** Each is checked again right before its deletion against the identity ③5 recorded; any difference or failed read stops that item:
 1. **The candidate Pod** `issue124-images-candidate`, if it still exists: same name and UID.
 2. **The candidate database** `restore_124_<run-id>` in `postgres-0`:
