@@ -7,7 +7,6 @@ import time
 from sqlalchemy import event
 
 from .research import fail
-from . import runner_http_budget
 
 CURRENT = ContextVar('research_api_deadline', default=None)
 
@@ -48,9 +47,7 @@ def install(engine):
 def authorization():
     current = Deadline(time.monotonic() + 15)
     marker = CURRENT.set(current)
-    network = runner_http_budget.begin(current.end, time.monotonic)
     try:
         yield current
     finally:
-        runner_http_budget.finish(network)
         CURRENT.reset(marker)

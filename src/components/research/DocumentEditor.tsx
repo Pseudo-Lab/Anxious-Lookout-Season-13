@@ -126,7 +126,7 @@ export default function DocumentEditor({
   const [startBase, setStartBase] = useState(() =>
     resumeDraft ? { version: resumeDraft.baseDocumentVersion, id: resumeDraft.baseVersionId } : doc ? { version: doc.version, id: doc.latestVersion.id } : null
   );
-  // 초안을 시작한 뒤 문서가 바뀌었는지(다른 저장·제안 수락·발행 등). 저장 전에 현재 버전과 비교하게 한다.
+  // 초안을 시작한 뒤 문서가 바뀌었는지(다른 저장·발행 등). 저장 전에 현재 버전과 비교하게 한다.
   const baseChanged = !!doc && !!startBase && (startBase.id !== doc.latestVersion.id || startBase.version !== doc.version);
 
   // 저장·닫기·버리기는 끝나면 편집기를 닫는다. 진행 중에 입력을 받으면 닫히면서 그 입력이 사라지므로(리뷰 F1),

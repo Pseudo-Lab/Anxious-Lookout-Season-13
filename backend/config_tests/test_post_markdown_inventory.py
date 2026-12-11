@@ -1,4 +1,5 @@
 import json
+import pytest
 from ops.post_markdown_inventory import inspect_markdown, summarize, database_inventory
 
 
@@ -23,8 +24,14 @@ def test_counts_not_unique_documents_and_invalid_content():
     assert result['maxima']['utf8_bytes'] == 5
 
 
-def test_database_read_only_snapshot_and_all_retained_states():
+@pytest.mark.parametrize('marker,tables', [
+    ('0011_ui_feedback', {'post_versions', 'post_drafts', 'post_proposals', 'post_publications'}),
+    ('0012_remove_chatbot', {'post_versions', 'post_drafts', 'post_publications'}),  # #124: 0012 dropped post_proposals
+])
+def test_database_read_only_snapshot_and_all_retained_states(marker, tables):
     calls = []
+    class Rows(list):
+        def scalar_one(self): return marker
     class Connection:
         def __enter__(self): return self
         def __exit__(self, *args): pass
@@ -32,15 +39,17 @@ def test_database_read_only_snapshot_and_all_retained_states():
         def execution_options(self, **kwargs): return self
         def execute(self, query):
             calls.append(str(query))
-            return [('secret',)] if str(query).startswith('SELECT') else []
+            return Rows([('secret',)]) if str(query).startswith('SELECT') else Rows()
     class Engine:
         def connect(self): return Connection()
     result = database_inventory(Engine())
     assert calls[0] == 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
-    assert set(result) == {'post_versions', 'post_drafts', 'post_proposals', 'post_publications'}
-    assert len([call for call in calls if call.startswith('SELECT')]) == 4
+    assert set(result) == tables
+    assert [call for call in calls if call.startswith('SELECT')][0] == 'SELECT version_num FROM research.alembic_version'
+    assert len([call for call in calls if call.startswith('SELECT')]) == 1 + len(tables)
     assert all('WHERE' not in call for call in calls)
     assert 'secret' not in json.dumps(result)
+
 
 
 def test_table_bounds_and_canonical_image_candidate(monkeypatch):
@@ -50,3 +59,24 @@ def test_table_bounds_and_canonical_image_candidate(monkeypatch):
     assert counts['max_table_rows'] == 2
     assert counts['internal_image_candidate'] == 1
     assert counts['estimated_ids'] >= 11
+
+
+@pytest.mark.parametrize('marker', ['9999_unknown', '0013_future', '0005_writing'])
+def test_database_inventory_refuses_unknown_or_pre_post_markers(marker):
+    """#124 review B4 r1: an unsupported marker must fail, not silently drop post_proposals from the counts."""
+    calls = []
+    class Rows(list):
+        def scalar_one(self): return marker
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def begin(self): return self
+        def execution_options(self, **kwargs): return self
+        def execute(self, query):
+            calls.append(str(query))
+            return Rows()
+    class Engine:
+        def connect(self): return Connection()
+    with pytest.raises(RuntimeError):
+        database_inventory(Engine())
+    assert not [call for call in calls if 'FROM research.post' in call]

@@ -32,17 +32,20 @@ def test_revision_chain_and_no_downgrade():
     with pytest.raises(RuntimeError):
         module.downgrade()
     from app.migrate import RESEARCH_REVISIONS, UI_FEEDBACK_REVISION
-    from app.research_schema_contract import CURRENT, REVISIONS
-    assert CURRENT == UI_FEEDBACK_REVISION == RESEARCH_REVISIONS[-1] == REVISIONS[-1]
+    from app.research_schema_contract import REVISIONS, SERVED
+    # #124: 0012 follows 0011; one image serves both (test_issue124_0012 owns the 0012 checks).
+    assert UI_FEEDBACK_REVISION == RESEARCH_REVISIONS[-2] == REVISIONS[-2] and UI_FEEDBACK_REVISION in SERVED
 
 
-def test_every_api_readiness_check_requires_exactly_0011():
-    """An 0011 image never serves an older database; equality checks moved together (no stray 0010 equality)."""
+def test_every_api_readiness_check_requires_a_served_revision():
+    """The image never serves an older database; equality checks moved together (no stray 0010 equality).
+    #124: the 0011 equality became membership in SERVED (0011 or 0012)."""
     for path in (ROOT / 'app').glob('*.py'):
         text = path.read_text()
         assert "!= '0010_research_wiki'" not in text and '!= "0010_research_wiki"' not in text, path.name
-    for name in ('posts.py', 'post_publications.py', 'research_api.py', 'research.py', 'conversations.py'):
-        assert "'0011_ui_feedback'" in (ROOT / 'app' / name).read_text(), name
+    for name in ('posts.py', 'post_publications.py', 'research_api.py', 'research.py'):  # conversations.py went with #124
+        source = (ROOT / 'app' / name).read_text()
+        assert "!= '0011_ui_feedback'" not in source and 'SERVED' in source, name
 
 
 def test_0011_changes_no_table():

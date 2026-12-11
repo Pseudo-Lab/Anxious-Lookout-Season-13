@@ -16,7 +16,7 @@ function check(name, ok, detail = "") {
 }
 const setMock = (q) => fetch(`${ORIGIN}/__mock/set?${q}`).then((r) => r.json());
 
-await setMock("me=normal&session=normal&health=normal&logout=normal&nextLogin=admin&reuse=0&as=&access=approved&codex=fixture&publish=allowed");
+await setMock("me=normal&session=normal&health=normal&logout=normal&nextLogin=admin&reuse=0&as=&access=approved&publish=allowed");
 const browser = await chromium.launch();
 
 async function apiFor(page) {
@@ -34,7 +34,7 @@ async function apiFor(page) {
   };
 }
 
-// 준비: 관리자 계정으로 자료·문서·글·대화 하나씩
+// 준비: 관리자 계정으로 자료·문서·글 하나씩
 const setupCtx = await browser.newContext();
 const setup = await setupCtx.newPage();
 await setup.goto(U("/api/auth/github/start"), { waitUntil: "domcontentloaded" });
@@ -175,13 +175,8 @@ for (const scheme of ["light", "dark"]) {
       await page.keyboard.press("Escape");
     }
     await page.unroute(TAGS);
-    // 대화창(열린 상태)
-    await page.goto(U("/"), { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "대화창 열기" }).click().catch(() => {});
-    await page.waitForTimeout(1200);
-    if (SHOTS) await page.screenshot({ path: `${SHOTS}/119-${scheme}-${tag}-chat.png` }).catch(() => {});
     // 계정 메뉴(넓은 화면)·모바일 메뉴(좁은 화면)
-    await page.keyboard.press("Escape");
+    await page.goto(U("/"), { waitUntil: "domcontentloaded" });
     if (vw < 768) await page.getByRole("button", { name: "메뉴 열기" }).click().catch(() => {});
     else await page.getByRole("button", { name: /계정 메뉴/ }).first().click().catch(() => {});
     await page.waitForTimeout(300);

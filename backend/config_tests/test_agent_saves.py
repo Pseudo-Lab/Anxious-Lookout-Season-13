@@ -7,7 +7,6 @@ import pytest
 from pydantic import ValidationError
 
 from app.agent_saves import SavePost, save_post
-from app.page_scope import tool_allowed
 from app.research import ResearchError, Store
 from app.research_tools import dispatch, definitions
 from app.version_authors import VersionAuthor, saved, value
@@ -60,16 +59,13 @@ def test_document_dispatch_uses_snapshot_store_and_never_proposal_handlers(opera
     assert calls[-1] == (method, 'document', 'Direct')
 
 
-def test_retired_post_proposal_and_public_writes_are_rejected():
+def test_retired_post_proposal_and_publish_are_not_tools():
     names = {entry['name'] for entry in definitions()}
     assert 'research_post_save' in names and 'research_post_propose' not in names
+    assert not {'publish', 'research_post_publish', 'research_post_withdraw'} & names
     with pytest.raises(ResearchError) as error:
         dispatch(None, 'research_post_propose', {})
     assert error.value.status == 422
-    public = {'page': {'kind': 'public_document'}, 'context': {'materials': []}}
-    assert not tool_allowed(public, 'research_post_save', {})
-    assert not tool_allowed(public, 'research_document_save', {})
-    assert not tool_allowed({'page': {'kind': 'general'}}, 'publish', {})
 
 
 def post_body(**changes):

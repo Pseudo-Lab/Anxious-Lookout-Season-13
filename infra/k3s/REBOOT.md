@@ -1,5 +1,7 @@
 # Host reboot acceptance under issue-13 decision C
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 This is an operator checklist, not reboot authorization or evidence of success. Historical 2026-09-25 results remain in `VERIFICATION.md`.
 
 ## Before reboot

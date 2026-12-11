@@ -1,5 +1,7 @@
 # M3 backend implementation and validation
 
+> **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
+
 Issue [#6](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/6), shared branch `task/m3-research-data`. The current checkpoint implements private materials/documents, immutable content versions, owner-scoped relations, atomic retry handling and personal conversation/tool broker prototypes. Publication policy and real Codex provider integration remain pending; HTTP CRUD/fixture/native initialization passing do not establish real-model storage/resume acceptance.
 
 ## Isolated tests

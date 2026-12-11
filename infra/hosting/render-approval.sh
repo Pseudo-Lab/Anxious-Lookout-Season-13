@@ -12,6 +12,7 @@ set -euo pipefail
 # YAML literal safety; Unicode audit reasons remain available via the CLI directly.
 [[ "$ACTOR" =~ ^[a-zA-Z0-9._:@/\ -]{1,200}$ && "$REASON" =~ ^[a-zA-Z0-9._:@/\ -]{1,200}$ ]] || exit 1
 hosting_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-bash "$hosting_dir/render-migration.sh" | sed \
+# #124: always the auth Job template, whatever REVISION the caller's environment holds.
+REVISION=0001_auth bash "$hosting_dir/render-migration.sh" | sed \
   -e 's/name: auth-alembic-0001/generateName: auth-approval-/' \
   -e "s|command: \[python, -m, app.migrate, --revision, \"0001_auth\"\]|command: [python, -m, app.admin, --github-id, \"$GITHUB_ID\", --approved, \"$APPROVED\", --role, \"$ROLE\", --actor, \"$ACTOR\", --reason, \"$REASON\"]|"

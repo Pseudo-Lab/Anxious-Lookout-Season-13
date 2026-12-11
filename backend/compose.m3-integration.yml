@@ -30,7 +30,7 @@ services:
       service: test
     image: ${M3_FIXTURE_IMAGE:-anxious-hosting-api-m3-test}
     profiles: [ops]
-    command: [python, -m, app.migrate, --revision, 0011_ui_feedback]
+    command: [python, -m, app.migrate, --revision, 0012_remove_chatbot]
   admin:
     extends:
       file: compose.m3-test.yml

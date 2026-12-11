@@ -16,7 +16,7 @@ from pydantic import ValidationError
 import pytest
 
 from app import research_pats as pats
-from app import research_credentials as turn
+from app import research_credentials as credentials
 from app.pat_management import Create, register
 from app.pat_models import Credential, Issuance
 from app.research import ResearchError
@@ -25,7 +25,6 @@ from app.version_authors import VersionAuthor, value
 from app.research_results import success
 from app.research_receipts import MUTATIONS
 from config_tests.research_result_fixtures import save_result
-from runner import research_cli
 
 spec = importlib.util.spec_from_file_location('external_pat_client', Path(__file__).parents[1]/'client/anxious-research-pat/scripts/pat-client.py')
 client_module = importlib.util.module_from_spec(spec)
@@ -41,12 +40,11 @@ def principal():
     return row, token, account
 
 
-def test_pat_is_hash_only_and_both_principal_parsers_reject_other_purpose():
+def test_pat_is_hash_only_and_its_parser_rejects_other_token_kinds():
     row, token, account = principal()
     assert len(token) == 86 and pats.locate(token) == row.id
     assert token not in repr(vars(row))
     assert pats.resolve(row, token, account).credential == row.id
-    with pytest.raises(ResearchError): turn.locate(token)
     with pytest.raises(ResearchError): pats.locate('rturn1.'+str(uuid4())+'.'+str(uuid4())+'.'+'a'*43)
     with pytest.raises(ResearchError): pats.locate('provider-secret')
 
@@ -55,7 +53,7 @@ def test_pat_is_hash_only_and_both_principal_parsers_reject_other_purpose():
 def test_fresh_credential_validation_rejects_invalid_principals(damage):
     row, token, account = principal()
     if damage == 'hash': token = token[:-1]+('A' if token[-1]!='A' else 'B')
-    if damage == 'purpose': row.purpose = turn.PURPOSE
+    if damage == 'purpose': row.purpose = 'research-public-v1'  # the retired turn-grant purpose
     if damage == 'expiry': row.expires_at = pats.now()-timedelta(seconds=1)
     if damage == 'revoked': row.revoked_at = pats.now()
     if damage == 'owner': account.id = uuid4()
@@ -88,12 +86,11 @@ def test_issue_strictly_rejects_invalid_fields(body):
     with pytest.raises((ValidationError,ResearchError)): Create.model_validate(body)
 
 
-def test_retired_pat_text_is_redacted_and_rejected_including_nested_keys_and_internal_cli():
+def test_retired_pat_text_is_redacted_and_rejected_including_nested_keys_and_external_client():
     _,token,_ = principal(); body={token:[{'text':'retired '+token}]}
-    assert token not in json.dumps(turn.redact(body))
-    assert token not in json.dumps(research_cli.safe(body))
+    assert token not in json.dumps(credentials.redact(body))
     assert token not in json.dumps(client_module.safe(body))
-    with pytest.raises(ResearchError): turn.reject_token_input(body)
+    with pytest.raises(ResearchError): credentials.reject_token_input(body)
     with pytest.raises((ValidationError,ResearchError)): Create(name=token,scope='read')
 
 
@@ -210,7 +207,7 @@ def management():
     async def error(request,exc):return JSONResponse({'error':{'code':exc.code}},status_code=exc.status)
     register(app,db,SimpleNamespace(base_path='',origin='https://platform.example'),
         lambda session,request:db.login if request.cookies.get('anxious_session')=='valid' else None,
-        lambda value,status=200:JSONResponse(turn.redact(value),status_code=status))
+        lambda value,status=200:JSONResponse(credentials.redact(value),status_code=status))
     client=TestClient(app,base_url='https://platform.example');client.cookies.set('anxious_session','valid')
     return db,client
 
@@ -234,35 +231,6 @@ def test_management_one_time_secret_ack_loss_replay_precedes_cap_and_fresh_role(
     assert client.post('/api/research/pats',json={'name':'External researcher','scope':'write'},headers=headers).status_code==403
     client.cookies.clear()
     assert client.post('/api/research/pats',json={'name':'x','scope':'write'},headers={'Authorization':'Bearer '+token}).status_code==401
-
-
-def test_pat_syntax_holdback_masks_every_chunk_boundary_without_turn_usage_marker():
-    from runner.stream import Holdback
-    from runner.stream_prefix import HoldPolicy
-    from runner.projection import ProjectionJournal
-    token=pats.issue_value(uuid4())
-    journal=ProjectionJournal.create('synthetic-owner','synthetic-trial')
-    assert token not in journal.sanitize({'text':token})['text']
-    for boundary in range(1,len(token)):
-        hold=Holdback(); emitted=''
-        for chunk,final in [('prefix '+token[:boundary],False),(token[boundary:]+' suffix',True)]:
-            hold.feed(chunk)
-            planned,consumed,joined=hold.plan(hold.raw,journal.spans(hold.raw),HoldPolicy.none(),final,hold.joined)
-            emitted+=planned
-            hold.commit(consumed,joined,len(hold.raw))
-        assert token not in emitted and '[redacted]' in emitted and emitted.startswith('prefix ')
-
-
-def test_service_journal_masks_pat_without_a_research_turn_marker(tmp_path):
-    from config_tests.test_service_access import setup
-    auth,home,envelope=setup(tmp_path)
-    auth.install(envelope)
-    try:
-        token=pats.issue_value(uuid4())
-        assert not getattr(auth,'research_api_redaction',False)
-        assert token not in auth.sanitize({'pasted':token})['pasted']
-        assert auth.journal.spans(token)==[(0,len(token))]
-    finally:auth.close()
 
 
 def test_client_argument_errors_never_echo_accidentally_pasted_credentials(capsys):

@@ -1,6 +1,8 @@
 # Isolated front/API fixture
 
-Optional actual API/adapter tool-path and failure fixture: [OFFLINE-INTEGRATION.md](OFFLINE-INTEGRATION.md). Real provider verification remains separate.
+> **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
+
+The offline API/adapter tool-path fixture (`OFFLINE-INTEGRATION.md`, `compose.m3-offline.yml`) was removed with the chatbot in #124.
 
 Use the shared task SHA in your own worktree. This is a disposable test recipe, not deployment or real OAuth/Codex validation. It never reuses back's test DB/volume. Private research and page questions require an approved editor/admin, including when the legacy RESEARCH_ACCESS_POLICY=approved fixture setting is present. The current API requires `0008_version_authors`; the compose migrate service applies it explicitly, including the preceding publications, writing, posts and block migrations. Codex stays unavailable/unverified without an authorized account runner. Review owns this feature-stack execution; back/front do not start it.
 

@@ -1,7 +1,7 @@
-"""Research tool operations. Authority is supplied by the broker, never tool input."""
+"""Research tool operations of the agent API. Authority comes from the PAT principal, never tool input."""
 from pydantic import Field
 from sqlalchemy import select
-from .post_proposals import DraftLookup
+from .post_inputs import DraftLookup
 from .agent_saves import SavePost
 
 from .research import (DocumentInput, MaterialInput, DocumentChange, MaterialChange,
@@ -60,16 +60,11 @@ class VersionLookup(Lookup):
     versionId: str
 
 
-class PageContext(Input):
-    materialId: str | None = None
-
-
 class LintInput(Input):
     limit: int = Field(default=200, ge=1, le=500)
 
 
 TOOLS = {
-    "research_page_context": (PageContext, "Public mode only: read the accepted document snapshot and its direct references; supply materialId for one reference's stored content."),
     "research_list": (Listing, "List your own materials, documents or posts (type material/document/post). Material/document items are the wiki index: summary, relationCount and updatedAt; read this first."),
     "research_lint": (LintInput, "Read-only wiki check: orphan materials, missing bibliography, relations without a reason, supports+refutes on one pair, documents citing materials superseded via updates. Fix findings with normal saves."),
     "research_get": (Lookup, "Read your own material/document/post/relation by type and id. A post's block document is latestVersion.content."),
@@ -93,16 +88,7 @@ def definitions():
             for name, (model, description) in TOOLS.items()]
 
 
-def public_context_definitions():
-    """Fixed public-only name, retained on a thread across page mode changes.
-
-    Codex0.160.1 has no dynamicTools override on thread/resume. Registration is
-    not authority: both callback boundaries still reject this name in owner mode.
-    """
-    return [tool for tool in definitions() if tool['name'] == 'research_page_context']
-
-
-def dispatch(store, name, arguments, context=None):
+def dispatch(store, name, arguments):
     if name not in TOOLS:
         fail("validation_error", "Unknown storage tool", 422)
     if name == 'research_post_save':
@@ -116,24 +102,11 @@ def dispatch(store, name, arguments, context=None):
                                 lambda: save_post(store, TOOLS[name][0].model_validate(arguments)))
         return replay_response(result)
     body = TOOLS[name][0].model_validate(arguments)
-    if name == "research_page_context":
-        if not context:
-            fail("not_found", "No saved page context", 404)
-        if 'postId' in context:
-            if body.materialId is not None: fail('not_found', 'Not found', 404)
-            return context
-        if body.materialId is not None:
-            identity = str(parse_id(body.materialId))
-            for material in context["materials"]:
-                if material["id"] == identity:
-                    return material
-            fail("not_found", "Not found", 404)
-        return {**context, "materials": [{key: value for key, value in material.items() if key != "content"} for material in context["materials"]]}
     kind = getattr(body, "type", None)
     if kind is not None and kind not in {"material", "document", "relation", "post"}:
         fail("validation_error", "Invalid resource type", 422)
     if name == 'research_post_draft_get':
-        from .post_proposals import read_draft
+        from .post_inputs import read_draft
         return read_draft(store, body)
     if kind == 'post':
         from . import posts

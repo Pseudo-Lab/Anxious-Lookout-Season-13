@@ -364,20 +364,6 @@ def sized(size):
 
 
 @pytest.mark.parametrize('size,sent', [(999_999, True), (1_000_000, True), (1_000_001, False)])
-def test_runner_cli_argument_boundary(size, sent, monkeypatch, capsys):
-    from runner import research_cli as cli
-    reached = []
-    def grant():
-        reached.append(True)
-        raise RuntimeError('stop before network')
-    monkeypatch.setattr(cli, 'read_grant', grant)
-    monkeypatch.setattr(cli.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(sized(size))))
-    assert cli.main(['research_list']) == 1
-    assert bool(reached) is sent
-    assert json.loads(capsys.readouterr().out)['error']['code'] == 'research_api_unavailable'
-
-
-@pytest.mark.parametrize('size,sent', [(999_999, True), (1_000_000, True), (1_000_001, False)])
 def test_pat_client_argument_boundary(size, sent, monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location(
         'external_pat_client_107', Path(__file__).parents[1] / 'client/anxious-research-pat/scripts/pat-client.py')

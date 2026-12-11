@@ -1,4 +1,4 @@
-"""Owner-scoped storage shared by HTTP handlers and Codex tools."""
+"""Owner-scoped storage shared by HTTP handlers and agent (PAT) tools."""
 import base64
 import hashlib
 import hmac
@@ -662,9 +662,9 @@ def register_research(app, sessions, settings, current_session, error):
                     fail("origin_not_allowed", "Origin not allowed", 403)
                 if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), login.csrf_token):
                     fail("csrf_invalid", "Invalid CSRF token", 403)
-            from .research_schema_contract import validate_research
+            from .research_schema_contract import SERVED, validate_research
             try:
-                if validate_research(db.connection()) != '0011_ui_feedback':
+                if validate_research(db.connection()) not in SERVED:
                     raise RuntimeError('Version provenance schema is required')
             except RuntimeError:
                 fail("not_ready", "Research schema is not ready", 503)
@@ -679,10 +679,10 @@ def register_research(app, sessions, settings, current_session, error):
 
     @app.get(prefix + "/health")
     def research_health():
-        from .research_schema_contract import validate_research
+        from .research_schema_contract import SERVED, validate_research
         with sessions() as db:
             try:
-                if validate_research(db.connection()) != '0011_ui_feedback':
+                if validate_research(db.connection()) not in SERVED:
                     raise RuntimeError('Version provenance schema is required')
             except RuntimeError:
                 fail("not_ready", "Research schema is not ready", 503)
@@ -695,7 +695,7 @@ def register_research(app, sessions, settings, current_session, error):
     def write(store, request, model, body, action, status=200):
         from .research_credentials import reject_token_input
         reject_token_input(body)
-        post_route = any(segment in request.url.path for segment in ("/post-drafts", "/post-proposals", "/posts/"))
+        post_route = any(segment in request.url.path for segment in ("/post-drafts", "/posts/"))
         if post_route:
             from .posts import validate_retry_encoding
             validate_retry_encoding(body, model)
@@ -794,18 +794,15 @@ def register_research(app, sessions, settings, current_session, error):
     register_post_materials(app, authorized, settings, response)
     from .post_images import register as register_images
     register_images(app, authorized, sessions, settings, response, write)
-    from .post_proposals import register as register_post_proposals
-    register_post_proposals(app, authorized, settings, response, write)
-    from .document_proposals import register as register_document_proposals
-    register_document_proposals(app, authorized, settings, response, write)
     from .post_publications import register as register_post_publications
     register_post_publications(app, authorized, sessions, settings, response, write)
     from .publications import register_publications
     register_publications(app, authorized, sessions, settings, response, write)
     from .membership import register_membership
     register_membership(app, authorized, settings, response, write)
-    from .conversations import register_conversations
-    register_conversations(app, authorized, sessions, settings, response, write, current_session)
+    # #124: the agent router and its SQL/lock budget belong to the research API (the chatbot is gone).
+    from .research_api import register as register_agent_api
+    register_agent_api(app, sessions, settings, response)
     from .pat_management import register as register_pats
     register_pats(app, sessions, settings, current_session, response)
     from .url_metadata import register as register_url_metadata

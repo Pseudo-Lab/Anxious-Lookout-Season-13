@@ -127,15 +127,10 @@ def test_new_items_start_without_summary_or_bibliography():
     assert (store.db.added[0].summary, store.db.added[0].bibliography) == (None, None)
 
 
-def test_draft_commit_summary_is_optional_and_proposals_keep_it():
-    from app.writing import DraftCommit, ProposalAccept
+def test_draft_commit_summary_is_optional():
+    from app.writing import DraftCommit
     assert 'summary' not in DraftCommit(expectedDraftRevision=1).model_fields_set
     assert DraftCommit(expectedDraftRevision=1, summary=' s ').summary == 's'
-    base = {'title': 't', 'content': 'c', 'expectedVersion': 1, 'expectedProposalVersion': 1,
-            'resolvedBaseVersionId': str(uuid4())}
-    ProposalAccept(**base)
-    with pytest.raises(ValidationError):
-        ProposalAccept(**base, summary='s')
 
 
 # Relations ------------------------------------------------------------------
@@ -362,28 +357,25 @@ def test_identifier_expected_only_for_identifier_kinds():
 
 # Rules, schema and wiring ----------------------------------------------------
 
-def test_both_skills_carry_the_generated_rules_verbatim():
+def test_the_pat_skill_carries_the_generated_rules_verbatim():
     text = rules()
     assert relation_kinds.markdown_table() in text
-    for path in ('runner/skills/anxious-research/SKILL.md', 'client/anxious-research-pat/SKILL.md'):
-        assert text in (ROOT / path).read_text(), path
+    assert text in (ROOT / 'client/anxious-research-pat/SKILL.md').read_text()
 
 
 def test_lint_is_a_read_operation_everywhere():
     from app.research_receipts import MUTATIONS
     from app.research_pats import READS
     from app.research_tools import TOOLS
-    from app.page_scope import OWNER_TOOLS
     assert 'research_lint' in TOOLS and 'research_lint' not in MUTATIONS
-    assert 'research_lint' in READS and 'research_lint' in OWNER_TOOLS
-    for path in ('runner/research_cli.py', 'client/anxious-research-pat/scripts/pat-client.py'):
-        assert "'research_lint'" in (ROOT / path).read_text()
+    assert 'research_lint' in READS
+    assert "'research_lint'" in (ROOT / 'client/anxious-research-pat/scripts/pat-client.py').read_text()
 
 
 def test_schema_revision_order_and_contract():
     from app.research_schema_contract import CURRENT, REVISIONS, since
     from app.migrate import RESEARCH_REVISIONS
-    assert CURRENT == '0011_ui_feedback' and REVISIONS == RESEARCH_REVISIONS
+    assert CURRENT == '0012_remove_chatbot' and REVISIONS == RESEARCH_REVISIONS  # #124
     assert since('0010_research_wiki', '0009_research_pats') and not since('0009_research_pats', '0010_research_wiki')
     assert not since('9999_unknown', '0002_research')
     base = json.loads((ROOT / 'db/002_research_contract.json').read_text())

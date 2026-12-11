@@ -10,9 +10,7 @@ from app.migrate import migrate
 from app.research import ResearchError
 from tests.test_research import identity, headers
 from tests.test_posts import content, make_draft, commit, ROOT
-from tests.test_post_proposals import turn
-from tests.test_page_chat import callback
-from tests.retained_proposals import seed_proposal
+from tests.revision import PROPOSALS
 
 @pytest.fixture(scope='module',autouse=True)
 def block_schema(schema): migrate('0007_post_blocks')
@@ -25,26 +23,6 @@ def test_json_pointer_and_markdown_old_boundary_rejected(client,admin):
     bad['content']='old markdown'
     assert client.post(ROOT,json=bad,headers=headers(auth)).status_code==422
     assert client.get(ROOT).json()['items']==[]
-
-def test_proposal_comparison_recomputed_and_d1(client,admin):
-    owner,auth=identity(client,admin)
-    draft=make_draft(client,auth,content='same')
-    post=commit(client,auth,draft)
-    session,runner=turn(client,auth,owner)
-    value=content();value.pop('content')
-    value.update(contentInput={'format':'markdown','text':'same'},postId=post['id'],expectedVersion=1,mutationId=str(uuid.uuid4()))
-    response=seed_proposal(client,session,runner,'research_post_propose',value)
-    assert response.status_code==200,response.text
-    proposal=response.json()
-    assert client.get('/api/research/posts/'+post['id']).json()['version']==1
-    altered=content(content='same')['content'];altered['blocks'][0]['align']='right'
-    compared=client.post('/api/research/post-proposals/'+proposal['id']+'/comparison',json={'content':altered},headers=headers(auth))
-    assert compared.status_code==200,compared.text
-    assert compared.json()['textProjection']==compared.json()['baseTextProjection']=='same'
-    assert any('align' in item['changedProperties'] for item in compared.json()['formatChanges'])
-    assert compared.json()['baseVersionId']==post['latestVersion']['id']
-    _,other=identity(client,admin,'222222')
-    assert client.post('/api/research/post-proposals/'+proposal['id']+'/comparison',json={'content':altered},headers=headers(other)).status_code==404
 
 @contextmanager
 def isolated_database(monkeypatch):
@@ -119,29 +97,6 @@ def test_pre_migration_commit_replay_adapts_cached_shape_without_second_write(cl
     assert replay.json()['post']['latestVersion']['content']['format']=='post-blocks'
     assert replay.json()['post']['latestVersion']['number']==1
 
-@pytest.mark.parametrize('bad_text', ['\ud800', '<script>private body</script>'])
-def test_codex_boundary_errors_have_safe_json_pointer(client,admin,bad_text):
-    owner,auth=identity(client,admin);session,runner=turn(client,auth,owner)
-    value=content();value.pop('content');value['mutationId']=str(uuid.uuid4())
-    value['contentInput']={'format':'markdown','text':bad_text}
-    before=post_storage_snapshot(admin)
-    # Exercise escaped surrogate parsing and Markdown conversion through the
-    # production router, including its action savepoint and failure receipt.
-    from tests.research_api_fixture import call
-    result=call(client.app,session['id'],runner,'research_post_save',value,raw_json=True)
-    assert result.status_code==422,result.text
-    assert result.json()['error']['code']=='unsupported_content'
-    assert result.json()['error']['details']=={'path':'/contentInput/text','code':'unsupported_content'}
-    assert post_storage_snapshot(admin)==before
-    with admin.connect() as db:
-        record=db.execute(text('SELECT native_record FROM research.conversations WHERE id=:id'),{'id':session['id']}).scalar_one()
-    assert len(record['researchCalls'])==1
-    receipt=record['researchCalls'][0]
-    assert receipt['status']=='failed' and receipt['code']=='unsupported_content'
-    assert not ({'saved','target','details','arguments'} & receipt.keys())
-    assert 'private body' not in result.text+json.dumps(receipt)
-    assert client.app.state.engine.pool.checkedout()==0
-
 
 def legacy_cache(admin, owner, key, operation, body, cached):
     import hashlib
@@ -158,24 +113,17 @@ def legacy_cache(admin, owner, key, operation, body, cached):
 def post_storage_snapshot(admin):
     with admin.connect() as c:
         return {table:c.execute(text(f'SELECT to_jsonb(t) FROM research.{table} t ORDER BY to_jsonb(t)::text')).scalars().all()
-                for table in ('posts','post_drafts','post_versions','post_proposals','post_publications','idempotency')}
+                for table in ('posts','post_drafts','post_versions',*(('post_proposals',) if PROPOSALS else ()),'post_publications','idempotency')}
 
 
-@pytest.mark.parametrize('operation', ['create','update','accept'])
+# #124 review B2 round1: restored without the 'accept' case (the proposal route is gone).
+@pytest.mark.parametrize('operation', ['create','update'])
 def test_legacy_changed_wire_retry_owner_fingerprint_and_no_writes(client,admin,operation):
-    from tests.test_posts import proposal_content
     owner,auth=identity(client,admin)
     method='POST';path=ROOT;body=content();status=201
     if operation=='update':
         draft=make_draft(client,auth)
         method='PUT';path=ROOT+'/'+draft['id'];body['expectedDraftRevision']=1;status=200
-    elif operation=='accept':
-        session,runner=turn(client,auth,owner)
-        proposed=seed_proposal(client,session,runner,'research_post_propose',{
-            **proposal_content(),'mutationId':str(uuid.uuid4())})
-        assert proposed.status_code==200,proposed.text
-        path='/api/research/post-proposals/'+proposed.json()['id']+'/accept'
-        body['expectedProposalVersion']=1;status=200
     key=str(uuid.uuid4())
     result=client.request(method,path,json=body,headers=headers(auth,key))
     assert result.status_code==status,result.text
@@ -184,7 +132,7 @@ def test_legacy_changed_wire_retry_owner_fingerprint_and_no_writes(client,admin,
     before=post_storage_snapshot(admin)
     replay=client.request(method,path,json=legacy,headers=headers(auth,key))
     assert replay.status_code==status,replay.text
-    value=replay.json()['post']['latestVersion'] if operation=='accept' else replay.json()
+    value=replay.json()
     assert value['content']['format']=='post-blocks' and value['textProjection']=='Text'
     changed=client.request(method,path,json={**legacy,'content':'changed'},headers=headers(auth,key))
     assert changed.status_code==409 and changed.json()['error']['code']=='idempotency_conflict'
@@ -198,29 +146,9 @@ def test_legacy_changed_wire_retry_owner_fingerprint_and_no_writes(client,admin,
     assert post_storage_snapshot(admin)==before
 
 
-def test_retired_propose_tool_never_replays_or_mutates_retained_data(client,admin):
-    from tests.test_posts import proposal_content
-    owner,auth=identity(client,admin);session,runner=turn(client,auth,owner)
-    key=str(uuid.uuid4());body={**proposal_content(),'mutationId':key}
-    result=seed_proposal(client,session,runner,'research_post_propose',body)
-    assert result.status_code==200,result.text
-    legacy={k:v for k,v in body.items() if k!='contentInput'};legacy['content']='# Text'
-    legacy_cache(admin,owner,key,'tool:research_post_propose',legacy,result.json())
-    other,other_auth=identity(client,admin,'222222');other_session,other_runner=turn(client,other_auth,other)
-    before=post_storage_snapshot(admin)
-    replay=callback(client,session,runner,'research_post_propose',legacy)
-    assert replay.status_code==403,replay.text
-    assert callback(client,session,runner,'research_post_propose',{**legacy,'content':'changed'}).status_code==403
-    assert callback(client,session,runner,'research_post_propose',{**legacy,'mutationId':str(uuid.uuid4())}).status_code==403
-    assert callback(client,other_session,other_runner,'research_post_propose',legacy).status_code==403
-    assert client.post('/api/internal/research/tools',json={'sessionId':session['id'],'requestId':runner.last['requestId'],
-        'name':'research_post_propose','arguments':legacy}).status_code in (401,403)
-    assert post_storage_snapshot(admin)==before
-
-
-@pytest.mark.parametrize('operation',['create','update','accept','commit'])
+# #124 review B2 round1: restored without the 'accept' case (the proposal route is gone).
+@pytest.mark.parametrize('operation',['create','update','commit'])
 def test_v11_client_revision_gate_prevents_old_bundle_writes(client,admin,operation):
-    from tests.test_posts import proposal_content
     owner,auth=identity(client,admin)
     method='POST';path=ROOT;body=content();status=201
     if operation in ('update','commit'):
@@ -230,13 +158,6 @@ def test_v11_client_revision_gate_prevents_old_bundle_writes(client,admin,operat
             method='PUT';body['expectedDraftRevision']=1
         else:
             path+='/commit';body={'expectedDraftRevision':1}
-    elif operation=='accept':
-        session,runner=turn(client,auth,owner)
-        proposed=seed_proposal(client,session,runner,'research_post_propose',{
-            **proposal_content(),'mutationId':str(uuid.uuid4())})
-        assert proposed.status_code==200,proposed.text
-        path='/api/research/post-proposals/'+proposed.json()['id']+'/accept'
-        body['expectedProposalVersion']=1;status=200
     key=str(uuid.uuid4());old_headers={**auth,'Idempotency-Key':key}
     before=post_storage_snapshot(admin)
     for revision in (None,'1','1.0','1.2'):

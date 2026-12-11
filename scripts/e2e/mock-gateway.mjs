@@ -2,8 +2,7 @@
 // 나머지는 Next standalone 서버로 전달한다. 실제 backend/GitHub/DB를 대체하는 테스트 도구일 뿐이다.
 import http from "node:http";
 import crypto from "node:crypto";
-import { handleResearch, researchCounts, researchMode, runnerMode, seedLegacyRelation, setRunnerAll } from "./mock-research.mjs";
-import { kickAll } from "./mock-stream.mjs";
+import { handleResearch, researchCounts, researchMode, seedLegacyRelation } from "./mock-research.mjs";
 
 const BASE = process.env.BASE_PATH ?? "";
 const NEXT = { host: "127.0.0.1", port: Number(process.env.NEXT_PORT ?? 3000) };
@@ -12,8 +11,7 @@ const PORT = Number(process.env.GATEWAY_PORT ?? 8080);
 const sessions = new Map(); // sid -> { user, csrf }
 // reuse=1: 다음 로그인이 직전 계정(같은 accountId)으로 다시 로그인한다(세션 만료 후 재로그인 검증용).
 // as=<accountId>: 다음 로그인이 그 계정으로 로그인한다.
-// codexRunner: ""면 me에 필드 없음(이전 API), "true"/"false"면 그 값(#10 준비 요청 대상 신호)
-const mode = { me: "normal", session: "normal", health: "normal", nextLogin: "pending", logout: "normal", reuse: "0", as: "", codexRunner: "" };
+const mode = { me: "normal", session: "normal", health: "normal", nextLogin: "pending", logout: "normal", reuse: "0", as: "" };
 let lastUser = null;
 const users = new Map(); // accountId -> user
 const calls = []; // 검증용 요청 기록
@@ -94,8 +92,7 @@ async function api(req, res, path, url) {
     const s = sessions.get(sid(req));
     res.setHeader("Cache-Control", "no-store");
     if (!s) return json(res, 200, { user: null, csrfToken: null });
-    const user = mode.codexRunner === "" ? s.user : { ...s.user, codexRunner: mode.codexRunner === "true" };
-    return json(res, 200, { user, csrfToken: s.csrf });
+    return json(res, 200, { user: s.user, csrfToken: s.csrf });
   }
   if (path === "/auth/me") {
     if (mode.me === "503") return err(res, 503, "not_ready", "Service is not ready");
@@ -105,15 +102,14 @@ async function api(req, res, path, url) {
     }
     const s = sessions.get(sid(req));
     if (!s) return err(res, 401, "unauthenticated", "Authentication required");
-    const user = mode.codexRunner === "" ? s.user : { ...s.user, codexRunner: mode.codexRunner === "true" };
-    return json(res, 200, { user, csrfToken: s.csrf });
+    return json(res, 200, { user: s.user, csrfToken: s.csrf });
   }
   if (path === "/auth/logout") {
     if (req.method !== "POST") return err(res, 405, "method_not_allowed", "Method not allowed", { Allow: "POST" });
     if (mode.logout === "403") return err(res, 403, "csrf_invalid", "Invalid CSRF token");
-    // #13: 실행 환경 삭제 실패면 session을 유지한 채 503.
-    if (mode.logout === "503") return err(res, 503, "codex_runner_unreachable", "Runner cleanup failed");
-    // #13: 실행 환경 삭제 요청이 이전 5초 한도보다 오래 걸리는 정상 로그아웃.
+    // 서버 일시 실패면 session을 유지한 채 503.
+    if (mode.logout === "503") return err(res, 503, "not_ready", "Service is not ready");
+    // 5초 넘게 걸리는 정상 로그아웃(끊지 않고 기다린다).
     if (mode.logout === "slow") await new Promise((r) => setTimeout(r, 7000));
     const expectedOrigin = `http://${req.headers.host}`;
     if (req.headers.origin !== expectedOrigin) return err(res, 403, "origin_not_allowed", "Origin not allowed");
@@ -230,16 +226,7 @@ http
   .createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/__mock/set") {
-      for (const k of ["me", "session", "health", "nextLogin", "logout", "reuse", "as", "codexRunner"]) if (url.searchParams.has(k)) mode[k] = url.searchParams.get(k);
-      // #10 실행 환경: runner=<처음 상태|"">, prepare=<동작>, readyMs=<ms>, hint=<retryAfterSeconds>, runnerAll=<모든 계정 상태|"">
-      // #16 credHint=0: 운영자 토큰 오류에 안내 간격을 주지 않는다(이전 응답).
-      for (const k of ["prepare", "hint", "credHint"]) if (url.searchParams.has(k)) runnerMode[k] = url.searchParams.get(k);
-      if (url.searchParams.has("runner")) runnerMode.initial = url.searchParams.get("runner");
-      if (url.searchParams.has("readyMs")) runnerMode.readyMs = Number(url.searchParams.get("readyMs"));
-      if (url.searchParams.has("runnerAll")) setRunnerAll(url.searchParams.get("runnerAll"));
-      if (url.searchParams.has("turnMs")) researchMode.turnMs = Number(url.searchParams.get("turnMs"));
-      // #90 streamKick=1: 열린 대화 스트림을 모두 끊는다(중간 끊김 흉내). stream 값 변경 뒤에 적용된다.
-      if (url.searchParams.get("streamKick") === "1") setImmediate(kickAll);
+      for (const k of ["me", "session", "health", "nextLogin", "logout", "reuse", "as"]) if (url.searchParams.has(k)) mode[k] = url.searchParams.get(k);
       // demote=<accountId>: 그 계정을 승인 해제된 commenter로 바꾼다(연구 권한 상실 검증용, 기존 session에도 반영)
       if (url.searchParams.get("demote")) {
         const u = users.get(url.searchParams.get("demote"));
@@ -247,22 +234,13 @@ http
       }
       // expire=1: 모든 로그인 session 만료(서버 측 폐기)
       if (url.searchParams.get("expire") === "1") sessions.clear();
-      for (const k of ["access", "publish", "codex", "csrf", "postRevision", "pendingInput", "stream", "streamIds"]) if (url.searchParams.has(k)) researchMode[k] = url.searchParams.get(k);
-      // 시험 창(back 2026-10-11 access-only 계약): window=<초> 뒤 접수 종료, remaining=<횟수>. 빈 값이면 해제.
-      if (url.searchParams.has("window")) {
-        const sec = url.searchParams.get("window");
-        researchMode.windowEnd = sec === "" ? null : Date.now() + Number(sec) * 1000;
-      }
-      if (url.searchParams.has("remaining")) {
-        const n = url.searchParams.get("remaining");
-        researchMode.remaining = n === "" ? null : Number(n);
-      }
+      for (const k of ["access", "publish", "csrf", "postRevision"]) if (url.searchParams.has(k)) researchMode[k] = url.searchParams.get(k);
       // #105 legacyRelation=<sourceId>,<targetId>,<kind>,<directed 0|1>: 예전 자유 텍스트 관계를 만든다(응답의 legacyRelationId).
       if (url.searchParams.get("legacyRelation")) {
         const [src, dst, kind, dir] = url.searchParams.get("legacyRelation").split(",");
         return json(res, 200, { legacyRelationId: seedLegacyRelation(src, dst, kind, dir === "1") });
       }
-      return json(res, 200, { ...mode, ...researchMode, runner: { ...runnerMode } });
+      return json(res, 200, { ...mode, ...researchMode });
     }
     if (url.pathname === "/__mock/counts") return json(res, 200, researchCounts());
     if (url.pathname === "/__mock/calls") return json(res, 200, calls);

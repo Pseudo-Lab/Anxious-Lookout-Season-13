@@ -21,12 +21,13 @@ function check(name, ok, detail = "") {
 }
 
 // #28: 글·태그는 API(DB 발행본)에서 오므로 export에는 동적 경로 자리표시(_)만 있다. /view는 제거됐다.
-for (const p of ["/", "/posts/", "/posts/_/", "/tags/", "/tags/_/", "/status/", "/write/", "/admin/", "/auth/login/", "/research/", "/research/material/", "/research/document/", "/research/session/", "/research/material/new/", "/research/document/new/", "/public/", "/public/document/"]) {
+for (const p of ["/", "/posts/", "/posts/_/", "/tags/", "/tags/_/", "/status/", "/write/", "/admin/", "/auth/login/", "/research/", "/research/material/", "/research/document/", "/research/material/new/", "/research/document/new/", "/public/", "/public/document/"]) {
   const r = await fetch(U(p));
   check(`GET ${p} -> 200`, r.status === 200, `status ${r.status}`);
 }
 {
-  for (const p of ["/nope/", "/view/"]) {
+  // #124: 대화 화면은 지워졌다. 예전 ?id= 링크도 404다.
+  for (const p of ["/nope/", "/view/", "/research/session/", "/research/session/?id=x"]) {
     const r = await fetch(U(p));
     check(`GET ${p} -> 404`, r.status === 404, `status ${r.status}`);
   }
@@ -67,7 +68,7 @@ check("status page shows no API details", !(await page.locator("main").innerText
 
 // M3 개인/공개 화면: API 없는 배포 안내만 표시하고 조회하지 않는다.
 // #119 B2: 경로형 상세(자리표시 _ 하나)와 예전 ?id= 주소 모두 같은 안내
-for (const p of ["/research/", "/research/material/?id=x", "/research/material/_/", "/research/document/_/", "/write/_/", "/research/session/?id=x"]) {
+for (const p of ["/research/", "/research/material/?id=x", "/research/material/_/", "/research/document/_/", "/write/_/"]) {
   await page.goto(U(p));
   check(`${p} shows no-API notice`, await appears(page.getByText("API 서버가 없어 개인 자료 기능을 제공하지 않습니다")));
 }

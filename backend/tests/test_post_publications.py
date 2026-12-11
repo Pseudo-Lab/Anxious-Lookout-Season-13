@@ -9,11 +9,8 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from app.migrate import migrate
-from app.page_scope import shell_allowed
 from tests.test_research import identity, headers, create
 from tests.test_posts import make_draft, commit
-from tests.test_post_proposals import turn
-from tests.test_page_chat import callback
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -145,19 +142,6 @@ def test_concurrent_publish_archive_and_pagination(client, admin):
     assert client.request('DELETE', '/api/research/posts/'+first['id'], json={'expectedVersion': 2}, headers=headers(auth)).status_code == 200
     assert client.get('/api/public/posts/'+first['latestVersion']['slug']).status_code == 404
     assert len(client.get('/api/public/posts').json()['items']) == 1
-
-
-def test_public_post_context_rejects_owner_tools_and_survives_current_withdraw(client, admin):
-    owner, auth = identity(client, admin)
-    post = commit(client, auth, make_draft(client, auth))
-    release = publish(client, auth, post)
-    session, runner = turn(client, auth, owner, {'kind': 'public_post', 'resourceId': post['id']})
-    assert not shell_allowed(runner.last['scope'])
-    assert callback(client, session, runner, 'research_page_context', {}).json() == release
-    assert callback(client, session, runner, 'research_post_draft_get', {'postId': post['id']}).status_code == 403
-    assert callback(client, session, runner, 'research_get', {'type': 'post', 'id': post['id']}).status_code == 403
-    client.request('DELETE', '/api/research/posts/'+post['id']+'/publication', json={'expectedVersion': 2}, headers=headers(auth))
-    assert callback(client, session, runner, 'research_page_context', {}).json() == release
 
 
 def test_legacy_seed_import_is_exact_and_migration_replay_is_idempotent(admin, monkeypatch):

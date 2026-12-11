@@ -7,7 +7,6 @@ import { usePagedList } from "@/lib/research/usePagedList";
 import { formatDateTime } from "@/lib/research/format";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
-import { NewPostProposals } from "@/components/posts/PostProposals";
 import { writePostPath } from "@/lib/routes";
 
 export const NEW_POST_PATH = "/write/new/";
@@ -82,7 +81,6 @@ export default function PostIndex() {
           새 글 쓰기
         </Link>
       </div>
-      <NewPostProposals />
       <NewDrafts />
       <MyPosts />
     </div>

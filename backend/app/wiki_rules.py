@@ -1,8 +1,8 @@
-"""Research wiki rules (#105): one text for llm.md and both agent skills.
+"""Research wiki rules (#105): one text for llm.md and the PAT agent skill.
 
-llm.md renders rules() at request time. The Codex and PAT SKILL.md files are
-static; config_tests/test_research_wiki.py requires each to contain rules()
-verbatim, so the vocabulary table cannot drift from app/relation_kinds.py.
+llm.md renders rules() at request time. The PAT SKILL.md is static;
+config_tests/test_research_wiki.py requires it to contain rules() verbatim,
+so the vocabulary table cannot drift from app/relation_kinds.py.
 """
 from .relation_kinds import markdown_table
 

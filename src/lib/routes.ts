@@ -18,28 +18,3 @@ export const DETAIL_PATH: Record<DetailRoute, (id: string) => string> = {
   post: writePostPath,
   public_document: publicDocumentPath,
 };
-
-// 경로의 마지막 조각(id). /research/material/<id>/ 형태가 아니면 null.
-const DETAIL_PATTERNS: [DetailRoute, RegExp][] = [
-  ["material", /^\/research\/material\/([^/]+)\/$/],
-  ["document", /^\/research\/document\/([^/]+)\/$/],
-  ["post", /^\/write\/([^/]+)\/$/],
-  ["public_document", /^\/public\/document\/([^/]+)\/$/],
-];
-
-// 같은 자리의 고정 화면(new 등)은 id가 아니다.
-const RESERVED = new Set(["new"]);
-
-/** 경로형 상세 주소를 해석한다(대화창 문맥 등). 새 화면(new)·목록은 null. */
-export function parseDetailPath(pathname: string): { route: DetailRoute; id: string } | null {
-  for (const [route, re] of DETAIL_PATTERNS) {
-    const m = re.exec(pathname);
-    if (!m || RESERVED.has(m[1])) continue;
-    try {
-      return { route, id: decodeURIComponent(m[1]) };
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}

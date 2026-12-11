@@ -1,5 +1,5 @@
 // M3 화면 검증: 모의 research API(mock-research.mjs) 뒤의 Next standalone을 실제 브라우저로 확인한다.
-// 실제 backend/DB/Codex 동작 검증이 아니다(모의 응답은 계약 형태만 흉내 낸다).
+// 실제 backend/DB 동작 검증이 아니다(모의 응답은 계약 형태만 흉내 낸다).
 import { chromium } from "playwright";
 
 const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:8080";
@@ -22,10 +22,6 @@ async function appears(locator, timeout = 8000) {
 const setMock = (q) => fetch(`${ORIGIN}/__mock/set?${q}`).then((r) => r.json());
 const counts = () => fetch(`${ORIGIN}/__mock/counts`).then((r) => r.json());
 const mockCalls = () => fetch(`${ORIGIN}/__mock/calls`).then((r) => r.json());
-
-// 결과 미확인 전송 보관분만(대화창 상태 chat-ui·작성 중 입력 chat-draft 제외)
-const pendingSends = () =>
-  page.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(sessionStorage).filter(([k]) => k.includes(":session-send:")))));
 
 const browser = await chromium.launch();
 const consoleErrors = [];
@@ -74,8 +70,8 @@ function apiClient(page) {
   };
 }
 
-// #94: 연결 상태 패널·상태 메뉴는 관리자만 본다. 이 시험은 그 화면을 함께 보므로 관리자로 로그인한다(편집자 화면은 runner N27).
-await setMock("me=normal&health=normal&logout=normal&nextLogin=admin&access=pending&publish=allowed&codex=unavailable");
+// #94: 상태 메뉴는 관리자만 본다. 이 시험은 그 화면을 함께 보므로 관리자로 로그인한다.
+await setMock("me=normal&health=normal&logout=normal&nextLogin=admin&access=pending&publish=allowed");
 const { context, page } = await newPage();
 const main = page.locator("main");
 const api = apiClient(page);
@@ -588,7 +584,8 @@ const publishButton = () => main.getByRole("button", { name: /글과 참고 자�
   check("R8. indirect/archived not public", !pubText.includes("자료 C 간접") && !pubText.includes("자료 F 보관"));
   await vm.getByText("저장된 내용 보기").first().click();
   check("R8. material stored content public", await appears(vm.getByText("저장 내용").first()) || (await vm.innerText()).includes("내용"));
-  check("R8. public page offers login to chat", await appears(vm.getByRole("link", { name: /로그인하고 대화 시작/ })));
+  // #124: 공개 문서에 '이 문서로 대화하기'가 없다.
+  check("R8. no conversation start on the public page", (await vm.getByText("이 문서로 대화하기").count()) === 0 && (await vm.getByRole("link", { name: /대화 시작/ }).count()) === 0);
   // 최신 공개본만: 글 수정 후 다시 공개 → 이전 공개본 ID로는 열람 불가
   const before = await api.get(`/research/documents/${docD.body.id}`);
   const firstRelease = before.publication.id;
@@ -741,706 +738,14 @@ const publishButton = () => main.getByRole("button", { name: /글과 참고 자�
   );
 }
 
-// R9. 세션: Codex 미연결 안내 → 전송 실패 시 입력 보존 → 모의 연결 후 이어하기·도구 이력·원본
-// #44: 내 연구에 대화 탭이 없다. 대화는 공통 대화창에서만 시작한다(Codex 안내·새 대화 폼도 대화창에 있다).
-const chat = page.locator("#chat-panel");
-async function recheckConnection() {
-  const mutations = [];
-  const record = (request) => {
-    if (new URL(request.url()).pathname.includes("/api/research/") && !["GET", "HEAD"].includes(request.method())) mutations.push(request.method());
-  };
-  page.on("request", record);
-  try {
-    const read = page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname.endsWith("/research/codex/status"));
-    await chat.getByRole("group", { name: "보내기 연결", exact: true }).getByRole("button", { name: "다시 시도", exact: true }).click();
-    await read;
-    await page.waitForTimeout(150);
-    check("connection retry performs only GET without preparation or message send", mutations.length === 0, mutations.join(","));
-  } finally { page.off("request", record); }
-}
-// 새로고침 뒤 대화창은 기억한 열림 상태로 다시 그려진다: 대화창이나 여는 버튼 중 하나가 정착할 때까지 보고 나서 연다
-async function openChatPanel() {
-  const button = page.getByRole("button", { name: "대화창 열기" });
-  for (let i = 0; i < 50 && !(await chat.isVisible()); i++) {
-    if (await button.isVisible()) await button.click({ timeout: 2000 }).catch(() => {});
-    await page.waitForTimeout(200);
-  }
-  await chat.getByRole("heading", { name: "대화", exact: true }).waitFor();
-}
-await page.goto(U("/research/"));
-check("R9. #44: research page has no conversation tab", (await main.getByRole("navigation", { name: "내 연구 구분" }).getByRole("link", { name: "대화" }).count()) === 0 && !(await main.innerText()).includes("나눈 대화"));
-// 대화는 일반 화면(홈)에서 시작한다: 예전 대화 탭처럼 보낸 화면이 '일반'이고 소유자 도구 범위다
-await page.goto(U("/"));
-await openChatPanel();
-check("R9. unavailable has a short status and one explicit recheck", await appears(chat.getByText("연결 안 됨", { exact: false })) && (await chat.getByRole("button", { name: "다시 시도", exact: true }).count()) === 1);
-// R9a. 계약에 아직 없는 사유 코드와 서버 고정 모델: 형식 오류로 막지 않고 일반 안내 + 모델 표시(실제 응답 성공으로 표시하지 않음)
-await setMock("codex=auth_expired");
-await page.reload();
-await openChatPanel();
-check("R9a. auth_expired reason explained (operator reconnect)", await appears(chat.getByText("auth_expired")));
-check("R9a. short status hides model names and removed explanations", (await chat.getByText(/모델:|서버에서 고정|새 대화를 진행할 수 없지만|다른 모델로 자동 전환하지 않습니다/).count()) === 0 && (await chat.getByRole("button", { name: "다시 시도", exact: true }).count()) === 1);
-check("R9a. no login/API-key input offered", (await chat.getByLabel(/API|키|ChatGPT/).count()) === 0);
-await setMock("codex=unavailable");
-await page.reload();
-await openChatPanel();
-await chat.getByLabel("새 대화 제목").fill("세션 1");
-await chat.getByRole("button", { name: "새 대화" }).click();
-// 새 대화는 페이지를 옮기지 않고 공통 대화창에서 열린다. 기존 대화 링크는 그 대화를 대화창에 여는 호환 진입점이다.
-await chat.getByLabel("메시지").waitFor();
-check("R9. new session opens in chat panel without navigation", page.url() === U("/") && (await chat.getByRole("button", { name: "← 대화 목록" }).count()) === 1, page.url()); // #94: 대화 제목은 표시하지 않는다
-const chatUi = () =>
-  page.evaluate(() => {
-    const k = Object.keys(sessionStorage).find((key) => key.endsWith(":chat-ui"));
-    return k ? JSON.parse(sessionStorage.getItem(k)) : null;
-  });
-const sessionUrl = U(`/research/session/?id=${(await chatUi()).sessionId}`);
-// 서버가 접수 불가로 보고한 동안은 보내기를 잠그고 입력은 그대로 둔다. 운영자 재연결 뒤 '다시 시도'으로 풀린다(새로고침 불필요).
-{
-  const posts = [];
-  await page.route("**/api/research/sessions/*/messages", async (route) => {
-    posts.push(route.request().method());
-    return route.continue();
-  });
-  await chat.getByLabel("메시지").fill("질문 하나");
-  check("R9. send locked while codex unavailable", (await appears(chat.getByText("연결 안 됨"))) && (await chat.getByRole("button", { name: "보내기" }).isDisabled()));
-  await chat.locator("form").evaluate((f) => f.requestSubmit());
-  await page.waitForTimeout(300);
-  check("R9. locked composer sends nothing", posts.length === 0, String(posts.length));
-  check("R9. message input preserved while locked", (await chat.getByLabel("메시지").inputValue()) === "질문 하나");
-  await page.unroute("**/api/research/sessions/*/messages");
-}
-await setMock("codex=fixture");
-await recheckConnection();
-check("R9. recheck unlocks without reload", await appears(chat.getByText("테스트 연결")));
-check("R9. input still there after unlock", (await chat.getByLabel("메시지").inputValue()) === "질문 하나");
-await chat.getByRole("button", { name: "보내기" }).click();
-check("R9. running state shown", await appears(chat.getByText("응답하는 중입니다.")));
-await page.reload(); // 진행 중 재접속
-check("R9. reply after reconnect (polling)", await appears(chat.getByText("모의 응답:"), 15000));
-// 홈은 general: #14부터 소유자 도구 전부라 모의 모델의 research_list 호출이 실행된다(거부는 R22 공개 글).
-check("R9. user message shows sent page hint (general)", await appears(chat.locator("li[data-role=user]", { hasText: "질문 하나" }).getByText("보낸 화면: 일반")));
-check("R9. owner tool call completed on general page", await appears(chat.locator('li[data-tool-name="research_list"]').last().getByText("도구 실행함", { exact: true })));
-await chat.locator('li[data-tool-name="research_list"]').first().getByRole("button").click();
-check("R9. tool input shown inert", await appears(chat.locator("pre", { hasText: '"query": "질문 하나"' })));
-check("R9. no raw record entry (#94)", (await chat.getByRole("button", { name: /원본 기록/ }).count()) === 0);
-
-// R9b. runner 명확 거절: 202 후 failed/codex_rejected, 입력은 '미기록 입력'으로 보존(모델 이력·성공으로 표시 안 함)
-{
-  await setMock("codex=reject");
-  await chat.getByLabel("메시지").fill("거절 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  check("R9b. failed codex_rejected shown", await appears(chat.getByText("이 요청은 처리되지 않았습니다")));
-  const rejected = chat.locator("li[data-role=user]", { hasText: "거절 질문" });
-  check("R9b. platform input labeled 미기록", await appears(rejected.getByText("미기록 입력")));
-  check("R9b. not presented as Codex record", await appears(rejected.getByText("기록되지 않은 입력입니다")));
-  check("R9b. no raw record entry for the preserved input (#94)", (await rejected.getByRole("button", { name: /입력 기록|원본 기록/ }).count()) === 0);
-  await setMock("codex=fixture");
-  await chat.getByLabel("메시지").fill("거절 후 새 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  check("R9b. new explicit message after failure works", await appears(chat.getByText("모의 응답: 거절 후 새 질문"), 15000));
-  check("R9b. rejected input still preserved after new turn", (await chat.locator("li[data-role=user]", { hasText: "거절 질문" }).count()) === 1);
-}
-
-// R9g. #7 선접수 실패(503 codex_*)는 확정 거절: 안내 + 입력 유지 + 같은 key 재전송 대상 아님 / 접수 후 모델 불일치는 명시 실패
-{
-  // 화면을 연 뒤에 접수 불가가 된 경우(열어 둔 화면에서 만료 등): 서버 선접수 거절 → 안내·입력 유지 → 상태 재확인으로 잠금
-  for (const [mode, text] of [
-    ["auth_expired", "서버 인증 만료"],
-    ["not_enabled_for_account", "이 계정은 대화를 사용할 수 없습니다"],
-    ["model_unavailable", "고정된 모델을 사용할 수 없"],
-    ["budget_exhausted", "사용 한도에 도달"],
-    ["rate_limited", "요청 한도에 도달"],
-  ]) {
-    await setMock("codex=fixture");
-    await page.reload();
-    await chat.getByLabel("메시지").waitFor();
-    await chat.getByText("테스트 연결").waitFor();
-    await setMock(`codex=${mode}`);
-    await chat.getByLabel("메시지").fill(`${mode} 질문`);
-    await chat.getByRole("button", { name: "보내기" }).click();
-    check(`R9g. ${mode}: specific guidance`, await appears(chat.getByText(text).first()));
-    check(`R9g. ${mode}: input preserved`, (await chat.getByLabel("메시지").inputValue()) === `${mode} 질문`);
-    check(
-      `R9g. ${mode}: definitive (no same-key resend, nothing stored)`,
-      (await chat.getByRole("button", { name: "다시 보내기" }).count()) === 0 && !(await pendingSends()).includes(`${mode} 질문`)
-    );
-    check(`R9g. ${mode}: status rechecked -> send locked`, await appears(chat.getByText("연결 안 됨")));
-  }
-  check("R9g. rate limit reason shown in status", await appears(chat.getByText("provider_rate_limited")));
-  // 계약에 없는 codex_* 503은 결과 불명: 같은 key·본문 보관, "다시 보내기" 제공, 새로고침 뒤 입력 복구(리뷰 F7-1)
-  {
-    await setMock("codex=unknown_code");
-    await page.reload();
-    await chat.getByLabel("메시지").waitFor();
-    const keys = [];
-    await page.route("**/api/research/sessions/*/messages", async (route) => {
-      keys.push(route.request().headers()["idempotency-key"]);
-      return route.continue();
-    });
-    await chat.getByLabel("메시지").fill("미지 코드 질문");
-    await chat.getByRole("button", { name: "보내기" }).click();
-    check("R9g. unknown codex_* 503 -> same-request retry offered", await appears(chat.getByRole("button", { name: "다시 보내기" })));
-    await page.reload();
-    await chat.getByLabel("메시지").waitFor();
-    check("R9g. unknown codex_* 503 -> input restored after reload", (await chat.getByLabel("메시지").inputValue()) === "미지 코드 질문");
-    await setMock("codex=fixture");
-    await chat.getByRole("button", { name: "다시 보내기" }).click();
-    await chat.getByRole("button", { name: "보내기", exact: true }).waitFor();
-    check("R9g. retry after unknown code reused original key", keys.length === 2 && keys[0] === keys[1], JSON.stringify(keys.map((k) => k.slice(0, 8))));
-    await page.unroute("**/api/research/sessions/*/messages");
-    await chat.getByText("모의 응답: 미지 코드 질문").waitFor({ timeout: 15000 });
-    await chat.getByLabel("메시지").and(chat.locator(":enabled")).waitFor({ timeout: 15000 });
-  }
-  await setMock("codex=mismatch");
-  await page.reload();
-  await chat.getByLabel("메시지").waitFor();
-  const answersBefore = await chat.getByText("모의 응답:").count();
-  await chat.getByLabel("메시지").fill("모델 불일치 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  check(
-    "R9g. model mismatch -> explicit model failure, no auto switch",
-    (await appears(chat.getByText("마지막 요청이 실패했습니다"))) && (await appears(chat.getByText("고정된 모델을 사용할 수 없")))
-  );
-  check("R9g. raw provider text not shown", !(await chat.innerText()).includes("gpt-other"));
-  const mm = chat.locator("li[data-role=user]", { hasText: "모델 불일치 질문" });
-  check("R9g. mismatched turn items badged as not a normal response", await appears(mm.getByText("정상 응답 아님")));
-  check("R9g. mismatched tool call badged", await appears(chat.locator('li[data-tool-name="research_document_save"]').filter({ hasText: "정상 응답 아님" })));
-  check("R9g. no assistant answer shown for mismatched turn", (await chat.getByText("모의 응답:").count()) === answersBefore);
-  // 차단은 계정 runner 단위로 지속: turn 실패 뒤 상태를 다시 읽어 보내기 잠금, 입력 유지, 새 대화 안내 없음
-  // (서버 선접수 거절 자체는 위 model_unavailable 반복에서 확인)
-  await chat.getByLabel("메시지").fill("차단 뒤 질문");
-  check("R9g. follow-up locked while runner blocked (status rechecked after failed turn)", (await appears(chat.getByText("연결 안 됨"))) && (await chat.getByRole("button", { name: "보내기" }).isDisabled()));
-  check("R9g. follow-up input kept", (await chat.getByLabel("메시지").inputValue()) === "차단 뒤 질문");
-  check("R9g. no 'start a new conversation' workaround suggested", !(await chat.innerText()).includes("새 대화를 시작"));
-  await page.reload();
-  check("R9g. status explains operator confirmation", await appears(chat.getByText("model_unavailable")));
-  // 이전 정상 이력은 그대로(일괄 실패 처리하지 않음)
-  check("R9g. earlier normal answers kept", (await chat.getByText("모의 응답:").count()) === answersBefore);
-  await setMock("codex=fixture");
-  await page.reload();
-  await chat.getByLabel("메시지").waitFor();
-  await chat.getByLabel("메시지").fill("");
-}
-
-// R9h. 접수(202) 뒤 실행 중 인증 실패(back access-only 계약): 만료 → codex_auth_expired, 외부 갱신 요구 → codex_auth_revoked.
-//      provider 원문 비노출, 입력은 기록 여부대로 표시, 자동 재실행 없음, 상태 재확인으로 잠금, 운영자 재공급 뒤 같은 대화에서 이어짐
-{
-  for (const [mode, text, recorded] of [
-    ["midturn_expired", "서버 인증 만료", false],
-    ["midturn_revoked", "서버 인증 해제", true],
-  ]) {
-    await setMock("codex=fixture");
-    await page.reload();
-    await chat.getByLabel("메시지").waitFor();
-    const before = await chat.locator("ol > li").count();
-    const posts = [];
-    await page.route("**/api/research/sessions/*/messages", async (route) => {
-      posts.push(route.request().headers()["idempotency-key"]);
-      return route.continue();
-    });
-    await setMock(`codex=${mode}`);
-    await chat.getByLabel("메시지").fill(`${mode} 질문`);
-    await chat.getByRole("button", { name: "보내기" }).click();
-    check(`R9h. ${mode}: failed turn explained`, (await appears(chat.getByText("마지막 요청이 실패했습니다"))) && (await appears(chat.getByText(text).first())));
-    check(`R9h. ${mode}: provider text not shown`, !(await chat.innerText()).includes("acct_secret") && !(await chat.innerText()).includes("token_expired"));
-    const item = chat.locator("li[data-role=user]", { hasText: `${mode} 질문` });
-    check(
-      `R9h. ${mode}: input shown as ${recorded ? "Codex record" : "unrecorded platform input"}`,
-      (await item.count()) === 1 && (await item.getByText("미기록 입력").count()) === (recorded ? 0 : 1)
-    );
-    check(`R9h. ${mode}: status rechecked -> send locked`, await appears(chat.getByText("연결 안 됨")));
-    await page.waitForTimeout(500);
-    check(`R9h. ${mode}: no automatic resend`, posts.length === 1, String(posts.length));
-    await page.unroute("**/api/research/sessions/*/messages");
-    // 운영자 재공급(같은 계정) 뒤: 상태 재확인 → 같은 대화에 새 메시지
-    await setMock("codex=fixture");
-    await recheckConnection();
-    await chat.getByText("테스트 연결").waitFor();
-    await chat.getByLabel("메시지").fill(`${mode} 재개 질문`);
-    await chat.getByRole("button", { name: "보내기" }).click();
-    check(`R9h. ${mode}: same conversation continues after resupply`, await appears(chat.getByText(`모의 응답: ${mode} 재개 질문`), 15000));
-    check(`R9h. ${mode}: earlier items kept`, (await chat.locator("ol > li").count()) >= before + 3);
-    await chat.getByLabel("메시지").and(chat.locator(":enabled")).waitFor({ timeout: 15000 });
-  }
-}
-
-// R9w. 시험 창: 접수 종료 시각·남은 횟수 표시, 종료 시각이 지나면 화면을 그대로 둔 채 상태 재확인 → 잠금
-{
-  await setMock("codex=fixture&window=10&remaining=2");
-  await page.reload();
-  await chat.getByLabel("메시지").waitFor();
-  check("R9w. access window end shown", await appears(chat.getByText(/기한: .+까지/)));
-  check("R9w. remaining admissions shown", await appears(chat.getByText("남은 요청: 2")));
-  await chat.getByLabel("메시지").fill("창 안 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: 창 안 질문").waitFor({ timeout: 15000 });
-  check("R9w. remaining admissions refreshed after turn", await appears(chat.getByText("남은 요청: 1")));
-  await chat.getByLabel("메시지").fill("창 끝난 뒤 질문");
-  check("R9w. window end -> locked without reload", await appears(chat.getByText("연결 안 됨"), 15000));
-  check("R9w. expired reason shown", await appears(chat.getByText("auth_expired")));
-  check("R9w. input kept after window end", (await chat.getByLabel("메시지").inputValue()) === "창 끝난 뒤 질문");
-  await setMock("codex=fixture&window=&remaining=");
-  await recheckConnection();
-  await chat.getByText("테스트 연결").waitFor();
-  await chat.getByLabel("메시지").fill("");
-}
-
-// R9x. 브라우저 시계가 서버보다 빠른 경우(리뷰 ACCESS-UI-R1): 기한 재확인이 일찍 '이용 가능'으로 끝나도
-//      간격을 늘려 다시 물어 서버가 만료를 알리면 잠근다. 상태 조회만 하고 전송은 하지 않는다.
-{
-  const sk = await context.newPage();
-  sk.on("console", (m) => {
-    if (m.type() === "error" && !/Failed to load resource/.test(m.text())) consoleErrors.push(`[skew] ${m.text()}`);
-  });
-  await sk.addInitScript(() => {
-    const real = Date.now;
-    Date.now = () => real() + 60000;
-  });
-  const reads = [];
-  const posts = [];
-  // 화면이 기한을 보인 뒤 첫 재확인은 "아직 이용 가능"(마지막 응답 그대로)으로 고정한다. 느린 환경에서 첫 재확인이
-  // 이미 서버 만료 뒤에 도착해 이른 응답 경로를 건너뛰지 않게 한다(리뷰 c0815aa 질문). 이후 조회는 실제 모의 응답.
-  // 각 조회의 시각(모의 기한 설정 기준 초)과 응답(ok/expired, 고정 응답은 *)을 남겨 실패 시 원인을 구분한다.
-  let armed = false;
-  let lastBody = null;
-  let forced = 0;
-  let t0 = 0;
-  const trace = () => reads.map((r) => `${(r.at / 1000).toFixed(1)}s:${r.available ? "ok" : "expired"}${r.forced ? "*" : ""}`).join(" ");
-  await sk.route("**/api/research/codex/status", async (route) => {
-    const res = await route.fetch();
-    const body = await res.json();
-    if (armed && forced === 0 && lastBody?.available === true) {
-      forced++;
-      reads.push({ at: Date.now() - t0, available: true, forced: true });
-      return route.fulfill({ response: res, json: lastBody });
-    }
-    reads.push({ at: Date.now() - t0, available: body.available === true });
-    lastBody = body;
-    return route.fulfill({ response: res, json: body });
-  });
-  await sk.route("**/api/research/sessions/*/messages", async (route) => {
-    posts.push(1);
-    return route.continue();
-  });
-  t0 = Date.now();
-  await setMock("codex=fixture&window=8");
-  await sk.goto(sessionUrl);
-  const sm = sk.locator("#chat-panel");
-  await sm.getByText(/기한:/).waitFor();
-  armed = true;
-  const readsBefore = reads.length;
-  await sm.getByLabel("메시지").fill("시계 차이 질문");
-  check("R9x. clock ahead: locked once server reports expiry", await appears(sm.getByText("연결 안 됨"), 40000), trace());
-  check("R9x. clock ahead: early recheck answered available (setup)", forced === 1, trace());
-  check("R9x. clock ahead: rechecked again after early answer", reads.length - readsBefore >= 2 && reads.at(-1)?.available === false, trace());
-  check("R9x. clock ahead: no send, draft kept", posts.length === 0 && (await sm.getByLabel("메시지").inputValue()) === "시계 차이 질문");
-  await sk.close();
-}
-
-// R9y. 기한 재확인이 일시 실패해도(네트워크) 마지막 상태를 표시한 채 다시 물어, 회복 뒤 만료를 반영해 잠근다.
-{
-  await setMock("codex=fixture&window=4");
-  await page.goto(sessionUrl);
-  await chat.getByText(/기한:/).waitFor();
-  let failing = true;
-  let aborted = 0;
-  await page.route("**/api/research/codex/status", async (route) => {
-    if (failing) {
-      aborted++;
-      return route.abort();
-    }
-    return route.continue();
-  });
-  await chat.getByLabel("메시지").fill("조회 실패 질문");
-  check("R9y. failed expiry recheck shown, last status kept", await appears(chat.getByText("연결 확인 실패"), 20000));
-  check("R9y. not locked from a failed read alone", !(await chat.getByRole("button", { name: "보내기" }).isDisabled()));
-  await page.waitForTimeout(8000);
-  failing = false;
-  check("R9y. recheck retried after failure", aborted >= 2, String(aborted));
-  check("R9y. locked after reads recover", await appears(chat.getByText("연결 안 됨"), 40000));
-  check("R9y. draft kept", (await chat.getByLabel("메시지").inputValue()) === "조회 실패 질문");
-  await page.unroute("**/api/research/codex/status");
-  await setMock("codex=fixture&window=&remaining=");
-  await recheckConnection();
-  await chat.getByText("테스트 연결").waitFor();
-  await chat.getByLabel("메시지").fill("");
-}
-
-// R12. 메시지 응답 유실 → polling으로 서버 version 변경 → 같은 내용 재전송: 모델 turn 중복 없음
-const userMessages = (t) => chat.locator("li[data-role=user]", { hasText: t });
-async function dropFirstMessagePost() {
-  let dropped = false;
-  await page.route("**/api/research/sessions/*/messages", async (route) => {
-    if (!dropped) {
-      dropped = true;
-      await route.fetch();
-      return route.abort();
-    }
-    return route.continue();
-  });
-}
-{
-  await page.goto(sessionUrl);
-  await chat.getByLabel("메시지").waitFor();
-  await dropFirstMessagePost();
-  await chat.getByLabel("메시지").fill("중복 방지 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  check("R12. lost send -> uncertain notice", await appears(chat.getByText("전송 결과를 확인하세요.")));
-  check("R12. turn completed on server meanwhile", await appears(chat.getByText("모의 응답: 중복 방지 질문"), 15000));
-  await chat.getByRole("button", { name: "다시 보내기" }).click();
-  await chat.getByRole("button", { name: "보내기", exact: true }).waitFor();
-  await page.waitForTimeout(3500);
-  await page.reload();
-  await chat.getByText("모의 응답: 중복 방지 질문").first().waitFor();
-  check("R12. exactly one user message after retry", (await userMessages("중복 방지 질문").count()) === 1, String(await userMessages("중복 방지 질문").count()));
-  const sends = (await mockCalls()).filter((c) => c.method === "POST" && c.path.endsWith("/messages")).slice(-2);
-  check("R12. retry reused same Idempotency-Key", sends.length === 2 && sends[0].idempotencyKey === sends[1].idempotencyKey);
-  await page.unroute("**/api/research/sessions/*/messages");
-}
-{
-  // R12b. 응답 유실 후 페이지 재접속: 입력과 key가 복구되어 같은 요청으로 재전송
-  await dropFirstMessagePost();
-  await chat.getByLabel("메시지").fill("재접속 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("전송 결과를 확인하세요.").waitFor();
-  await page.unroute("**/api/research/sessions/*/messages");
-  await page.reload();
-  await chat.getByLabel("메시지").waitFor();
-  await appears(chat.getByText("모의 응답: 재접속 질문"), 15000);
-  check("R12b. pending text restored after reload", (await chat.getByLabel("메시지").inputValue()) === "재접속 질문");
-  await chat.getByRole("button", { name: "다시 보내기" }).click();
-  await chat.getByRole("button", { name: "보내기", exact: true }).waitFor();
-  await page.waitForTimeout(3500);
-  await page.reload();
-  await chat.getByText("모의 응답: 재접속 질문").first().waitFor();
-  check("R12b. no duplicate turn after reconnect", (await userMessages("재접속 질문").count()) === 1, String(await userMessages("재접속 질문").count()));
-  const store = await pendingSends();
-  check("R12b. pending send cleared after confirmation", store === "{}", store);
-}
-
-// R12c~e. 인증 오류는 이전 전송의 미처리를 증명하지 않는다: 보관 유지 → 같은 계정 재시도는 replay
-// 결과 미확인 변경 요청 보관분 전체(대화창 상태·작성 중 입력 제외). 작성 중 입력은 별도로 남으므로 섞지 않는다.
-const pendingStore = () =>
-  page.evaluate(() =>
-    JSON.stringify(Object.fromEntries(Object.entries(sessionStorage).filter(([k]) => !k.endsWith(":chat-ui") && !k.includes(":chat-draft:"))))
-  );
-const fullStore = () => page.evaluate(() => JSON.stringify({ ...sessionStorage }));
-async function makeUnconfirmedSend(text) {
-  await dropFirstMessagePost();
-  await chat.getByLabel("메시지").fill(text);
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("전송 결과를 확인하세요.").waitFor();
-  await page.unroute("**/api/research/sessions/*/messages");
-  await chat.getByText(`모의 응답: ${text}`).first().waitFor({ timeout: 15000 });
-}
-async function confirmSingleTurn(label, text) {
-  await chat.getByRole("button", { name: "다시 보내기" }).click();
-  await chat.getByRole("button", { name: "보내기", exact: true }).waitFor();
-  await page.waitForTimeout(3500);
-  await page.reload();
-  await chat.getByText(`모의 응답: ${text}`).first().waitFor();
-  check(`${label}: exactly one user message`, (await userMessages(text).count()) === 1, String(await userMessages(text).count()));
-}
-{
-  // R12c. 재시도가 CSRF 403으로 거절돼도 보관 유지
-  await makeUnconfirmedSend("CSRF 질문");
-  await setMock("csrf=reject");
-  await chat.getByRole("button", { name: "다시 보내기" }).click();
-  check("R12c. csrf_invalid shown", await appears(chat.getByText("요청을 확인하지 못했습니다")));
-  check("R12c. unconfirmed send kept after 403", (await pendingStore()).includes("CSRF 질문"));
-  check("R12c. still offers same-request retry", await appears(chat.getByRole("button", { name: "다시 보내기" })));
-  await setMock("csrf=normal");
-  await confirmSingleTurn("R12c. retry after csrf recovery", "CSRF 질문");
-}
-{
-  // R12d. 재시도가 401(session 만료)이어도 보관 유지 → 같은 계정 재로그인 후 같은 key로 replay
-  await makeUnconfirmedSend("만료 질문");
-  await setMock("expire=1");
-  await chat.getByRole("button", { name: "다시 보내기" }).click();
-  check("R12d. expired session -> login required", await appears(chat.getByText("로그인이 필요합니다")));
-  check("R12d. unconfirmed send kept after 401", (await pendingStore()).includes("만료 질문"));
-  await setMock("reuse=1");
-  await login(page);
-  await page.goto(sessionUrl);
-  await chat.getByLabel("메시지").waitFor();
-  check("R12d. same account restores pending text", (await chat.getByLabel("메시지").inputValue()) === "만료 질문");
-  await confirmSingleTurn("R12d. retry after re-login", "만료 질문");
-}
-{
-  // R12e. 명시적 로그아웃은 미확인 전송(입력 포함)을 지운다
-  await makeUnconfirmedSend("로그아웃 질문");
-  { const m = page.locator("header").getByRole("button", { name: /계정 메뉴/ }).first(); if ((await m.getAttribute("aria-expanded")) !== "true") await m.click(); }
-  await page.locator("header").getByRole("button", { name: "로그아웃", exact: true }).first().click();
-  await page.locator("header").getByRole("link", { name: "GitHub 로그인" }).first().waitFor();
-  check("R12e. logout clears unconfirmed sends, drafts and chat state", (await fullStore()) === "{}", await fullStore());
-  await login(page); // reuse=1: 같은 계정으로 이후 단계 계속
-  await setMock("reuse=0");
-}
-
-// R22. #9 공통 대화창(모의 API): 모든 페이지 진입점, 열고 닫기·포커스, 페이지 이동 뒤 대화·입력 유지,
-//      페이지 범위 송신·표시·거부 도구, 실행 중 이동, 재전송 범위 고정, 자원 없음 404, 단일 polling, 모바일, 비로그인.
-//      실제 모델·도구·서버 권한 검증이 아니다(서버 거부는 back 검사와 실제 시험에서 따로 확인).
-{
-  await setMock("codex=fixture&window=&remaining=");
-  const dock = page.getByRole("button", { name: "대화창 열기" });
-  const header = page.locator("header");
-  for (const path of ["/", "/posts/", "/status/", "/public/", "/research/?tab=materials"]) {
-    await page.goto(U(path));
-    if (await chat.isVisible()) await chat.getByRole("button", { name: "대화창 닫기" }).click();
-    const box = (await appears(dock)) ? await dock.boundingBox() : null;
-    check(`R22. dock button on ${path} (>=44px)`, !!box && box.width >= 44 && box.height >= 44, JSON.stringify(box));
-  }
-  await dock.click();
-  await chat.getByRole("heading", { name: "대화", exact: true }).waitFor();
-  check("R22. open moves focus into panel", await page.evaluate(() => document.activeElement?.id === "chat-panel-title"));
-  check("R22. desktop panel is non-modal", (await chat.getAttribute("role")) === "complementary" && (await chat.getAttribute("aria-modal")) === null);
-  check("R22. desktop page padded so panel does not cover content", await page.evaluate(() => getComputedStyle(document.body).paddingRight === "416px"));
-  await page.keyboard.press("Escape");
-  await dock.waitFor();
-  check("R22. Esc closes and returns focus to button", await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "대화창 열기"));
-  check("R22. padding removed after close", await page.evaluate(() => getComputedStyle(document.body).paddingRight === "0px"));
-
-  // 대화 선택·입력 → 닫기 → 클라이언트 이동 → 다시 열기 / 새로고침
-  await dock.click();
-  await chat.getByRole("link", { name: /세션 1/ }).click();
-  await chat.getByLabel("메시지").waitFor();
-  check("R22. list click opens conversation in panel without navigation", page.url().includes("/research/") && !page.url().includes("/research/session/"));
-  await chat.getByLabel("메시지").fill("이동 중 초안");
-  await chat.getByRole("button", { name: "대화창 닫기" }).click();
-  await header.getByRole("link", { name: "글 목록" }).first().click();
-  await page.waitForURL(/\/posts\/$/);
-  await dock.click();
-  check("R22. draft kept across close + client navigation", (await chat.getByLabel("메시지").inputValue()) === "이동 중 초안");
-  await page.reload();
-  await chat.getByLabel("메시지").waitFor();
-  check("R22. open state and draft kept after reload", (await chat.getByLabel("메시지").inputValue()) === "이동 중 초안");
-
-  const bodies = [];
-  await page.route("**/api/research/sessions/*/messages", async (route) => {
-    bodies.push(route.request().postDataJSON());
-    return route.continue();
-  });
-  const lastTool = () => chat.locator('li[data-tool-name="research_list"]').last();
-  // #94·#119 R1: 범위는 입력창 옆 이름(다음 질문 범위: …)으로만 보인다. 할 수 있는 일을 풀어 쓴 문구는 본문에도 도움말(title)에도 없다.
-  const noScopeHelp = async () =>
-    (await chat.locator("form p[title], li[data-role=user] span[title]").count()) === 0 &&
-    (await chat.getByText(/할 수 있습니다\. 공개·발행은|웹 검색·명령 실행/).count()) === 0;
-  // general 페이지: #14부터 소유자 도구 전부(화면은 참고일 뿐)
-  check("R22. general page hint shown", await appears(chat.getByText("보고 있는 화면: 일반")));
-  check("R22. general: scope shown by name only, no tool wording or tooltip (#119 R1)", (await appears(chat.getByText("보고 있는 화면: 일반"))) && (await noScopeHelp()));
-  check("R22. no hint text under the input (#94)", (await chat.getByText("이전 대화 내용은 이 대화에 계속 이어집니다.").count()) === 0);
-  await chat.getByLabel("메시지").fill("일반 페이지 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: 일반 페이지 질문").waitFor({ timeout: 15000 });
-  check("R22. general page sends kind general", JSON.stringify(bodies.at(-1)?.page) === '{"kind":"general"}', JSON.stringify(bodies.at(-1)));
-  check("R22. general: draft cleared after success", (await chat.getByLabel("메시지").inputValue()) === "");
-  check("R22. general: owner tool completed", await appears(lastTool().getByText("도구 실행함", { exact: true })));
-
-  // 자료 목록(작업 공간): research_list 허용
-  await page.goto(U("/research/?tab=materials"));
-  await chat.getByLabel("메시지").waitFor();
-  check("R22. workspace hint shown", await appears(chat.getByText("보고 있는 화면: 내 자료")));
-  await chat.getByLabel("메시지").fill("자료 목록 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: 자료 목록 질문").waitFor({ timeout: 15000 });
-  check("R22. workspace sends material_workspace", JSON.stringify(bodies.at(-1)?.page) === '{"kind":"material_workspace"}', JSON.stringify(bodies.at(-1)?.page));
-  check("R22. workspace: allowed tool completed", await appears(lastTool().getByText("도구 실행함", { exact: true })));
-
-  // 자료 상세: 보낸 뒤 바로 다른 페이지로 이동해도 접수 범위는 그대로
-  const materialId = /* #119 B2 경로형 */ new URL(materialAUrl).pathname.split("/").filter(Boolean).pop();
-  await page.goto(materialAUrl);
-  await chat.getByLabel("메시지").waitFor();
-  check("R22. material page hint shown", await appears(chat.getByText("보고 있는 화면: 이 자료")));
-  await chat.getByLabel("메시지").fill("자료 페이지 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("응답하는 중입니다.").waitFor();
-  await header.getByRole("link", { name: "홈" }).first().click();
-  await page.waitForURL(U("/"));
-  await chat.getByText("모의 응답: 자료 페이지 질문").waitFor({ timeout: 15000 });
-  check("R22. material page sends material + id", bodies.at(-1)?.page?.kind === "material" && bodies.at(-1)?.page?.resourceId === materialId, JSON.stringify(bodies.at(-1)?.page));
-  check("R22. navigation during run: sent page stays material", await appears(chat.locator("li[data-role=user]", { hasText: "자료 페이지 질문" }).getByText(/보낸 화면: 이 자료/)));
-  check("R22. next hint follows current page", await appears(chat.getByText("보고 있는 화면: 일반")));
-  check("R22. material page: list tool not limited by page", await appears(lastTool().getByText("도구 실행함", { exact: true })));
-
-  // 공개 글: 유일한 도구 경계. 소유자 도구 호출은 서버가 거부한다.
-  const pub22 = await api.send("POST", "/research/documents", { title: "범위 공개 글", content: "공개 본문" });
-  const pv22 = await api.get(`/research/documents/${pub22.body.id}/publication-preview`);
-  const pubd22 = await api.send("POST", `/research/documents/${pub22.body.id}/publications`, {
-    versionId: pv22.versionId,
-    expectedVersion: pv22.expectedVersion,
-    previewToken: pv22.previewToken,
-  });
-  check("R22. setup: publication", pubd22.status === 201, String(pubd22.status));
-  await page.goto(U(`/public/document/${pub22.body.id}/`));
-  await chat.getByLabel("메시지").waitFor();
-  check("R22. public document scope shown", await appears(chat.getByText("다음 질문 범위: 이 공개 글")));
-  check("R22. public: scope shown by name only, no tool wording or tooltip (#119 R1)", await noScopeHelp());
-  await chat.getByLabel("메시지").fill("공개 글 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: 공개 글 질문").waitFor({ timeout: 15000 });
-  check("R22. public: sent scope badge", await appears(chat.locator("li[data-role=user]", { hasText: "공개 글 질문" }).getByText(/보낸 범위: 이 공개 글/)));
-  check("R22. public: owner tool rejected", await appears(lastTool().getByText("거부됨")));
-  await lastTool().getByRole("button").click();
-  check("R22. public: rejection wording", await appears(lastTool().getByText("허용되지 않는 도구라 서버가 실행하지 않았습니다", { exact: false })));
-
-  // #104: 접힌 도구는 상태만, 펼친 뒤에만 명령/출력/시간/경로를 표시한다.
-  const shellItem = () => chat.locator('li[data-tool-name="shell"]').last();
-  const patchItem = () => chat.locator('li[data-tool-name="apply_patch"]').last();
-  const ask = async (text) => {
-    await chat.getByLabel("메시지").fill(text);
-    await chat.getByRole("button", { name: "보내기" }).click();
-    await chat.getByText(`모의 응답: ${text}`).waitFor({ timeout: 15000 });
-  };
-  await ask("/fixture/shell-ok 공개");
-  check("R22s. public command visibly refused while details stay hidden", await appears(shellItem().getByRole("button", { name: "명령 거부됨", exact: true })) && (await shellItem().locator("pre").count()) === 0);
-  await shellItem().getByRole("button").click();
-  check("R22s. expanded refusal explains scope", await appears(shellItem().getByText("명령을 실행할 수 없어 서버가 실행하지 않았습니다", { exact: false })));
-  await page.goto(U("/"));
-  await chat.getByLabel("메시지").waitFor();
-  await ask("/fixture/shell-ok 홈");
-  check("R22s. completed summary hides command and output", await appears(shellItem().getByRole("button", { name: "명령 실행함", exact: true })) && (await shellItem().locator("pre").count()) === 0 && !(await shellItem().innerText()).includes("fixture-ok"));
-  await shellItem().getByRole("button").click();
-  check("R22s. expanded command/cwd/exit/stdout retained", await appears(shellItem().locator("pre", { hasText: "fixture-ok --run" })) && await appears(shellItem().getByText("작업 공간 notes", { exact: false })) && await appears(shellItem().getByText("종료 코드 0")) && await appears(shellItem().locator("pre", { hasText: "shell fixture output" })));
-  await ask("/fixture/shell-fail");
-  check("R22s. command failure is visible while collapsed", await appears(shellItem().getByRole("button", { name: "명령 실패", exact: true })));
-  await shellItem().getByRole("button").click();
-  check("R22s. expanded failure retains exit/stderr", await appears(shellItem().getByText("종료 코드 2로 끝났습니다", { exact: false })) && await appears(shellItem().locator("pre", { hasText: "No such file or directory" })));
-  await ask("/fixture/shell-timeout");
-  check("R22s. timeout remains visible while collapsed", await appears(shellItem().getByRole("button", { name: "명령 시간 초과", exact: true })));
-  await shellItem().getByRole("button").click();
-  check("R22s. expanded timeout retains limit and truncation", await appears(shellItem().getByText("시간 상한(30초)을 넘어 명령을 멈췄습니다", { exact: false })) && await appears(shellItem().getByText("출력 일부만 저장됐습니다.")));
-  await ask("/fixture/shell-busy");
-  check("R22s. busy is visibly rejected", await appears(shellItem().getByRole("button", { name: "명령 거부됨", exact: true })));
-  await shellItem().getByRole("button").click();
-  check("R22s. expanded busy reason retained", await appears(shellItem().getByText("한 번에 하나씩", { exact: false })));
-  await ask("/fixture/shell-cancel");
-  await shellItem().getByRole("button").click();
-  check("R22s. cancel makes no resource guess", await appears(shellItem().getByText("중간에 취소되었습니다", { exact: false })) && !/메모리|CPU|자원/.test(await shellItem().innerText()));
-  await ask("/fixture/native-ok");
-  check("R22n. native command hidden while collapsed", await appears(shellItem().getByRole("button", { name: "명령 실행함", exact: true })) && !(await shellItem().innerText()).includes("native-ok"));
-  await shellItem().getByRole("button").click();
-  check("R22n. expanded combined output/duration retained", await appears(shellItem().getByText("출력 (표준 출력·오류 합침)")) && await appears(shellItem().locator("pre", { hasText: "native stderr line" })) && await appears(shellItem().getByText("실행 시간 1.5초")) && (await shellItem().getByText("오류 출력").count()) === 0);
-  await ask("/fixture/native-empty");
-  await shellItem().getByRole("button").click();
-  check("R22n. expanded empty output is readable", await appears(shellItem().getByText("출력이 없습니다.")) && !/combinedOutput/.test(await shellItem().innerText()));
-  await ask("/fixture/native-declined");
-  check("R22n. native refusal remains visible", await appears(shellItem().getByRole("button", { name: "명령 거부됨", exact: true })));
-  await shellItem().getByRole("button").click();
-  check("R22n. expanded native authorization reason retained", await appears(shellItem().getByText("권한 확인에서 거부되어 서버가 이 명령을 실행하지 않았습니다", { exact: false })));
-  await ask("/fixture/native-patch");
-  check("R22n. patch summary hides paths/diff", await appears(patchItem().getByRole("button", { name: "파일 변경함", exact: true })) && !(await patchItem().innerText()).includes("notes/") && (await patchItem().locator("pre").count()) === 0);
-  await patchItem().getByRole("button").click();
-  check("R22n. expanded patch retains kind/rename/diff", await appears(patchItem().getByText("이름 바꿈", { exact: false })) && await appears(patchItem().getByText("notes/new-name.md", { exact: false })) && await appears(patchItem().locator("pre", { hasText: "+native patch line" })));
-  await ask("/fixture/native-patchfail");
-  check("R22n. patch failure visible while collapsed", await appears(patchItem().getByRole("button", { name: "파일 변경 실패", exact: true })));
-  await patchItem().getByRole("button").click();
-  check("R22n. expanded patch failure reason retained", await appears(patchItem().getByText("파일 변경을 적용하지 못했습니다", { exact: false })));
-  await page.unroute("**/api/research/sessions/*/messages");
-
-  // 기존 대화 링크: 대화창에서 열고 입력창·polling은 하나
-  const sid = new URL(sessionUrl).searchParams.get("id");
-  await page.goto(sessionUrl);
-  await chat.getByLabel("메시지").waitFor();
-  check(
-    "R22. legacy session link opens it in panel, single composer",
-    (await page.locator('textarea[aria-label="메시지"]').count()) === 1 && (await appears(main.getByText("이 대화를 대화창에서 열었습니다")))
-  );
-  let polls = 0;
-  const onReq = (r) => {
-    if (r.method() === "GET" && new URL(r.url()).pathname.endsWith(`/research/sessions/${sid}`)) polls++;
-  };
-  page.on("request", onReq);
-  await chat.getByLabel("메시지").fill("폴링 확인 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: 폴링 확인 질문").waitFor({ timeout: 15000 });
-  page.off("request", onReq);
-  check("R22. single poller for the running conversation", polls >= 1 && polls <= 4, String(polls));
-
-  // 결과 불명 재전송: 다른 페이지로 옮겨도 처음 key·body(page 포함)를 그대로 보낸다
-  await page.goto(materialAUrl);
-  await chat.getByLabel("메시지").waitFor();
-  const sent = [];
-  let dropped = false;
-  await page.route("**/api/research/sessions/*/messages", async (route) => {
-    sent.push({ key: route.request().headers()["idempotency-key"], body: route.request().postDataJSON() });
-    if (!dropped) {
-      dropped = true;
-      await route.fetch();
-      return route.abort();
-    }
-    return route.continue();
-  });
-  await chat.getByLabel("메시지").fill("범위 고정 재전송");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("전송 결과를 확인하세요.").waitFor();
-  await chat.getByText("모의 응답: 범위 고정 재전송").first().waitFor({ timeout: 15000 });
-  // #119 D4: 서비스 상태는 계정 메뉴 안에 있다(클라이언트 이동 유지)
-  { const m = header.getByRole("button", { name: /계정 메뉴/ }).first(); if ((await m.getAttribute("aria-expanded")) !== "true") await m.click(); }
-  await header.getByRole("link", { name: "서비스 상태" }).first().click();
-  await page.waitForURL(/\/status\/$/);
-  check("R22. retry notice: original page is used", await appears(chat.getByText("처음 보낸 화면(이 자료) 기준으로 처리됩니다", { exact: false })));
-  await chat.getByRole("button", { name: "다시 보내기" }).click();
-  await chat.getByRole("button", { name: "보내기", exact: true }).waitFor();
-  check(
-    "R22. retry after navigation reuses original key and body",
-    sent.length === 2 && sent[0].key === sent[1].key && JSON.stringify(sent[0].body) === JSON.stringify(sent[1].body) && sent[1].body.page?.kind === "material",
-    JSON.stringify(sent.map((x) => x.body.page))
-  );
-  await page.unroute("**/api/research/sessions/*/messages");
-
-  // 확인할 수 없는 자원(없음·타인·보관): 접수 전 404, general로 낮추지 않음, 입력 유지
-  await page.goto(U(`/research/material/${crypto.randomUUID()}/`));
-  await chat.getByLabel("메시지").waitFor();
-  await chat.getByLabel("메시지").fill("없는 자료 질문");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  check("R22. unknown resource -> not found before admission", await appears(chat.getByText("메시지를 보내지 못했습니다.")));
-  check("R22. input kept after 404", (await chat.getByLabel("메시지").inputValue()) === "없는 자료 질문");
-  check("R22. 404 send not recorded as a message", (await chat.locator("li[data-role=user]", { hasText: "없는 자료 질문" }).count()) === 0);
-  await chat.getByLabel("메시지").fill("");
-
-  // 작은 화면: 전체 화면 dialog, 뒤 페이지 조작 불가, 44px 이상, 키보드(보이는 높이)에 맞춤
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(U("/posts/"));
-  await chat.getByLabel("메시지").waitFor();
-  check("R22. mobile panel is modal dialog", (await chat.getAttribute("role")) === "dialog" && (await chat.getAttribute("aria-modal")) === "true");
-  const pb = await chat.boundingBox();
-  check("R22. mobile panel fills viewport", !!pb && Math.round(pb.width) === 390 && Math.round(pb.height) === 844, JSON.stringify(pb));
-  check("R22. page behind is inert on mobile", await page.evaluate(() => document.querySelector("body > main")?.hasAttribute("inert") === true));
-  const small = [];
-  for (const name of ["대화창 닫기", "보내기", "← 대화 목록"]) {
-    const b = await chat.getByRole("button", { name, exact: true }).boundingBox();
-    if (!b || b.height < 44) small.push(`${name}:${b && Math.round(b.height)}`);
-  }
-  check("R22. mobile panel buttons >= 44px tall", small.length === 0, small.join(", "));
-  await page.setViewportSize({ width: 390, height: 500 });
-  await page.waitForTimeout(300);
-  const shrunk = await chat.boundingBox();
-  check("R22. panel follows visible height (keyboard)", !!shrunk && Math.round(shrunk.height) === 500, JSON.stringify(shrunk));
-  check("R22. composer reachable in shrunk panel", await chat.getByLabel("메시지").isVisible());
-  await page.setViewportSize({ width: 390, height: 844 });
-  await chat.getByRole("button", { name: "대화창 닫기" }).click();
-  check("R22. inert removed after close", await page.evaluate(() => !document.querySelector("body > main")?.hasAttribute("inert")));
-  await page.setViewportSize({ width: 1280, height: 800 });
-
-  // 비로그인: 버튼은 보이고 대화는 로그인 안내
-  const anon = await newPage();
-  await anon.page.goto(U("/posts/"));
-  const anonDock = anon.page.getByRole("button", { name: "대화창 열기" });
-  check("R22. dock shown to logged-out visitors", await appears(anonDock));
-  await anonDock.click();
-  check(
-    "R22. logged-out panel asks to log in, no composer",
-    (await appears(anon.page.locator("#chat-panel").getByText("로그인이 필요합니다"))) && (await anon.page.locator("#chat-panel textarea").count()) === 0
-  );
-  await anon.context.close();
-}
+// 결과를 확인하지 못한 변경 요청 보관소(sessionStorage) 전체
+const pendingStore = () => page.evaluate(() => JSON.stringify({ ...sessionStorage }));
 
 // R13. 좁은 화면: 가로 스크롤 없이 표시
 await page.setViewportSize({ width: 360, height: 800 });
 for (const [label, url] of [
   ["material", materialAUrl],
   ["document", docUrl],
-  ["session", sessionUrl],
   ["research list", U("/research/?tab=materials")],
 ]) {
   await page.goto(url);
@@ -1452,9 +757,6 @@ await page.setViewportSize({ width: 1280, height: 800 });
 
 // R14. 같은 브라우저에서 다른 계정으로 바뀌면 이전 계정의 개인 화면·미저장 입력을 버린다(리뷰 blocker)
 {
-  // 대화창에 A의 대화와 작성 중 입력을 열어 둔 채로 바꾼다.
-  await page.goto(sessionUrl);
-  await chat.getByLabel("메시지").fill("A의 대화창 초안");
   await page.goto(docUrl);
   await main.getByRole("button", { name: "내용 수정" }).click();
   await main.getByLabel("본문").fill("A의 미저장 초안");
@@ -1469,12 +771,6 @@ await page.setViewportSize({ width: 1280, height: 800 });
   check("R14. switched account sees not found", await appears(main.getByText("항목을 찾을 수 없습니다")));
   check("R14. previous account draft discarded", (await main.locator("textarea").count()) === 0 && !(await main.innerText()).includes("A의 미저장 초안"));
   check("R14. previous account title not shown", (await main.getByRole("heading", { name: "문서 D", exact: true }).count()) === 0);
-  const panelText = (await chat.count()) ? await chat.innerText() : "";
-  check(
-    "R14. chat panel drops previous account conversation and draft",
-    !panelText.includes("세션 1") && !panelText.includes("A의 대화창 초안") && (await page.locator('textarea[aria-label="메시지"]').count()) === 0,
-    panelText.slice(0, 120)
-  );
 }
 
 // R15. 일반 생성 요청: 응답 유실 → CSRF 403 → 정상 재시도, 같은 key·1건 생성(리뷰 major)
@@ -1584,96 +880,6 @@ let docEUrl;
   await setMock("as=");
 }
 
-// N1(#119): 새 대화는 첫 질문으로 만든다. 생성 응답을 잃고 새로고침해도 첫 질문 전체가 돌아오고(제목 60자가 아니다),
-// 같은 요청(같은 key)으로 생성 결과를 확인하면 대화창 입력에 전체 질문이 남는다. 제목은 첫 줄 60자다.
-{
-  const long = `첫 줄 질문입니다 ${"가".repeat(70)} 둘째 문장 ${"나".repeat(80)}`;
-  // 대화창의 대화 목록 화면에서 시작한다(열린 대화가 있으면 목록으로 돌아간다)
-  const openList = async () => {
-    await page.goto(U("/research/"));
-    if (await chat.isHidden()) await page.getByRole("button", { name: "대화창 열기" }).click();
-    const back = chat.getByRole("button", { name: "← 대화 목록" });
-    if (await back.isVisible().catch(() => false)) await back.click();
-    await chat.getByLabel("새 대화 제목").waitFor();
-  };
-  await openList();
-  await chat.getByLabel("새 대화 제목").fill(long);
-  let dropped = false;
-  const posts = [];
-  await page.route("**/api/research/sessions", async (route) => {
-    if (route.request().method() === "POST") posts.push(route.request().headers()["idempotency-key"]);
-    if (route.request().method() === "POST" && !dropped) {
-      dropped = true;
-      await route.fetch();
-      return route.abort();
-    }
-    return route.continue();
-  });
-  await chat.getByRole("button", { name: "새 대화", exact: true }).click();
-  await chat.getByText("서버에 연결할 수 없습니다").waitFor();
-  await page.reload();
-  await openList();
-  check("N1. lost create response: full first question restored after reload", (await chat.getByLabel("새 대화 제목").inputValue()) === long, String((await chat.getByLabel("새 대화 제목").inputValue()).length));
-  await chat.getByRole("button", { name: "새 대화", exact: true }).click();
-  await chat.getByLabel("메시지").waitFor({ timeout: 10000 });
-  await page.unroute("**/api/research/sessions");
-  check("N1. retried with the same Idempotency-Key", posts.length === 2 && posts[0] === posts[1], JSON.stringify(posts));
-  check("N1. composer holds the full first question", (await chat.getByLabel("메시지").inputValue()) === long);
-  // 이 대화의 입력 초안을 비워 둔다(뒤 R11 저장소 검사는 대화창 상태만 허용한다)
-  await chat.getByLabel("메시지").fill("");
-  const sessions = await (await page.request.get(U("/api/research/sessions"))).json();
-  const titles = sessions.items.map((x) => x.title);
-  check("N1. title is the first line (≤60 chars), one session created", titles.filter((t) => t.startsWith("첫 줄 질문입니다")).length === 1 && titles.some((t) => t.startsWith("첫 줄 질문입니다") && [...t].length <= 60 && t.endsWith("…")), JSON.stringify(titles.slice(0, 3)));
-}
-
-// R18. 공개 문서 페이지의 개인 대화 생성 폼: 복구된 개인 제목은 계정에 묶여, 같은 탭 계정 전환 시 버린다(리뷰 F3-1)
-{
-  await setMock("reuse=0&as=");
-  const pubDoc = await api.send("POST", "/research/documents", { title: "공개용 문서", content: "공개 본문" });
-  const pv = await api.get(`/research/documents/${pubDoc.body.id}/publication-preview`);
-  const pub = await api.send("POST", `/research/documents/${pubDoc.body.id}/publications`, {
-    versionId: pv.versionId,
-    expectedVersion: pv.expectedVersion,
-    previewToken: pv.previewToken,
-  });
-  check("setup. fixture publication", pub.status === 201, String(pub.status));
-  const pubUrl = U(`/public/document/${pubDoc.body.id}/`);
-  await page.goto(pubUrl);
-  await main.getByLabel("새 대화 제목").fill("A 개인 대화 제목");
-  let dropped18 = false;
-  await page.route("**/api/research/sessions", async (route) => {
-    if (route.request().method() === "POST" && !dropped18) {
-      dropped18 = true;
-      await route.fetch();
-      return route.abort();
-    }
-    return route.continue();
-  });
-  await main.getByRole("button", { name: "새 대화" }).click();
-  await main.getByText("서버에 연결할 수 없습니다").waitFor();
-  await page.unroute("**/api/research/sessions");
-  await page.reload();
-  await main.getByLabel("새 대화 제목").waitFor();
-  check("R18. same account restores private title", (await main.getByLabel("새 대화 제목").inputValue()) === "A 개인 대화 제목");
-  // 같은 browser context에서 다른 계정 cookie로 교체 → 저장 시 CSRF 403 → me 재조회
-  const tab2 = await context.newPage();
-  await tab2.goto(U("/api/auth/github/start"));
-  await tab2.waitForURL(U("/"));
-  await tab2.close();
-  await main.getByRole("button", { name: "새 대화" }).click();
-  // 계정이 바뀌면 입력칸이 새로 그려진다(이전 계정 입력 없음). 입력칸이 있는 상태에서 값이 바뀔 때까지 기다린다.
-  await page.waitForFunction(
-    () => {
-      const el = document.querySelector('main input[aria-label^="새 대화 제목"]');
-      return !!el && !el.value.includes("A 개인 대화 제목");
-    },
-    null,
-    { timeout: 10000 }
-  ).catch(() => {});
-  check("R18. other account does not see previous private title", !(await main.innerText()).includes("A 개인 대화 제목") && (await main.getByLabel("새 대화 제목").inputValue()) !== "A 개인 대화 제목", await main.getByLabel("새 대화 제목").inputValue());
-  check("R18. public document itself still shown", await appears(main.getByRole("heading", { name: "공개용 문서" })));
-}
-
 // R19. 로그아웃 전에 시작된 생성(commit) 요청이 로그아웃 뒤 늦게 실패해도 보관소에 다시 쓰지 않는다(리뷰 F3-2)
 {
   await page.goto(U("/research/document/new/"));
@@ -1701,8 +907,23 @@ let docEUrl;
   await page.unroute(COMMIT);
 }
 
-// R20. 확정 정책: 승인됐지만 편집자·관리자가 아닌 계정 — 메뉴 없음, 서버 403 안내, 공개 글 질문 폼 대신 안내
+// R20. 확정 정책: 승인됐지만 편집자·관리자가 아닌 계정 — 메뉴 없음, 서버 403 안내, 공개 문서는 읽을 수 있음
 {
+  // 읽을 공개 문서는 여기서 편집자 계정으로 만든다(앞 단계가 로그아웃했고, 다른 단계의 공개 상태에 기대지 않는다).
+  await setMock("nextLogin=approved&reuse=0&as=");
+  const e = await newPage();
+  await login(e.page);
+  const eapi = apiClient(e.page);
+  const pubDoc = await eapi.send("POST", "/research/documents", { title: "R20 공개 문서", content: "R20 공개 본문" });
+  const pv = await eapi.get(`/research/documents/${pubDoc.body.id}/publication-preview`);
+  const pub = await eapi.send("POST", `/research/documents/${pubDoc.body.id}/publications`, {
+    versionId: pv.versionId,
+    expectedVersion: pv.expectedVersion,
+    previewToken: pv.previewToken,
+  });
+  check("R20. setup: editor published a document", pubDoc.status === 201 && pub.status === 201, `${pubDoc.status}/${pub.status}`);
+  await e.context.close();
+
   await setMock("nextLogin=approved-commenter&reuse=0&as=");
   const c = await newPage();
   await login(c.page);
@@ -1710,19 +931,12 @@ let docEUrl;
   check("R20. commenter has no 내 연구 nav", (await c.page.locator("header").getByRole("link", { name: "내 연구" }).count()) === 0);
   await c.page.goto(U("/research/"));
   check("R20. commenter gets forbidden guidance", await appears(cm.getByText("관리자가 승인한 편집자·관리자만 이용할 수 있습니다")));
-  const pubList = await (await c.page.request.get(U("/api/public/documents"))).json();
-  if (pubList.items?.length) {
-    await c.page.goto(U(`/public/document/${pubList.items[0].documentId}/`));
-    check("R20. commenter can read public document", await appears(cm.getByRole("heading").first()));
-    check("R20. commenter sees question restriction, no form", (await appears(cm.getByText("관리자가 승인한 편집자·관리자만"))) && (await cm.getByLabel("새 대화 제목").count()) === 0);
-  } else {
-    check("R20. public fixture available", false, "no public document");
-  }
-  await c.page.getByRole("button", { name: "대화창 열기" }).click();
+  await c.page.goto(U(`/public/document/${pubDoc.body.id}/`));
   check(
-    "R20. commenter chat panel shows restriction, no composer",
-    (await appears(c.page.locator("#chat-panel").getByText("관리자가 승인한 편집자·관리자만"))) && (await c.page.locator("#chat-panel textarea").count()) === 0
+    "R20. commenter can read public document",
+    (await appears(cm.getByRole("heading", { name: "R20 공개 문서", exact: true }))) && (await appears(cm.getByText("R20 공개 본문")))
   );
+  check("R20. #124: no chat dock on any page", (await c.page.getByRole("button", { name: "대화창 열기" }).count()) === 0 && (await c.page.locator("#chat-panel").count()) === 0);
   await c.context.close();
   await setMock("nextLogin=approved");
 }
@@ -1781,188 +995,6 @@ let docEUrl;
   await target.context.close();
   await adm.context.close();
   await setMock("as=&nextLogin=approved");
-}
-
-// R23. 리뷰(2789cab) 반례 회귀: 늦게 끝난 전송이 새 초안을 지우지 않음 / 계정 전환 뒤 이전 계정의 늦은 생성 완료가
-//      새 계정 대화창 상태를 바꾸지 않음 / 모바일 모달의 Tab 순환과 포커스가 밖에 있어도 Escape 닫기
-{
-  // 앞 단계의 계정 상태와 무관하게, 승인된 편집자 계정의 새 browser context에서 확인한다.
-  await setMock("nextLogin=approved&reuse=0&as=");
-  const r = await newPage();
-  await login(r.page);
-  const rp = r.page;
-  const rm = rp.locator("main");
-  const rc = rp.locator("#chat-panel");
-  const rapi = apiClient(rp);
-  await setMock("codex=fixture&window=&remaining=");
-  // R23a. 전송 성공 응답 보류 → 목록으로 나갔다 같은 대화 재진입 → 실행 종료 뒤 새 초안 → 이전 응답 전달 → 재진입해도 새 초안 유지
-  const created = await rapi.send("POST", "/research/sessions", { title: "지연 응답 대화" });
-  await rp.goto(U(`/research/session/?id=${created.body.id}`));
-  await rc.getByLabel("메시지").waitFor();
-  let releaseSend;
-  const sendGate = new Promise((r) => (releaseSend = r));
-  await rp.route("**/api/research/sessions/*/messages", async (route) => {
-    const res = await route.fetch();
-    await sendGate;
-    return route.fulfill({ response: res }).catch(() => {});
-  });
-  await rc.getByLabel("메시지").fill("지연 성공 질문");
-  await rc.getByRole("button", { name: "보내기" }).click();
-  await rc.getByRole("button", { name: "← 대화 목록" }).click();
-  await rc.getByRole("link", { name: /지연 응답 대화/ }).click();
-  await rc.getByText("모의 응답: 지연 성공 질문").waitFor({ timeout: 15000 });
-  await rc.getByLabel("메시지").and(rc.locator(":enabled")).waitFor({ timeout: 15000 });
-  await rc.getByLabel("메시지").fill("새로 쓴 초안");
-  releaseSend();
-  await rp.waitForTimeout(800);
-  await rp.unroute("**/api/research/sessions/*/messages");
-  await rc.getByRole("button", { name: "← 대화 목록" }).click();
-  await rc.getByRole("link", { name: /지연 응답 대화/ }).click();
-  await rc.getByLabel("메시지").waitFor();
-  check("R23a. late success of a left composer keeps the newer draft", (await rc.getByLabel("메시지").inputValue()) === "새로 쓴 초안", await rc.getByLabel("메시지").inputValue());
-  await rc.getByLabel("메시지").fill("");
-
-  // R23d. (리뷰 798095e) 결과 미확인 전송 A를 둔 채 새 초안 B: 새로고침·목록 재진입 뒤에도 B를 복원하고 A의 key·body는 보관,
-  //       자동 재전송 없음, 비운 초안은 빈 입력으로 복원, "이전 질문 불러오기"는 A를 같은 key·body로, 새 초안은 새 key로 보낸다.
-  {
-    const s4 = await rapi.send("POST", "/research/sessions", { title: "미확인 초안 대화" });
-    await rp.goto(U(`/research/session/?id=${s4.body.id}`));
-    await rc.getByLabel("메시지").waitFor();
-    const posts = [];
-    let dropped = false;
-    await rp.route("**/api/research/sessions/*/messages", async (route) => {
-      posts.push({ key: route.request().headers()["idempotency-key"], body: route.request().postData() });
-      if (!dropped) {
-        dropped = true;
-        await route.fetch();
-        return route.abort().catch(() => {});
-      }
-      return route.continue().catch(() => {});
-    });
-    const pendingA = () =>
-      rp.evaluate(() =>
-        Object.entries(sessionStorage)
-          .filter(([k]) => k.includes(":session-send:"))
-          .map(([, v]) => v)
-          .join("")
-      );
-    const input = () => rc.getByLabel("메시지").inputValue();
-    await rc.getByLabel("메시지").fill("미확인 질문 A");
-    await rc.getByRole("button", { name: "보내기" }).click();
-    await rc.getByText("전송 결과를 확인하세요.").waitFor();
-    await rc.getByText("모의 응답: 미확인 질문 A").waitFor({ timeout: 15000 });
-    await rc.getByLabel("메시지").and(rc.locator(":enabled")).waitFor({ timeout: 15000 });
-    await rc.getByLabel("메시지").fill("새 초안 B");
-    await rp.reload();
-    await rc.getByLabel("메시지").waitFor();
-    check("R23d. reload restores newer draft, not the uncertain request", (await input()) === "새 초안 B", await input());
-    check("R23d. uncertain request kept after reload", (await pendingA()).includes("미확인 질문 A"));
-    check("R23d. notice offers loading the previous question", await appears(rc.getByRole("button", { name: "이전 질문 불러오기" })));
-    await rc.getByRole("button", { name: "← 대화 목록" }).click();
-    await rc.getByRole("link", { name: /미확인 초안 대화/ }).click();
-    await rc.getByLabel("메시지").waitFor();
-    check("R23d. list re-entry restores newer draft", (await input()) === "새 초안 B", await input());
-    await rc.getByLabel("메시지").fill("");
-    await rp.reload();
-    await rc.getByLabel("메시지").waitFor();
-    check("R23d. explicitly emptied draft restored as empty", (await input()) === "", await input());
-    check("R23d. no automatic send", posts.length === 1, String(posts.length));
-    await rc.getByRole("button", { name: "이전 질문 불러오기" }).click();
-    check("R23d. previous question loaded on request", (await input()) === "미확인 질문 A");
-    await rc.getByRole("button", { name: "다시 보내기" }).click();
-    await rc.getByRole("button", { name: "보내기", exact: true }).waitFor();
-    check(
-      "R23d. previous question resent with original key and body",
-      posts.length === 2 && posts[0].key === posts[1].key && posts[0].body === posts[1].body,
-      JSON.stringify(posts.map((x) => x.key.slice(0, 8)))
-    );
-    check("R23d. still one user message A", (await rc.locator("li[data-role=user]", { hasText: "미확인 질문 A" }).count()) === 1);
-    check("R23d. uncertain request cleared after confirmation", !(await pendingA()).includes("미확인 질문 A"));
-    await rc.getByLabel("메시지").fill("새 초안 B");
-    await rc.getByRole("button", { name: "보내기" }).click();
-    await rc.getByText("모의 응답: 새 초안 B").waitFor({ timeout: 15000 });
-    check("R23d. new draft sent as a new request (new key)", posts.length === 3 && posts[2].key !== posts[0].key);
-    await rp.unroute("**/api/research/sessions/*/messages");
-    await rc.getByLabel("메시지").and(rc.locator(":enabled")).waitFor({ timeout: 15000 });
-  }
-
-  // R23b. 계정 X의 대화 생성 201 보류 → 같은 탭이 계정 Y로 바뀜 → X 응답 전달: Y의 대화창 선택·화면은 그대로
-  const before = (await rapi.get("/auth/me")).user.accountId;
-  await rp.goto(U("/research/"));
-  // 대화창은 마지막 대화를 기억하므로 목록으로 돌린 뒤 닫는다(다시 열면 새 대화 폼이 보이게).
-  await rc.getByRole("button", { name: "← 대화 목록" }).click();
-  await rc.getByRole("button", { name: "대화창 닫기" }).click();
-  let releaseCreate;
-  const createGate = new Promise((r) => (releaseCreate = r));
-  let held = false;
-  let createdStatus = 0;
-  await rp.route("**/api/research/sessions", async (route) => {
-    if (route.request().method() === "POST" && !held) {
-      held = true;
-      const res = await route.fetch();
-      createdStatus = res.status();
-      await createGate;
-      return route.fulfill({ response: res }).catch(() => {});
-    }
-    return route.continue();
-  });
-  // #44: 새 대화 폼은 대화창에만 있다. 생성 응답을 붙잡아 둔 채 대화창을 닫는다(아래 흐름은 닫힌 대화창에서 시작한다)
-  await rp.getByRole("button", { name: "대화창 열기" }).click();
-  await rc.getByLabel("새 대화 제목").fill("지연 생성 대화");
-  await rc.getByRole("button", { name: "새 대화" }).click();
-  await rc.getByRole("button", { name: "대화창 닫기" }).click();
-  const tab = await r.context.newPage();
-  await tab.goto(U("/api/auth/github/start"));
-  await tab.waitForURL(U("/"));
-  await tab.close();
-  // 이 탭에서 이전 계정 CSRF로 보낸 요청이 403 → me 재조회로 새 계정이 된다(새로고침 없이).
-  await rp.getByRole("button", { name: "대화창 열기" }).click();
-  await rc.getByLabel("새 대화 제목").fill("전환 유도");
-  await rc.getByRole("button", { name: "새 대화" }).click();
-  // 새 계정의 대화창 상태는 닫힘에서 시작하므로, 전환이 화면에 반영되면 대화창이 내려간다.
-  await rc.waitFor({ state: "hidden", timeout: 10000 });
-  const after = (await rapi.get("/auth/me")).user.accountId;
-  check("R23b. setup: same tab switched to another account", !!after && after !== before);
-  await rp.getByRole("button", { name: "대화창 열기" }).click();
-  await rc.getByLabel("새 대화 제목").waitFor();
-  releaseCreate();
-  await rp.waitForTimeout(1000);
-  await rp.unroute("**/api/research/sessions");
-  const ui = await rp.evaluate((acc) => JSON.parse(sessionStorage.getItem(`research:pending:${acc}:chat-ui`) ?? "null"), after);
-  check("R23b. setup: previous account create completed (201)", createdStatus === 201, String(createdStatus));
-  check(
-    "R23b. late create of previous account does not select it in new account's panel",
-    (ui === null || ui.sessionId === null) && (await rc.getByText("항목을 찾을 수 없습니다").count()) === 0 && (await rc.getByRole("button", { name: "← 대화 목록" }).count()) === 0, // #94: 열린 대화 화면 없음(제목은 표시하지 않는다)
-    JSON.stringify(ui)
-  );
-
-  // R23c. 모바일 모달: Tab/Shift+Tab은 대화창 안에서만, 포커스가 밖으로 나가도 Escape로 닫고 버튼으로 복귀
-  await rp.setViewportSize({ width: 390, height: 844 });
-  await rp.goto(U("/posts/"));
-  // 저장된 열림 상태는 로그인 확인 뒤에 반영되므로 화면이 자리 잡은 뒤에 연다.
-  await rp.waitForLoadState("networkidle");
-  await rp.waitForTimeout(500);
-  if (!(await rc.isVisible())) await rp.getByRole("button", { name: "대화창 열기" }).click();
-  await rc.getByRole("heading", { name: "대화", exact: true }).waitFor();
-  const inside = () => rp.evaluate(() => !!document.activeElement?.closest("#chat-panel"));
-  let escaped = 0;
-  for (let i = 0; i < 25; i++) {
-    await rp.keyboard.press("Tab");
-    if (!(await inside())) escaped++;
-  }
-  for (let i = 0; i < 25; i++) {
-    await rp.keyboard.press("Shift+Tab");
-    if (!(await inside())) escaped++;
-  }
-  check("R23c. mobile Tab/Shift+Tab cycle stays inside panel", escaped === 0, `escaped ${escaped}`);
-  await rp.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
-  await rp.keyboard.press("Tab");
-  check("R23c. Tab from outside returns focus into panel", await inside());
-  await rp.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
-  await rp.keyboard.press("Escape");
-  check("R23c. Escape closes with focus outside panel", await appears(rp.getByRole("button", { name: "대화창 열기" })));
-  check("R23c. focus returns to dock button", await rp.evaluate(() => document.activeElement?.getAttribute("aria-label") === "대화창 열기"));
-  await r.context.close();
 }
 
 // W1. #22 문서 편집기: 분할 미리보기(저장 화면과 같은 SafeMarkdown 규칙)와 버전 비교(GitHub 스타일 줄 단위)
@@ -2032,15 +1064,13 @@ let docEUrl;
   await page.context().close();
 }
 
-// W2. #22 서버 초안 자동 저장·복구·탭 간 충돌·버리기, Codex 제안 검토(diff)·수락·버리기, 이전 버전으로 되돌리기
+// W2. #22 서버 초안 자동 저장·복구·탭 간 충돌·버리기, 이전 버전으로 되돌리기
 {
   const wctx = await newPage();
   await login(wctx.page);
   const page = wctx.page;
   const main = page.locator("main");
-  const chat = page.locator("#chat-panel");
   const api = apiClient(page);
-  await setMock("codex=fixture&window=&remaining=");
   const doc = await api.send("POST", "/research/documents", { title: "자동 저장 문서", content: "원래 본문\n" });
   const id = doc.body.id;
   const draftOf = async () => (await api.get(`/research/documents/${id}/draft`)).draft;
@@ -2084,40 +1114,6 @@ let docEUrl;
     (await appears(main.locator(".prose").getByText("내 입력"))) && (await draftOf()) === null && (await api.get(`/research/documents/${id}`)).version === v2.version
   );
 
-  // Codex 제안: 대화에서 만들어도 문서는 바뀌지 않는다 → 대화의 '제안 검토' 링크 → diff → 수락
-  const sess = await api.send("POST", "/research/sessions", { title: "편집 대화" });
-  check("W2. setup: session", sess.status === 201, String(sess.status));
-  await page.getByRole("button", { name: "대화창 열기" }).click();
-  await chat.getByRole("link", { name: /편집 대화/ }).click();
-  await chat.getByLabel("메시지").fill("/fixture/propose 문장 하나 더해줘");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: /fixture/propose 문장 하나 더해줘").waitFor({ timeout: 15000 });
-  await chat.locator("li[data-tool-id]").last().getByRole("button").click();
-  check("W2. proposal: chat says a document proposal was made", await appears(chat.getByText("문서 수정 제안이 만들어졌습니다", { exact: false })));
-  check("W2. proposal: document unchanged", (await api.get(`/research/documents/${id}`)).version === v2.version);
-  await chat.getByRole("link", { name: "제안 검토" }).click();
-  const proposalsBox = main.locator("#proposals");
-  check("W2. proposal: diff vs current document", await appears(proposalsBox.locator('[data-diff="add"]', { hasText: "Codex가 덧붙인 문장" })));
-  check("W2. proposal: link opens that proposal", (await proposalsBox.getByRole("button", { name: /대화 제안/ }).first().getAttribute("aria-expanded")) === "true");
-  await proposalsBox.getByRole("button", { name: "제안 수락" }).click();
-  await proposalsBox.getByRole("button", { name: "수락 확인" }).click();
-  check("W2. proposal: accepted becomes new version", await appears(main.locator(".prose").getByText("Codex가 덧붙인 문장")));
-  const v3 = await api.get(`/research/documents/${id}`);
-  check("W2. proposal: exactly one version added", v3.latestVersion.number === v2.latestVersion.number + 1, `${v2.latestVersion.number} -> ${v3.latestVersion.number}`);
-  await proposalsBox.waitFor({ state: "detached" });
-  check("W2. legacy proposal: panel hidden after last pending accepted", (await proposalsBox.count()) === 0);
-
-  // 두 번째 제안은 버린다: 문서·버전 변화 없음
-  await chat.getByLabel("메시지").fill("/fixture/propose 또 고쳐줘");
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText("모의 응답: /fixture/propose 또 고쳐줘").waitFor({ timeout: 15000 });
-  await chat.locator("li[data-tool-id]").last().getByRole("button").click();
-  await chat.getByRole("link", { name: "제안 검토" }).last().click();
-  await proposalsBox.getByRole("button", { name: "제안 버리기" }).click();
-  await proposalsBox.waitFor({ state: "detached" });
-  check("W2. legacy proposal discard: panel hidden with no pending", (await proposalsBox.count()) === 0);
-  check("W2. proposal discard: document unchanged", (await api.get(`/research/documents/${id}`)).version === v3.version);
-
   // 이전 버전으로 되돌리기 = 그 내용을 새 버전으로 저장(원래 버전은 그대로)
   await main.getByRole("button", { name: /^v1\s/ }).click();
   await main.getByRole("button", { name: "이 버전으로 되돌리기", exact: true }).click();
@@ -2129,7 +1125,7 @@ let docEUrl;
   await main.getByRole("button", { name: "새 버전으로 저장" }).click();
   await main.getByRole("button", { name: "내용 수정" }).waitFor();
   const v4 = await api.get(`/research/documents/${id}`);
-  check("W2. restore: saved as a new version", v4.content === "원래 본문\n" && v4.latestVersion.number === v3.latestVersion.number + 1);
+  check("W2. restore: saved as a new version", v4.content === "원래 본문\n" && v4.latestVersion.number === v2.latestVersion.number + 1);
   await page.context().close();
 }
 
@@ -2449,8 +1445,6 @@ let docEUrl;
   const om = other.page.locator("main");
   await other.page.goto(materialAUrl);
   check("R10. foreign material -> not found", await appears(om.getByText("항목을 찾을 수 없습니다")));
-  await other.page.goto(sessionUrl);
-  check("R10. foreign session -> not found", await appears(other.page.locator("#chat-panel").getByText("항목을 찾을 수 없습니다")));
   await other.page.goto(U("/research/"));
   check("R10. other user's list empty", await appears(om.getByText("아직 저장한 자료가 없습니다")));
   await other.context.close();
@@ -2471,13 +1465,12 @@ let docEUrl;
   check("R11. K3 url-metadata calls carry Origin/CSRF and no Idempotency-Key", k3.length > 0 && k3bad.length === 0, `${k3.length} calls, bad=${JSON.stringify(k3bad.slice(0, 2))}`);
 }
 {
-  // 남아도 되는 것은 계정별 대화창 상태(열림·선택 대화)뿐이다. 인증 정보·CSRF nonce는 저장하지 않는다.
+  // #124: 대화창 상태가 없으므로 sessionStorage는 비어 있다. 인증 정보·CSRF nonce는 저장하지 않는다.
   const stored = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
-  const keys = Object.keys(stored.session);
-  const only = keys.every((k) => /^research:pending:[0-9a-f-]{36}:chat-ui$/.test(k));
+  const only = Object.keys(stored.session).length === 0;
   const text = JSON.stringify(stored);
   check(
-    "R11. only per-account chat UI state in storage (no token/CSRF)",
+    "R11. no per-account state left in storage (no token/CSRF)",
     // #119 A2: localStorage에는 메뉴 자리 힌트(불리언 3개)만 허용한다
     Object.keys(stored.local).every((k) => k === "anxious:nav-hint") &&
       (() => {

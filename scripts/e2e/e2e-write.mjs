@@ -1,5 +1,5 @@
 // #28(+#31 W1–W3) 글 쓰기 화면 검증: 모의 글 API(mock-posts.mjs) 뒤의 Next standalone을 실제 브라우저로 확인한다.
-// 실제 backend/DB/Codex가 아니다(계약 형태만 흉내 낸다). 실제 API 검증은 e2e-research-offline.mjs(IP*)에서 한다.
+// 실제 backend/DB가 아니다(계약 형태만 흉내 낸다). 실제 API 검증은 e2e-posts-live.mjs(IP*)에서 한다.
 import { chromium } from "playwright";
 
 const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:8080";
@@ -46,7 +46,6 @@ const leaveGuarded = () =>
     return e.defaultPrevented;
   });
 const main = page.locator("main");
-const chat = page.locator("#chat-panel");
 
 async function csrf() {
   return (await (await page.request.get(U("/api/auth/me"))).json()).csrfToken;
@@ -100,22 +99,8 @@ async function uploadViaToolbar(file) {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), button.click()]);
   await chooser.setFiles(file);
 }
-async function send(text) {
-  await chat.getByLabel("메시지").fill(text);
-  await chat.getByRole("button", { name: "보내기" }).click();
-  await chat.getByText(`모의 응답: ${text}`).waitFor({ timeout: 15000 });
-}
-// 대화창은 페이지를 옮겨도 열린 대화를 유지할 수 있다. 메시지 입력이 없으면 목록에서 그 대화를 연다.
-async function openChat(sessionTitle) {
-  // 대화창은 이전 상태(열림)를 hydration 뒤에 되살린다. 그 사이 열기 버튼이 사라질 수 있어 짧게 기다린 뒤 판단한다.
-  await page.waitForLoadState("networkidle").catch(() => {});
-  if (!(await appears(chat, 1000))) await page.getByRole("button", { name: "대화창 열기" }).click({ timeout: 5000 }).catch(() => {});
-  await chat.waitFor();
-  if (!(await appears(chat.getByLabel("메시지"), 1500))) await chat.getByRole("link", { name: new RegExp(sessionTitle) }).first().click();
-  await chat.getByLabel("메시지").waitFor();
-}
 
-await setMock("me=normal&health=normal&logout=normal&nextLogin=approved&access=approved&codex=fixture&window=&remaining=&runner=&runnerAll=");
+await setMock("me=normal&health=normal&logout=normal&nextLogin=approved&access=approved");
 
 // WP1. 비로그인
 await page.goto(U("/write/"));
@@ -843,150 +828,6 @@ await pub.getByRole("button", { name: "이 버전 발행" }).click();
 check("WP7. publish v2 after re-preview", await appears(pub.getByText("발행했습니다", { exact: false })));
 check("WP7. server publication is v2", (await api.get(`/research/posts/${postId}`)).publication?.versionId === (await api.get(`/research/posts/${postId}`)).latestVersion.id);
 
-// WP8. Codex 글 수정 제안: 대화 → 제안 검토 링크 → 비교 → 수락(새 버전 1개). 발행본은 그대로.
-const sess = await api.send("POST", "/research/sessions", { title: "글 대화" });
-check("WP8. setup: session", sess.status === 201, String(sess.status));
-await page.goto(U(`/write/${postId}/`));
-await openChat("글 대화");
-check("WP8. chat scope: this post", await appears(chat.getByText("보고 있는 화면: 이 글")));
-const before8 = await api.get(`/research/posts/${postId}`);
-await send("/fixture/post-propose 다듬어줘");
-await chat.locator("li[data-tool-id]").last().getByRole("button").click();
-check("WP8. chat explains post unchanged", await appears(chat.getByText("글 수정 제안이 만들어졌습니다", { exact: false })));
-check("WP8. post unchanged by proposal", (await api.get(`/research/posts/${postId}`)).latestVersion.number === before8.latestVersion.number);
-await chat.getByRole("link", { name: "제안 검토" }).last().click();
-const proposals = main.locator("#proposals");
-check("WP8. proposal diff vs current post", await appears(proposals.locator('[data-diff="add"]', { hasText: "Codex가 덧붙인 문단" })));
-check("WP8. proposal meta diff (+codex tag)", await appears(proposals.getByLabel("글 정보 변경").getByText("+codex")));
-await proposals.getByRole("button", { name: "제안 수락" }).click();
-await proposals.getByRole("button", { name: "수락 확인" }).click();
-check("WP8. accepted: shown as latest", await appears(main.locator(".prose").getByText("Codex가 덧붙인 문단")));
-const after8 = await api.get(`/research/posts/${postId}`);
-check("WP8. accepted: exactly one version added", after8.latestVersion.number === before8.latestVersion.number + 1);
-check("WP8. accepted: publication unchanged", after8.publication?.versionId === before8.publication?.versionId);
-
-// WP9. 작성 중인 새 글 초안에 대한 Codex 제안 → 주소 정하고 수락 → 새 글, 초안 닫힘
-await page.goto(U("/write/new/"));
-await main.getByLabel("제목").fill("초안 글");
-await writeBody(["사람이 쓴 첫 문단"]);
-await saved();
-const draft9 = await draftParam();
-await openChat("글 대화");
-check("WP9. chat scope: write workspace", await appears(chat.getByText("보고 있는 화면: 글 쓰기")));
-await send("/fixture/post-propose 이어서 써줘");
-const list9 = await api.get("/research/post-proposals");
-const prop9 = list9.items.find((p) => p.baseDraftId === draft9);
-check("WP9. proposal bound to the open draft (page.draftId sent)", !!prop9 && prop9.postId === null, JSON.stringify(list9.items.map((p) => p.baseDraftId)));
-await page.reload();
-check("WP9. editor lists proposal for this draft", await appears(main.getByRole("region", { name: "대화 새 글 제안" }).getByRole("link", { name: /초안 글 \(제안\) — 검토/ })));
-await openChat("글 대화");
-await chat.locator("li[data-tool-id]").last().getByRole("button").click();
-await chat.getByRole("link", { name: "제안 검토" }).last().click();
-await page.waitForURL(/\/write\/new\/\?proposal=/);
-check("WP9. review diffs from the draft", await appears(main.locator('[data-diff="add"]', { hasText: "Codex가 덧붙인 문단" })));
-await main.getByRole("button", { name: "제안 수락" }).click();
-await main.getByRole("button", { name: "수락 확인" }).click();
-await page.waitForURL(/\/write\/[0-9a-f-]{36}\//);
-check("WP9. accepted new post opens (no slug asked)", await appears(main.getByRole("heading", { name: "초안 글 (제안)" })));
-check("WP9. W1: accept generated the slug", /^post-[0-9a-f]{32}$/.test((await api.get(`/research/posts/${idParam()}`)).latestVersion.slug));
-check("WP9. base draft closed", (await api.get(`/research/post-drafts/${draft9}`)).state === "committed");
-
-// WP10. 초안 없이 제안된 새 글 → 목록 → 버리기
-await page.goto(U("/write/"));
-await openChat("글 대화");
-await send("/fixture/post-propose 새 글 하나");
-await page.reload();
-const newBox = main.getByRole("region", { name: "대화 새 글 제안" });
-check("WP10. index lists new post proposal", await appears(newBox.getByRole("link", { name: /Codex가 쓴 새 글 — 검토/ })));
-await newBox.getByRole("link", { name: /Codex가 쓴 새 글 — 검토/ }).click();
-await main.getByRole("button", { name: "제안 버리기" }).click();
-await page.waitForURL(U("/write/"));
-check("WP10. discarded: no post created", !(await api.get("/research/posts")).items.some((p) => p.latestVersion.title === "Codex가 쓴 새 글"));
-
-// WP11. D1: research_document_save는 새 문서 제안 → 검토 → 수락해야 문서가 생긴다
-await page.goto(U("/research/?tab=documents"));
-await openChat("글 대화");
-const docsBefore = (await api.get("/research/documents")).items.length;
-await send("/fixture/doc-save 정리해줘");
-await chat.locator("li[data-tool-id]").last().getByRole("button").click();
-check("WP11. chat: new document proposal", await appears(chat.getByText("새 문서 제안이 만들어졌습니다", { exact: false })));
-check("WP11. no document created yet", (await api.get("/research/documents")).items.length === docsBefore);
-await chat.getByRole("link", { name: "제안 검토" }).last().click();
-await page.waitForURL(/\/research\/document\/new\/\?proposal=/);
-await main.getByRole("button", { name: "제안 수락(새 문서 만들기)" }).click();
-await page.waitForURL(/\/research\/document\/[0-9a-f-]{36}\//);
-check("WP11. accepted: document created", await appears(main.getByRole("heading", { name: "Codex 새 문서" })));
-check("WP11. exactly one document added", (await api.get("/research/documents")).items.length === docsBefore + 1);
-
-// WP12. 공개 글 화면의 대화 범위는 이 발행 글(postId)
-await page.goto(U(`/posts/${slug1}/`));
-await page.locator("article h1").first().waitFor();
-await openChat("글 대화");
-check("WP12. public post scope: bounded", await appears(chat.getByText("다음 질문 범위: 이 발행 글")));
-{
-  // 리뷰 F2: 공개 글의 postId를 확정하기 전·찾지 못한 경우에는 보내지 않는다(general/소유자 범위로 대신 보내지 않음).
-  const sent = [];
-  const record = (route) => {
-    sent.push(route.request().postDataJSON());
-    return route.continue().catch(() => {});
-  };
-  await page.route("**/api/research/sessions/*/messages", record);
-  let release;
-  const held = new Promise((r) => (release = r));
-  const hold = async (route) => {
-    await held;
-    return route.continue().catch(() => {});
-  };
-  await page.route(`**/api/public/posts/${slug1}`, hold);
-  await page.goto(U(`/posts/${slug1}/`));
-  await openChat("글 대화");
-  await chat.getByLabel("메시지").fill("느린 공개 글 질문");
-  const sendBtn = chat.getByRole("button", { name: "보내기" });
-  check("WP12. F2: send locked while public post loads", (await appears(chat.getByText("공개 글을 확인한 뒤 질문하세요.", { exact: true }))) && (await sendBtn.isDisabled()));
-  await chat.getByLabel("메시지").press("Enter").catch(() => {});
-  await chat.locator("form").evaluate((f) => f.requestSubmit()).catch(() => {});
-  await page.waitForTimeout(500);
-  check("WP12. F2: nothing sent before scope is known", sent.length === 0, JSON.stringify(sent.map((b) => b.page)));
-  // 조회가 끝나지 않으면 클라이언트 timeout(5초)으로 실패 화면이 된다. 실패해도 잠금은 유지된다.
-  check("WP12. F2: load failure keeps send locked", (await appears(page.getByText("글을 불러오지 못했습니다", { exact: false }), 10000)) && (await sendBtn.isDisabled()));
-  release();
-  await page.unroute(`**/api/public/posts/${slug1}`, hold);
-  await page.reload();
-  await page.locator("article h1").first().waitFor();
-  await chat.getByLabel("메시지").fill("느린 공개 글 질문");
-  await sendBtn.and(page.locator(":enabled")).waitFor();
-  await sendBtn.click();
-  await chat.getByText("모의 응답: 느린 공개 글 질문").waitFor({ timeout: 15000 });
-  check("WP12. F2: sent as public_post with postId after load", sent.at(-1)?.page?.kind === "public_post" && sent.at(-1)?.page?.resourceId === postId, JSON.stringify(sent.at(-1)?.page));
-  // 찾을 수 없는 글: 계속 잠김
-  await page.goto(U("/posts/no-such-post/"));
-  await openChat("글 대화");
-  await page.getByText("글을 찾을 수 없습니다").waitFor();
-  await chat.getByLabel("메시지").fill("없는 글 질문");
-  check("WP12. F2: not-found post keeps send locked", (await sendBtn.isDisabled()) && (await appears(chat.getByText("공개 글을 확인한 뒤 질문하세요.", { exact: true }))));
-  // 공개 글 간 이동: 이전 글의 postId를 다음 글에 쓰지 않는다
-  let release2;
-  const held2 = new Promise((r) => (release2 = r));
-  const hold2 = async (route) => {
-    await held2;
-    return route.continue().catch(() => {});
-  };
-  await page.route("**/api/public/posts/welcome-to-observatory", hold2);
-  await page.goto(U(`/posts/${slug1}/`));
-  await page.locator("article h1").first().waitFor();
-  await page.getByRole("link", { name: "글 목록" }).first().click();
-  await page.getByRole("link", { name: /Observatory에 오신 것을 환영합니다/ }).first().click();
-  await page.waitForURL(U("/posts/welcome-to-observatory/"));
-  await openChat("글 대화");
-  await chat.getByLabel("메시지").fill("다른 글 질문");
-  check("WP12. F2: moving between posts relocks until the new post loads", await sendBtn.isDisabled());
-  check("WP12. F2: nothing sent while moving", !sent.some((b) => b.text === "다른 글 질문"));
-  release2();
-  await page.unroute("**/api/public/posts/welcome-to-observatory", hold2);
-  await page.unroute("**/api/research/sessions/*/messages", record);
-  await chat.getByLabel("메시지").fill("");
-}
-
 // WP12b. 기존 글 편집 중 도구 막대 업로드(#44): 응답을 기다리는 동안 '편집 닫기'·저장도 잠긴다(F1 terminal action).
 // 이미지 목록·지우기 화면은 없다(#44). 쓰는 이미지 보호는 서버(409 image_in_use)에 남는다.
 await page.goto(U(`/write/${postId}/`));
@@ -1051,7 +892,7 @@ check("WP13. #37: done notice and the post now reads as deleted", (await appears
 await main.getByRole("link", { name: "내 글 목록으로" }).click();
 await main.getByRole("heading", { name: "내 글" }).waitFor();
 await main.getByText("불러오는 중...").waitFor({ state: "detached" }).catch(() => {});
-check("WP13. #37: deleted post leaves the list", !(await main.innerText()).includes("첫 글 (제안)"));
+check("WP13. #37: deleted post leaves the list", !(await main.innerText()).includes("첫 글"));
 {
   const anon = await (await browser.newContext()).newPage();
   await anon.goto(U(`/posts/${slug1}/`));

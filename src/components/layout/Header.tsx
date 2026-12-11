@@ -80,7 +80,7 @@ export default function Header() {
             {SITE_NAME}
           </Link>
 
-          {/* 넓은 탐색: 화면이 아니라 header 폭 기준(공통 대화창이 본문 폭을 줄여도 메뉴가 넘치지 않게) */}
+          {/* 넓은 탐색: 화면이 아니라 header 폭 기준(메뉴가 넘치지 않게) */}
           <nav aria-label="주 메뉴" className="hidden items-center gap-5 text-sm font-medium @3xl:flex">
             {navLinks.map((link) => (
               <Link key={link.href} href={link.href} aria-current={link.current ? "page" : undefined} className={`${desktopLink} whitespace-nowrap`}>

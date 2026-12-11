@@ -12,9 +12,6 @@ export interface AuthUser {
   login: string;
   role: UserRole;
   isApproved: boolean;
-  // #10: 서버가 지금 이 계정의 Codex 실행 환경 진입 준비 요청을 허용하는지. 준비 상태·모델 권한이 아니다.
-  // 이전 API에는 없다(없으면 canUseResearch로 대신 판단, 있는 false는 그대로 false).
-  codexRunner?: boolean;
 }
 
 export type MeResult =
@@ -48,8 +45,6 @@ function parseMe(body: unknown): { user: AuthUser; csrfToken: string } | null {
       login: u.login,
       role: u.role as UserRole,
       isApproved: u.isApproved,
-      // 있는데 형식이 맞지 않으면 준비 요청을 보내지 않는 쪽(false)으로 둔다(없음으로 보지 않음).
-      ...(u.codexRunner !== undefined && { codexRunner: u.codexRunner === true }),
     },
     csrfToken: b.csrfToken,
   };
@@ -132,13 +127,13 @@ export function authErrorMessage(code: string): string {
 }
 
 /**
- * 개인 자료·문서·Codex 기능 대상(승인된 편집자·관리자). 메뉴·안내 표시용이며 실제 허용 여부는 서버가 판단한다.
+ * 개인 자료·문서 기능 대상(승인된 편집자·관리자). 메뉴·안내 표시용이며 실제 허용 여부는 서버가 판단한다.
  */
 export function canUseResearch(user: AuthUser | null | undefined): boolean {
   return !!user && user.isApproved && (user.role === "editor" || user.role === "admin");
 }
 
-/** 승인된 관리자. 운영 상태(서비스 상태 페이지·대화 연결 상태)는 관리자에게만 보인다(#94). 표시용이며 판단은 서버가 한다. */
+/** 승인된 관리자. 운영 상태(서비스 상태 페이지)는 관리자에게만 보인다(#94). 표시용이며 판단은 서버가 한다. */
 export function isAdmin(user: AuthUser | null | undefined): boolean {
   return !!user && user.isApproved && user.role === "admin";
 }
@@ -148,13 +143,3 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   editor: "편집자",
   commenter: "일반 회원",
 };
-
-/**
- * #10 진입 준비 요청을 보낼 계정인지(api-contracts/issue10-user-runners-interface-v1.md).
- * 서버가 준 codexRunner를 따르고, 이전 API라 필드가 없을 때만 canUseResearch로 대신한다.
- * 대화창·목록·메뉴·범위는 이 값이 아니라 canUseResearch와 서버 판정으로 정한다.
- */
-export function canPrepareRunner(user: AuthUser | null | undefined): boolean {
-  if (!user) return false;
-  return user.codexRunner ?? canUseResearch(user);
-}

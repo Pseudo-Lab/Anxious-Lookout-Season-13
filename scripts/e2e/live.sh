@@ -1,7 +1,7 @@
 #!/bin/sh
 # 실제 API 통합 화면 검증(Docker). back이 제공한 격리 fixture backend/compose.m3-integration.yml을
 # 읽기 전용으로 사용하고 project anxious-s13-front-it, gateway 127.0.0.1:18100만 쓴다.
-# 실제 GitHub/Codex/운영 자원이 아니다(fixture provider, Codex 미연결, 공개 쓰기 policy_pending).
+# 실제 GitHub·운영 자원이 아니다(fixture provider).
 #
 #   sh scripts/e2e/live.sh          # 빌드 → 새 fixture DB → 브라우저 검증 → 이 project만 정리
 #   E2E_KEEP=1 sh scripts/e2e/live.sh  # 확인용으로 컨테이너·볼륨을 남김
@@ -43,8 +43,9 @@ trap cleanup EXIT
 # 2) 이 project만 새로 시작(이전 실행의 일회용 볼륨 제거)
 $COMPOSE down --volumes >/dev/null 2>&1 || true
 $COMPOSE up -d db mock-github
-# #119 0011_ui_feedback(감사 기록 읽기, r3에서 토큰 access는 빠짐)까지 적용한다. API는 정확히 이 research revision을 요구한다(backend/compose.m3-integration.yml과 같은 값).
-$COMPOSE run --rm migrate python -m app.migrate --revision 0011_ui_feedback
+# #124 0012_remove_chatbot(대화·제안 테이블 제거)까지 적용한다. backend/compose.m3-integration.yml의 migrate 기본값과 같다.
+# API 이미지는 0011_ui_feedback도 받으므로, 이전 DB 상태를 시험하려면 이 값만 0011_ui_feedback으로 바꾼다.
+$COMPOSE run --rm migrate python -m app.migrate --revision 0012_remove_chatbot
 $COMPOSE up -d api web gateway
 i=0
 until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$M3_GATEWAY_PORT/api/research/health" || true)" = 200 ]; do

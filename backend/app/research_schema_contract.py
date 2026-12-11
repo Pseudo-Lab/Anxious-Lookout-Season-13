@@ -6,11 +6,20 @@ from sqlalchemy import inspect, text
 
 from .schema_contract import normalize
 
-# Reviewed research Alembic revisions in upgrade order. The application image
-# serves only CURRENT; older markers are recognized for migration/restore.
+# Reviewed research Alembic revisions in upgrade order. Older markers are recognized for
+# migration/restore; the application image serves SERVED.
 REVISIONS = ("0002_research", "0003_sessions", "0004_publication", "0005_writing", "0006_posts",
-             "0007_post_blocks", "0008_version_authors", "0009_research_pats", "0010_research_wiki", "0011_ui_feedback")
+             "0007_post_blocks", "0008_version_authors", "0009_research_pats", "0010_research_wiki", "0011_ui_feedback",
+             "0012_remove_chatbot")
 CURRENT = REVISIONS[-1]
+# #124: one image serves 0011 (before the chatbot data migration) and 0012 (after it).
+SERVED = ("0011_ui_feedback", "0012_remove_chatbot")
+# #124 0012 drops these research tables, the runner schemas (applied outside Alembic) and the
+# chatbot-only NOLOGIN roles. A 0012 marker requires all of them absent; before 0012 the tables
+# are still part of the reviewed structure.
+REMOVED_TABLES = ("conversations", "document_proposals", "post_proposals")
+RUNNER_SCHEMAS = ("runner_runtime", "runner_bindings", "runner_termination", "runner_rollout")
+RUNNER_ROLES = ("anxious_runner_controller", "anxious_runner_observer", "anxious_runner_binding_writer")
 AUDIT_FUNCTION = "research.membership_audit(text,text,uuid,timestamptz,uuid,integer)"
 
 
@@ -36,6 +45,15 @@ def executable_by_api_only(connection, function, label):
 
 def since(marker, revision):
     return marker in REVISIONS and REVISIONS.index(marker) >= REVISIONS.index(revision)
+
+
+def proposals_retained(marker):
+    """The proposal tables exist from 0005/0006 until 0012 drops them (#124); image references and
+    inventories follow the marker, never a table probe, so they agree with validate_research.
+    An unknown marker is refused, never read as "no proposals"."""
+    if marker not in REVISIONS:
+        raise RuntimeError("Research revision is unsupported")
+    return since(marker, "0006_posts") and not since(marker, "0012_remove_chatbot")
 
 
 def table_contract(connection, name):
@@ -84,13 +102,20 @@ def validate_research(connection, check_privileges=True):
     marker = connection.execute(text("SELECT version_num FROM research.alembic_version")).scalar_one()
     if marker not in REVISIONS:
         raise RuntimeError("Research revision is unsupported")
+    # #124: a 0012 marker drops these tables from every stage below, before each stage's presence
+    # check; before 0012 a missing one is drift (refused).
+    removed = set(REMOVED_TABLES) if since(marker, '0012_remove_chatbot') else set()
+
+    def present():
+        return (set(expected) - removed).issubset(tables)
+
     if since(marker, '0003_sessions'):
         expected.update(json.loads((Path(__file__).resolve().parent.parent / "db" / "003_sessions_contract.json").read_text()))
-        if not set(expected).issubset(tables):
+        if not present():
             raise RuntimeError("Conversation schema is incomplete")
     if since(marker, '0004_publication'):
         expected.update(json.loads((Path(__file__).resolve().parent.parent / "db" / "004_publication_contract.json").read_text()))
-        if not set(expected).issubset(tables):
+        if not present():
             raise RuntimeError("Publication schema is incomplete")
         function = connection.execute(text("SELECT p.oid,p.prosrc,p.prosecdef,p.proconfig,r.rolsuper FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner WHERE p.oid=to_regprocedure('research.set_membership(text,text,uuid,boolean,text,timestamptz,text)')")).one_or_none()
         frozen = (Path(__file__).resolve().parent.parent / "db" / "004_publication.sql").read_text().split("$membership$")[1].strip()
@@ -98,15 +123,15 @@ def validate_research(connection, check_privileges=True):
             raise RuntimeError("Membership authority does not match the reviewed function")
     if since(marker, '0005_writing'):
         expected.update(json.loads((Path(__file__).resolve().parent.parent / 'db/005_writing_contract.json').read_text()))
-        if not set(expected).issubset(tables):
+        if not present():
             raise RuntimeError('Writing schema is incomplete')
     if since(marker, '0006_posts'):
         expected.update(json.loads((Path(__file__).resolve().parent.parent / 'db/006_posts_contract.json').read_text()))
-        if not set(expected).issubset(tables):
+        if not present():
             raise RuntimeError('Posts schema is incomplete')
     if since(marker, '0007_post_blocks'):
         expected.update(json.loads((Path(__file__).resolve().parent.parent / 'db/007_post_blocks_contract.json').read_text()))
-        if not set(expected).issubset(tables):
+        if not present():
             raise RuntimeError('Block preservation schema is incomplete')
     if since(marker, '0008_version_authors'):
         additions = json.loads((Path(__file__).resolve().parent.parent / 'db/008_version_authors_contract.json').read_text())
@@ -121,13 +146,24 @@ def validate_research(connection, check_privileges=True):
                     expected[name][field].update(values)
             else:
                 expected[name] = changes
-        if not set(expected).issubset(tables):
+        if not present():
             raise RuntimeError('PAT schema is incomplete')
     if since(marker, '0010_research_wiki'):
         additions = json.loads((Path(__file__).resolve().parent.parent / 'db/research_0010_wiki_contract.json').read_text())
         for name, changes in additions.items():
             for field, values in changes.items():
                 expected[name][field].update(values)
+    if removed:
+        if removed & tables:
+            raise RuntimeError("Removed chatbot tables remain")
+        if connection.execute(text("SELECT count(*) FROM pg_namespace WHERE nspname = ANY(:names)"),
+                              {"names": list(RUNNER_SCHEMAS)}).scalar_one():
+            raise RuntimeError("Runner schemas remain")
+        if connection.execute(text("SELECT count(*) FROM pg_roles WHERE rolname = ANY(:names)"),
+                              {"names": list(RUNNER_ROLES)}).scalar_one():
+            raise RuntimeError("Runner roles remain")
+        for name in removed:
+            expected.pop(name)
     audit = None
     if since(marker, '0011_ui_feedback'):
         # #119 R2: 0011 changes no table (credentials stays as #104 D2 left it); it adds only the audit function.
@@ -153,7 +189,7 @@ def validate_research(connection, check_privileges=True):
         raise RuntimeError("Research schema grant is missing")
     required = {"items": {"SELECT", "INSERT", "UPDATE"}, "relations": {"SELECT", "INSERT", "UPDATE"},
                 "versions": {"SELECT", "INSERT"}, "idempotency": {"SELECT", "INSERT"}, "alembic_version": {"SELECT"}}
-    if since(marker, '0003_sessions'):
+    if since(marker, '0003_sessions') and "conversations" not in removed:
         if "conversations" not in tables:
             raise RuntimeError("Conversation schema is incomplete")
         required["conversations"] = {"SELECT", "INSERT", "UPDATE"}
@@ -172,6 +208,8 @@ def validate_research(connection, check_privileges=True):
         required.update(post_images={'SELECT', 'INSERT', 'UPDATE'}, posts={'SELECT', 'INSERT', 'UPDATE'}, post_drafts={'SELECT', 'INSERT', 'UPDATE'},
                         post_versions={'SELECT', 'INSERT'}, post_proposals={'SELECT', 'INSERT', 'UPDATE'},
                         post_publications={'SELECT', 'INSERT'}, post_publication_heads={'SELECT', 'INSERT', 'UPDATE'})
+    for name in removed:
+        required.pop(name, None)  # #124: dropped by 0012 with their grants
     if since(marker, '0007_post_blocks'):
         required['post_markdown_backups'] = set()
     if since(marker, '0009_research_pats'):

@@ -19,7 +19,7 @@ const posts = [];
 let deletes = 0;
 let lastSecret = "";
 async function login(kind) {
-  await setMock(`me=normal&health=normal&logout=normal&nextLogin=${kind}&reuse=0&as=&access=approved&codex=unavailable&runner=&runnerAll=`);
+  await setMock(`me=normal&health=normal&logout=normal&nextLogin=${kind}&reuse=0&as=&access=approved`);
   await page.goto(U("/"));
   await page.locator("header").getByRole("link", { name: "GitHub 로그인" }).first().click();
   await page.locator("header").getByText("mock-user").first().waitFor();

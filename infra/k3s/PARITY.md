@@ -1,5 +1,7 @@
 # Production ↔ development parity
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). Production is the OCI aarch64 node. Development is the x86_64 KVM guest `anxious-dev` on the development server ([DEV-VM.md](DEV-VM.md), issue #48). This table is the single place that says how the two differ and whether each difference is allowed. DEV-VM.md and the hosting documents describe how to build each side, and point here for the judgement.
 
 ## Classes
@@ -74,8 +76,8 @@ Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). 
 
 | Item | Production | Development candidate | Class / guard |
 | --- | --- | --- | --- |
-| D7 Traefik HTTPS transport | Exact operational Service/Pod selector/numeric targetPort, finalized during separately approved production inventory | Environment's actual Service/Pod selector/targetPort are renderer inputs | May differ in namespace/service/selector/port only. Same source and TLS reference identity/Host preservation, exact one-rule egress, no API8080/host/remote-node widening. Runner build arguments must match each environment's Service. Unknown/private-route bypass stops activation. [Production procedure](../hosting/m3/agent-research/R2-PRODUCTION-PREFLIGHT.md). |
-| Historical synthetic world443/TLS/file-root fixture | Not installed | Window2 amd64 A passed, first outside B HTTPS failed; temporary objects/origin/relay removed | Historical dev-only difference, retired by D9. Do not recreate dev HTTPS B or actual-model gate. [Old plan](../hosting/m3/agent-research/DEV-FIXTURE-PLAN.md). Production arm64 no-model probe remains separately approved; final compatible-image B3 remains dev-only. |
+| D7 Traefik HTTPS transport | Exact operational Service/Pod selector/numeric targetPort, finalized during separately approved production inventory | Environment's actual Service/Pod selector/targetPort are renderer inputs | May differ in namespace/service/selector/port only. Same source and TLS reference identity/Host preservation, exact one-rule egress, no API8080/host/remote-node widening. Runner build arguments must match each environment's Service. Unknown/private-route bypass stops activation. Production procedure: #97 / PR #103 (runner-only; removed in #124). |
+| Historical synthetic world443/TLS/file-root fixture | Not installed | Window2 amd64 A passed, first outside B HTTPS failed; temporary objects/origin/relay removed | Historical dev-only difference, retired by D9. Do not recreate dev HTTPS B or actual-model gate. Old plan: #97 / PR #103 (`m3/agent-research/` removed in #124). Production arm64 no-model probe remains separately approved; final compatible-image B3 remains dev-only. |
 
 ### Why no #62 policy admits a codex-trial source
 

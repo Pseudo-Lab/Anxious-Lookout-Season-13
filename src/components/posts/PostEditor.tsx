@@ -257,7 +257,7 @@ export default function PostEditor({
         ? { version: post.version, id: post.latestVersion.id }
         : null
   );
-  // 내용 기준이 바뀌었는지(다른 저장·제안 수락). 발행만 바뀐 경우는 비교 없이 저장한다(commit은 expectedVersion으로 현재 version을 보낸다).
+  // 내용 기준이 바뀌었는지(다른 곳의 저장). 발행만 바뀐 경우는 비교 없이 저장한다(commit은 expectedVersion으로 현재 version을 보낸다).
   const contentMoved = !!post && !!startBase && startBase.id !== post.latestVersion.id;
   const baseChanged = !!post && !!startBase && (contentMoved || startBase.version !== post.version);
 

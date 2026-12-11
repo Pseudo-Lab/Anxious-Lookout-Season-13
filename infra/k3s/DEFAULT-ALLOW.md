@@ -1,5 +1,7 @@
 # Issue #13: default-allow transition (decision C)
 
+> **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
+
 > **Partly superseded by #62 (2026-11-14).** m2-hosting gets ingress policy again:
 > - the renderer emits `hosting-api-ingress`, `hosting-web-ingress` and `hosting-postgres-ingress`;
 > - the runner CNP's `toEntities: all` egress is replaced by an allowlist;
@@ -12,11 +14,11 @@
 > - Step 0 itself queries CNPs, ipsets and sync units that a new node never had.
 > - Since #54 `infra/hosting/render.sh` no longer renders `hosting-boundary`, so a node installed from current source already has the target policy state.
 >
-> A new node reaches the same end state with the standalone commands in [DEV-VM.md](DEV-VM.md), runner preparation step 1 (the Pod CIDR → TCP 6443 rule and absence checks). Of step 4 below, only these checks apply to a new or synthetic node:
+> A new node reaches the same end state with the standalone commands in [DEV-VM.md](DEV-VM.md), hosting procedure step 1 (the Pod CIDR → TCP 6443 rule and absence checks). Of step 4 below, only these checks apply to a new or synthetic node:
 > - deleted objects absent (`--ignore-not-found`)
-> - codex-runner policies present
+> - the three m2-hosting ingress CNPs present (#62; the codex-runner check is retired with the runner, #124)
 > - Cilium forwarding/NAT chains and status
-> - the API Pod's verified-TLS request to `10.0.0.107:6443`
+> - the site checks in DEV-VM.md hosting procedure step 2 (the current API Pod mounts no ServiceAccount token, so the step 4 `/run/runner-kube` request to `10.0.0.107:6443` is a pre-#124 record, not a current check)
 > - DNS/HTTPS
 >
 > These do not apply: the old ipset/rule and sync-unit checks, the metrics outcome, and the real login → Codex response → logout run, which needs a real provider. See [PARITY.md](PARITY.md).

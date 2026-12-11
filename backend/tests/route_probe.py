@@ -36,8 +36,8 @@ with httpx.Client(base_url="http://gateway:8080", timeout=3, trust_env=False) as
         assert response.status_code == 200 and response.json()["service"] == "web", (host, response.status_code)
         assert client.get("/api/interna", headers={"Host": host}).json() == {"service": "api", "path": "/api/interna"}
     # #62 second layer: the test-only leak.invalid route forwards everything to the real public-
-    # listener gate (tests/route_gate_fixture.py) with the runner switch flag ON. Traefik's own proxy
-    # headers and uvicorn's decoding must still keep every form of the callback out.
+    # listener gate (tests/route_gate_fixture.py). It refuses the whole /api/internal prefix (#124: no
+    # internal route remains); uvicorn's decoding must still keep every encoded form out.
     gate_404 = {"error": {"code": "not_found", "message": "Not found"}}
     for path in ("/api/internal/research/tools", "/api/internal", "/api/%69nternal/research/tools",
                  "/api/internal%2Fresearch/tools", "/api/internal%2fresearch%2ftools", "/api%2Finternal%2Fresearch%2Ftools",
@@ -53,5 +53,5 @@ with httpx.Client(base_url="http://gateway:8080", timeout=3, trust_env=False) as
         assert client.get("/api/health", headers={"Host": host}).status_code == 404
         assert client.get("/android-agent/assets/file", headers={"Host": host}).json()["service"] == "android"
 print("PASS real Traefik exact IP Host, API boundary, hostless-root denial and existing android route coexistence; "
-      "#62 /api/internal closed at Traefik (encoded forms included) and at the real gate behind Traefik with the switch flag on; "
+      "#62 /api/internal closed at Traefik (encoded forms included) and at the real gate behind Traefik; "
       "port admission remains API/entrypoint responsibility")

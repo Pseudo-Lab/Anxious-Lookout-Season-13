@@ -6,6 +6,8 @@ Probe configuration lives in probes.env. API exec deadlines are 10s (startup10sÃ
 
 For active-OAuth compatible release changes, RELEASE-ROUNDTRIP.md uses render-image-patch.sh to modify only one named app container image, retaining operational configuration/data/probes. verify-release-roundtrip.sh exercises actual distinct old/candidate digests, mixed-version sequential stages, approved administrator/session/DB preservation, candidate Chromium and exact original-image recovery in a fresh Docker project. It does not apply the initial disabled-OAuth renderer to a live service.
 
+#124 (removing the chatbot from a running site): [REMOVE-CHATBOT.md](REMOVE-CHATBOT.md). It covers the api Deployment patch (render-api-env.sh), the image switch, the paired DB/image backup and candidate check, the single approval gate before research revision 0012, and runner cleanup. Like every renderer here, its scripts only emit.
+
 ## Build and release
 
 Set actual RELEASE_SHA and RELEASE_BUILT_AT in an ignored worktree `.env` copied from `.env.example`. Compose project is `anxious-s13-back`, loopback API/web/gateway ports default to 28080/23000/28000. Root Compose commits no container_name, mounts no Docker socket and exposes no PostgreSQL port.
@@ -58,38 +60,28 @@ Create these only after target/diff/baseline/rollback review. Secret file modes/
      bash infra/hosting/render-migration.sh > /tmp/m2-auth-migration.yaml
    ```
 
-3. Review resource list/diff and server dry-run in the approved namespace sequence before real apply. New namespace m2-hosting, new m2-postgres-retain StorageClass, SA, ConfigMap, PostgreSQL StatefulSet/PVC/headless Service, web/API Deployments/Services (plus `api-internal`), the three m2-hosting ingress CiliumNetworkPolicies (#62) and owned IngressRoute only; see the network note below. Default StorageClass and existing PVs/namespaces/apps remain untouched. Establish policies before workload exposure and observe policy realization. Do not interpret absent namespace/Secret/PVC prerequisites as a completed server dry-run.
+3. Review resource list/diff and server dry-run in the approved namespace sequence before real apply. New namespace m2-hosting, new m2-postgres-retain StorageClass, SA, ConfigMap, PostgreSQL StatefulSet/PVC/headless Service, web/API Deployments/Services, the three m2-hosting ingress CiliumNetworkPolicies (#62) and owned IngressRoute only; see the network note below. Default StorageClass and existing PVs/namespaces/apps remain untouched. Establish policies before workload exposure and observe policy realization. Do not interpret absent namespace/Secret/PVC prerequisites as a completed server dry-run.
 4. On explicit application authorization, create dedicated namespace/retaining storage/policy/config/secrets, start PG, wait for ready/volume ownership, run explicit **auth-alembic-0001** Job, then web/API rollout. Cluster-scoped Namespace/StorageClass bootstrap is separate from the namespaced SA; wait for authorized namespace creation before namespaced server dry-runs. Check actual role login/schema as well as pg_isready. No automatic API-startup migrations or DB resets. Request budgets/surge are initial values; measure them on this node.
 5. IngressRoute selects only the actual numeric public IPv4 Host from mandatory M2_PUBLIC_ORIGIN. Existing hostless `/android-agent` resource is not edited: the web rule excludes both `/android-agent` and `/android-agent/`. API matcher is exact `/api` or `/api/` prefix except anything starting with `/api/internal` (#62: not routed at all); `/apis` goes to web. Dashboard/TLS/hostless root fallback are not added. Browser uses the actual public origin. Host matching ignores port, so verify existing entrypoint/ServiceLB external port matches the exact AUTH_ORIGIN; actual auth separately enforces Host/protocol/port. Verify unspecified Host/IP cannot expose M2 root/API and compare original existing routes.
 6. Validate status/versions/web assets/content-type/cache/real 404, role/DB behavior, resource/restart readings and M1 authorized-source controls + policy drop evidence for denials. Ready alone or timeout without evidence is insufficient.
 
-**Network policy (#62):** `render.sh` emits three ingress-only CiliumNetworkPolicies. Egress from m2-hosting stays default allow.
+**Network policy (#62, #124):** `render.sh` emits three ingress-only CiliumNetworkPolicies. Egress from m2-hosting stays default allow.
 
 | CNP | Selects | Ingress allowed |
 | --- | --- | --- |
-| `hosting-api-ingress` | `app=hosting-api` | 8080 from the kube-system Traefik Pod (`app.kubernetes.io/name=traefik`); 8081 from codex-runner `anxious.io/managed=user-runner` Pods. With `M2_RUNNER_CALLBACK_TRANSITION=true`, also 8080 from those runner Pods |
+| `hosting-api-ingress` | `app=hosting-api` | 8080 from the kube-system Traefik Pod (`app.kubernetes.io/name=traefik`) |
 | `hosting-web-ingress` | `app=hosting-web` | 8080 from Traefik |
-| `hosting-postgres-ingress` | `app=hosting-postgres` | 5432 from `app=hosting-api`, `app=hosting-ops` (migration Jobs), runner-control `app=runner-controller`, and the `host` entity |
+| `hosting-postgres-ingress` | `app=hosting-postgres` | 5432 from `app=hosting-api` and `app=hosting-ops` (migration Jobs) |
 
-- **API listeners.** The API process (`python -m app.serve`) listens on both ports:
-  - public 8080 (Service `api`, Traefik);
-  - internal 8081 (Service `api-internal`), which serves only `POST /api/internal/research/tools`.
+- **One API listener.** The API process (`python -m app.serve`) listens on 8080 only (Service `api`, Traefik). The runner callback listener 8081, its Service `api-internal`, the codex-runner and runner-controller ingress rules, the `host` entry on 5432 and the `M2_RUNNER_CALLBACK_TRANSITION` / `API_INTERNAL_CALLBACK_ON_PUBLIC` switch were removed with the chatbot (#124).
 - **The `/api/internal` prefix is never public.**
-  - The IngressRoute excludes `PathPrefix(/api/internal)`, so Traefik answers 404. There is no trailing slash on purpose. Traefik 3.7.8 matches `%2F`, `%5C`, `%3B` and `%00` undecoded, so `/api/internal%2Fresearch/tools` is not under `/api/internal/` for Traefik, while uvicorn decodes it into the callback path. The shared kube-system entrypoint's encoded-character settings are not changed for this.
-  - The public listener answers 404 for the decoded prefix.
-  - Exception: with `API_INTERNAL_CALLBACK_ON_PUBLIC=true` the public listener serves the exact callback path, and only to a request with no proxy header (`X-Forwarded-*`, `X-Real-Ip`, `Forwarded`). Traefik adds `X-Forwarded-For`, `X-Real-Ip` and `X-Forwarded-Server` to every request, while a runner callback sends none.
-  - The renderer sets the flag from `M2_RUNNER_CALLBACK_TRANSITION` (default `false`). It is `true` only during the #62 runner switch.
+  - The IngressRoute excludes `PathPrefix(/api/internal)`, so Traefik answers 404. There is no trailing slash on purpose. Traefik 3.7.8 matches `%2F`, `%5C`, `%3B` and `%00` undecoded, so `/api/internal%2Fresearch/tools` is not under `/api/internal/` for Traefik, while uvicorn decodes it. The shared kube-system entrypoint's encoded-character settings are not changed for this.
+  - The API itself answers 404 for the decoded prefix, with or without proxy headers (`app/serve.py`); it serves no `/api/internal` route.
   - `/api%2Finternal/...` is not under `/api/` for Traefik, so it goes to web, which has no API proxy.
 - **`AUTH_TRUSTED_PROXY_CIDRS` stays the Pod CIDR.** Because `hosting-api-ingress` admits only Traefik to 8080, in effect it trusts Traefik alone.
-- **The `host` entry on 5432 is for the host `issue16-controller`.** That controller runs with `--network=host` and does storage preparation until #63. It reaches the postgres Pod IP from the node.
-  - On this single node, `host` means this node only: `remote-node` is not admitted.
-  - `host` also covers hostNetwork Pods.
-  - Remove the entry with #63 ([PARITY.md](../k3s/PARITY.md)).
-- **Probes are exec,** so no other host ingress is needed. `kubectl exec postgres-0 -- pg_dump` backups do not use the network.
+- **Probes are exec,** so no host ingress is needed. `kubectl exec postgres-0 -- pg_dump` backups do not use the network.
 - **Name history.** The pre-#13 objects `hosting-boundary` and `hosting-access-web-link-v1` stay retired, and `postboot-check.sh` still requires them to be absent. History is in [DEFAULT-ALLOW.md](../k3s/DEFAULT-ALLOW.md).
-- **Switch procedure:** `m3/user-runner-e2e/RUNNER-NETWORK.md`.
-- **Production routing differs.** Production's public routes come from the #7 root HTTPS package (`m3/https_prepare.py`), not from this renderer. Its api Deployment sets env directly, without `envFrom`. The P1 HTTPS route already excludes `/api/internal`, with an encoded-character middleware. Never apply this renderer's output to production as a whole; #62 applies only its own objects there (PARITY "m2-hosting public routing").
-- **No codex-trial source is admitted.** The `codex-trial` namespace (#7, production only) has its own database. Its old callback link to this API was deleted in #13 C.
+- **Production routing differs.** Production's public routes come from the #7 root HTTPS package (`m3/https_prepare.py`), not from this renderer. Its api Deployment sets env directly, without `envFrom`. The P1 HTTPS route already excludes `/api/internal`, with an encoded-character middleware. Never apply this renderer's output to production as a whole (PARITY "m2-hosting public routing").
 - Real provider URLs are hardcoded. DNS FQDN enforcement is not claimed (#70). Tenant labels/materials-api/agent-manager labels are not reused.
 
 ## Data persistence and rollback

@@ -7,9 +7,6 @@ from app.migrate import migrate
 from tests.test_research import identity, headers, create, material
 from tests.test_posts import make_draft, commit, content, ROOT
 from tests.test_post_publications import preview, publish
-from tests.test_post_proposals import turn
-from tests.test_page_chat import callback
-from tests.retained_proposals import seed_proposal
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -80,29 +77,6 @@ def test_sources_auto_explicit_remove_and_public_snapshot(client, admin):
     assert stored['materialIds'] == [manual['id'],source['id']]
     assert stored['materialSources'][1]['documentIds'] == [doc['id']]
     assert len(client.get('/api/research/post-material-options?q=Direct').json()['items']) == 1
-
-
-def test_material_only_proposal_accept_stale_preview_archive_and_foreign(client, admin):
-    owner, auth = identity(client, admin)
-    source = create(client, auth)
-    session, runner = turn(client, auth, owner)
-    args = content(materialIds=[source['id']]); args.pop('slug')
-    proposed = seed_proposal(client, session, runner, 'research_post_propose', {**{k:v for k,v in args.items() if k!='content'},'contentInput':{'format':'markdown','text':'# Text'},'mutationId':str(uuid.uuid4())})
-    assert proposed.status_code == 200, proposed.text
-    assert proposed.json()['slug'] == '' and proposed.json()['materialSources'][0]['documentIds'] == []
-    assert client.get('/api/research/posts').json()['items'] == []
-    accepted = client.post('/api/research/post-proposals/'+proposed.json()['id']+'/accept', json={**args,'expectedProposalVersion':1}, headers=headers(auth))
-    assert accepted.status_code == 200, accepted.text
-    post = accepted.json()['post']; shown = preview(client, post)
-    assert client.patch('/api/research/materials/'+source['id'], json={**material(title='New title'), 'expectedVersion':1}, headers=headers(auth)).status_code == 200
-    stale = client.post('/api/research/posts/'+post['id']+'/publications', json={k:shown[k] for k in ('versionId','expectedVersion','previewToken')}, headers=headers(auth))
-    assert stale.status_code == 409
-    assert client.request('DELETE', '/api/research/materials/'+source['id'], json={'expectedVersion':2}, headers=headers(auth)).status_code == 200
-    shown = preview(client, post); assert shown['publishable'] is False
-    assert client.post('/api/research/posts/'+post['id']+'/publications', json={k:shown[k] for k in ('versionId','expectedVersion','previewToken')}, headers=headers(auth)).status_code == 422
-    assert client.post(ROOT, json=content(materialIds=[source['id']]), headers=headers(auth)).status_code == 422
-    _, other = identity(client, admin, '222222')
-    assert client.post(ROOT, json=content(materialIds=[source['id']]), headers=headers(other)).status_code == 404
 
 
 def test_legacy_payload_and_snapshot_are_read_without_rewriting(client, admin):

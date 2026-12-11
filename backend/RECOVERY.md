@@ -1,5 +1,7 @@
 # M3 isolated recovery rehearsal
 
+> **#124 (2026-12-10):** the chatbot (sessions, runner/native fixture, broker, internal callback, proposals tooling) is removed. Chatbot parts below are historical evidence; the probes and overlays they name may no longer exist.
+
 This supplements the existing full DB backup and auth-only invariant checks. It is development evidence and reviewed procedure source, not authorization to modify an operating DB, deploy a runner or consume a model credential.
 
 The existing `infra/hosting/db-backup.sh` already dumps the complete DB with --no-owner/--no-privileges, private atomic archive/checksum publication and collision protection. Do not create a second dump implementation. `app.restore_research` accepts a separately supplied RESTORE_DATABASE_URL, an explicit matching `restore_*` candidate name and --confirm-isolated-candidate; it never defaults to ADMIN_DATABASE_URL or silently initializes/resets a schema. It validates the frozen M2/research structures first, then reapplies only reviewed GRANT/REVOKE statements from immutable migration inputs. Existing app role passwords remain unchanged. It validates effective table/column grants afterward and rejects unexpected privileges. It revokes old browser/OAuth/tool grants, marks interrupted conversations failed and retains private materials, versions, relations, retry records, contexts and conversation originals/cache. Reconcile approval changes made since the dump before real recovery.

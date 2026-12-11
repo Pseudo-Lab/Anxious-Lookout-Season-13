@@ -1,5 +1,5 @@
 """Direct agent saves reuse version/graph validation and never consume human drafts."""
-from .post_proposals import Propose as SavePost
+from .post_inputs import Propose as SavePost
 from .research import fail
 from .version_authors import saved
 

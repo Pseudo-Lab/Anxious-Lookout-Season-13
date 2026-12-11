@@ -32,6 +32,8 @@ def restore_candidate(url, password, expected_database):
             if not existing:
                 connection.connection.driver_connection.execute(sql.SQL("CREATE ROLE anxious_api LOGIN PASSWORD {}").format(sql.Literal(password)))
             frozen = Path(__file__).resolve().parent.parent / "db"
+            # #124: a 0012 candidate takes one explicit grant list; the 001-0011 chain below also grants on
+            # the tables 0012 dropped. Earlier markers keep the chain unchanged.
             inputs = ["001_auth.sql", "002_research.sql"]
             if since(marker, '0003_sessions'):
                 inputs.append("003_sessions.sql")
@@ -51,6 +53,8 @@ def restore_candidate(url, password, expected_database):
                 inputs.append('research_0010_wiki.sql')  # No grants of its own; kept for a complete reviewed input list.
             if since(marker, '0011_ui_feedback'):
                 inputs.append('research_0011_ui_feedback.sql')  # REVOKE/GRANT EXECUTE on the membership audit function.
+            if since(marker, '0012_remove_chatbot'):
+                inputs = ['research_0012_restore_grants.sql']
             for filename in inputs:
                 for statement in (frozen / filename).read_text().split(";"):
                     statement = statement.strip()
@@ -63,15 +67,15 @@ def restore_candidate(url, password, expected_database):
             if since(marker, '0007_post_blocks'):
                 from research_alembic.post_blocks_migration import verify_backups
                 verify_backups(connection)
-            # Restore revokes browser and tool grants without deleting any
-            # personal conversations, versions, relations or original homes.
+            # Restore revokes browser and PAT grants without deleting any versions or relations.
             connection.execute(text("DELETE FROM auth.sessions"))
             connection.execute(text("DELETE FROM auth.oauth_transactions"))
-            from .research_credentials import revoke_sessions
-            revoke_sessions(connection)
             if since(marker, '0009_research_pats'):
                 connection.execute(text('UPDATE research.credentials SET revoked_at=COALESCE(revoked_at,clock_timestamp())'))
-            if since(marker, '0003_sessions'):
+            # A pre-#124 backup still holds chatbot conversations: clear their tool grants (#124: no
+            # code reads them any more; the table is absent once the chatbot data migration ran).
+            if since(marker, '0003_sessions') and connection.execute(
+                    text("SELECT to_regclass('research.conversations')")).scalar_one() is not None:
                 connection.execute(text("""
                     UPDATE research.conversations
                     SET tool_token_hash=NULL, tool_expires_at=NULL, login_hash=NULL,
