@@ -14,11 +14,11 @@
 > - Step 0 itself queries CNPs, ipsets and sync units that a new node never had.
 > - Since #54 `infra/hosting/render.sh` no longer renders `hosting-boundary`, so a node installed from current source already has the target policy state.
 >
-> A new node reaches the same end state with the standalone commands in [DEV-VM.md](DEV-VM.md), hosting procedure step 1 (the Pod CIDR → TCP 6443 rule and absence checks). Of step 4 below, only these checks apply to a new or synthetic node:
+> A new node reaches the same end state with the standalone commands in [README.md](README.md) "New node", "Network contract" (the Pod CIDR → TCP 6443 rule and absence checks). Of step 4 below, only these checks apply to a new node:
 > - deleted objects absent (`--ignore-not-found`)
 > - the three m2-hosting ingress CNPs present (#62; the codex-runner check is retired with the runner, #124)
 > - Cilium forwarding/NAT chains and status
-> - the site checks in DEV-VM.md hosting procedure step 2 (the current API Pod mounts no ServiceAccount token, so the step 4 `/run/runner-kube` request to `10.0.0.107:6443` is a pre-#124 record, not a current check)
+> - README.md "Site checks" (the current API Pod mounts no ServiceAccount token, so the step 4 `/run/runner-kube` request to `10.0.0.107:6443` is a pre-#124 record, not a current check)
 > - DNS/HTTPS
 >
 > These do not apply: the old ipset/rule and sync-unit checks, the metrics outcome, and the real login → Codex response → logout run, which needs a real provider. See [PARITY.md](PARITY.md).

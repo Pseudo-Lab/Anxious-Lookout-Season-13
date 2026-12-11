@@ -29,7 +29,7 @@ sudo /usr/local/bin/k3s crictl inspecti docker.io/library/NAME@sha256:DIGEST   #
 
 Do not use `images import --digests`: it creates `import-<date>@sha256:` reference names for the archive index instead of the repository digest reference.
 
-Building these linux/arm64 images on the x86_64 development server instead of the node: [CROSS-BUILD.md](CROSS-BUILD.md). Production ↔ development differences (images, policy state, worker DB route, login/origin): [PARITY.md](../k3s/PARITY.md). Use actual digest-qualified image names returned by containerd when rendering. Do not assume a Docker build alone made images available to kubelet. No embedded/private registry or host firewall change is introduced.
+Building these linux/arm64 images on the x86_64 development server instead of the node: [CROSS-BUILD.md](CROSS-BUILD.md). Production records, and the last recorded differences of the development VM deleted in #125 (images, policy state, worker DB route, login/origin): [PARITY.md](../k3s/PARITY.md). Use actual digest-qualified image names returned by containerd when rendering. Do not assume a Docker build alone made images available to kubelet. No embedded/private registry or host firewall change is introduced.
 
 ## Private configuration inputs
 

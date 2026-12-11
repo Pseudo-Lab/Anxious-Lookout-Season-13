@@ -10,8 +10,8 @@ The active network baseline is [issue #13 decision C](https://github.com/Pseudo-
 - Host VCN: `10.0.0.0/24`; Pods: `10.42.0.0/16`; Services: `10.43.0.0/16`.
 - Cilium replaces Flannel and kube-router policy; kube-proxy remains enabled. IPv4 only.
 - One node has no high availability; local-path PVCs depend on its disk.
-- Development and rehearsal use an x86_64 KVM guest with the same pins and configuration: [DEV-VM.md](DEV-VM.md).
-- Production ↔ development differences and whether each is allowed: [PARITY.md](PARITY.md). A change that creates a new difference adds a row there.
+- **There is no development cluster.** The x86_64 development VM `anxious-dev` (#48) was deleted on 2026-12-11 with the user's approval (#125). Development and verification run in Docker. No place rehearses these procedures before production, so a procedure's first run on production is its first run on k3s from current source. The VM's build guide `DEV-VM.md` was removed in #125; its last version is in commit c88e9d3. Its node-generic steps are in "New node" and "Site checks" below.
+- [PARITY.md](PARITY.md) keeps the production records and recorded decisions, with the development VM's last recorded state as history.
 
 Record routes, Docker health, firewall rules, SELinux/NetworkManager configuration and recovery access before installation. `versions.env` pins versions; install `config.yaml` as `/etc/rancher/k3s/config.yaml` mode 0600, preserve Docker configuration and keep SELinux enforcing with the k3s policy package. Exclude CNI interfaces from NetworkManager management without restarting the remote host connection.
 
@@ -27,13 +27,86 @@ The runner is removed from the source (#124). The `codex-runner` KNP/CNP, `codex
 
 Firewalld public zone permits Pod CIDR `10.42.0.0/16` to TCP6443 in runtime and permanent configuration. This is the explicit issue-13 user decision superseding the earlier rejection of a Pod CIDR API exception. It grants no other host port and no public internet API access. Both old API and metrics ipset rules and entries and the installed sync script/service/timer are retired. No replacement 10250 grant is added: metrics scraping may fail and must be recorded separately.
 
+## New node
+
+No new node is planned. These steps are what the removed `DEV-VM.md` said for a node installed from current source; [DEFAULT-ALLOW.md](DEFAULT-ALLOW.md) points here. They ran only on the x86_64 development VM (#48 R4, 2026-10-25), so a run on any other node is a first run.
+
+**Docker Engine first, then k3s.** Production record (2026-10-25, read on the OCI node, issue #48 comment "운영 노드 Docker 기록"):
+
+| Item | Production (aarch64) |
+| --- | --- |
+| Repository | Docker's official RHEL repository `docker-ce-stable` (`https://download.docker.com/linux/rhel/$releasever/$basearch/stable`). The Oracle repositories' docker/podman packages are not used. |
+| RPMs | `docker-ce` 29.6.1-1.el9, `docker-ce-cli` 29.6.1-1.el9, `containerd.io` 2.2.5-1.el9, `docker-buildx-plugin` 0.35.0-1.el9, `docker-compose-plugin` 5.3.1-1.el9, `docker-ce-rootless-extras` 29.6.1-1.el9 (installed as a dependency; rootless mode unused: no `slirp4netns`/`fuse-overlayfs`, daemon runs as root) |
+| Engine | 29.6.1 (API 1.55), containerd v2.2.5 |
+| `/etc/docker/daemon.json` | absent: every daemon setting is the default |
+| Storage | `overlayfs`, `driver-type io.containerd.snapshotter.v1` (containerd image store, on by default in 29.x) |
+| `docker.service` | enabled, active |
+
+Install the same versions from the same repository, **before k3s**. Do not create `/etc/docker/daemon.json`:
+
+```sh
+sudo dnf install -y dnf-plugins-core   # minimal OS has no config-manager
+sudo dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+sudo dnf install docker-ce-29.6.1-1.el9 docker-ce-cli-29.6.1-1.el9 containerd.io-2.2.5-1.el9 \
+  docker-buildx-plugin-0.35.0-1.el9 docker-compose-plugin-5.3.1-1.el9 docker-ce-rootless-extras-29.6.1-1.el9
+sudo systemctl enable --now docker.service
+rpm -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+test ! -e /etc/docker/daemon.json
+docker info --format '{{.Driver}} | {{json .DriverStatus}}'
+```
+
+- **Exact versions:** if a package name with an exact version is not found, list the published builds with `dnf list --showduplicates docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin` and pick the build for the node's architecture with the same version and release. Record the `rpm -q` output.
+- **`docker-ce-rootless-extras`:** `docker-ce` pulls it in as a weak dependency. Without a version, the repository picks its latest build (29.9.2 in R4), so the command above pins it to the engine version. Rootless mode is not used.
+- **Image store check:** the `docker info` line must show `overlayfs` with `driver-type io.containerd.snapshotter.v1`, the same as production. Do not continue if it does not. Images built there then have OCI index digests as local IDs, and the archive audits accept them (#52).
+- After Docker, follow the Docker preservation steps in "Layout and installation" as written.
+- **Docker installed after k3s breaks Pod networking.** In R4 Docker was installed on a VM where k3s and Cilium were already running. Afterwards `iptables-save` had no `CILIUM_FORWARD`/`CILIUM_INPUT`/`CILIUM_OUTPUT` chains, and Pods lost gateway and DNS access, while `cilium status` still reported Ready. Whether the Docker installation triggered a firewalld reload was not determined, and the order in which Docker and k3s were installed on the production node is not recorded. Install Docker first. If k3s is already there, check the dataplane after installing Docker, not just agent health:
+
+  ```sh
+  sudo iptables-save | grep -c '^:CILIUM_FORWARD'    # must be 1
+  # plus a one-off Pod: DNS lookup and HTTPS to https://get.k3s.io
+  ```
+
+  If the chains are missing, restore them with the Cilium rollout restart in "Backups and recovery" (the firewalld reload recovery), then repeat the Pod check. In R4 this restored the chains and the same Pod request returned 200.
+
+**Minimal-OS details** measured in R4 (2026-10-25, Oracle Linux 9.7 minimal). Whether the production node needed the same steps is not recorded:
+
+- **`tar` is missing** from the minimal install. The k3s installer and the Cilium CLI archive need it: `sudo dnf install -y tar`.
+- **k3s binary:** download it from the official release, verify the release checksum and install it as `/usr/local/bin/k3s` mode 0755. Copy `config.yaml` to `/etc/rancher/k3s/config.yaml` mode 0600.
+- **Installer:** run it with `INSTALL_K3S_SKIP_DOWNLOAD=binary`, not `=true`. `true` also skips the SELinux RPMs. `binary` skips only the binary, and the installer installs `k3s-selinux` (1.6-1.el9 in R4) and `container-selinux` from the official Rancher repository. The Cilium CLI archive is `cilium-linux-arm64.tar.gz` on aarch64 (`cilium-linux-amd64.tar.gz` on x86_64):
+
+  ```sh
+  sudo env INSTALL_K3S_SKIP_DOWNLOAD=binary INSTALL_K3S_VERSION='v1.36.4+k3s1' sh ./install-k3s.sh server
+  sudo tar -xzf cilium-linux-arm64.tar.gz -C /usr/local/bin cilium
+  sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml /usr/local/bin/cilium install --version 1.20.2 --values cilium-values.yaml
+  ```
+
+- **Checks:** SELinux stays enforcing, the Cilium ConfigMap shows `kube-proxy-replacement: "false"`, and Cilium and the node are Ready.
+
+**Network contract:** issue #13 default allow plus the #62 m2-hosting ingress CNPs that `infra/hosting/render.sh` emits.
+
+- Steps 0/1 of [DEFAULT-ALLOW.md](DEFAULT-ALLOW.md) do not apply on a new node: the old ipsets, sync units and CCNPs never existed, because `render-policy.sh` emits an empty List. Record their absence with `kubectl get ccnp --ignore-not-found`.
+- Pod CIDR → TCP 6443 rule (DEFAULT-ALLOW.md step 3, standalone; do not run that document's steps on a new node). Add it to the runtime and permanent configurations separately. **No reload:**
+
+  ```sh
+  cidr_rule='rule family="ipv4" source address="10.42.0.0/16" port port="6443" protocol="tcp" accept'
+  sudo firewall-cmd --zone=public --query-rich-rule="$cidr_rule" || sudo firewall-cmd --zone=public --add-rich-rule="$cidr_rule"
+  sudo firewall-cmd --permanent --zone=public --query-rich-rule="$cidr_rule" || sudo firewall-cmd --permanent --zone=public --add-rich-rule="$cidr_rule"
+  ```
+
+- Then apply the hosting procedure in `infra/hosting/README.md` (render, server dry-run, images imported with `k3s ctr images import`, web/API rollout), with images built from the same source with the production arguments for the node's platform.
+- Checks:
+  - `kubectl -n m2-hosting get cnp hosting-boundary hosting-access-web-link-v1 --ignore-not-found -o name` prints nothing, and `kubectl -n m2-hosting get cnp -o name` lists exactly `hosting-api-ingress`, `hosting-web-ingress` and `hosting-postgres-ingress`.
+  - `iptables-save` shows `CILIUM_FORWARD` and `CILIUM_POST_nat`, and `cilium status` is OK.
+  - Pod DNS/HTTPS works.
+  - "Site checks" below.
+
 ## Cilium DNS proxy (#60)
 
 `cilium-values.yaml` sets `l7Proxy: true` (user decision (a) on #60), the same as production. `toFQDNs` rules, such as the codex-broker's explicit `fqdn` switch for `auth.openai.com` and `chatgpt.com`, need the DNS proxy: it reads the DNS answers of endpoints with `rules.dns` and allows the learned IPs. With `l7Proxy: false` those rules are not enforced. The proxy runs inside cilium-agent. `envoy.enabled: false` keeps the cilium-envoy DaemonSet absent; no HTTP/Kafka L7 rules are used. L3/L4 policy meaning, kube-proxy and `allow-localhost: policy` do not change. For an endpoint whose policy has `rules.dns`, **all** of its DNS goes through the proxy, cluster-internal names included (`kubernetes.default.svc`, Service names). If the proxy path fails, that endpoint cannot resolve anything, including the Kubernetes API name. Endpoints without `rules.dns` are not proxied.
 
 **Production already runs this.** A read-only check on 2026-10-26 found `enable-l7-proxy: "true"`, `external-envoy-proxy: "false"`, `enable-hubble: "false"` and no cilium-envoy DaemonSet. The repository file said `false` from #1 until #60, which was a drift from the live value. Production needs no upgrade or agent restart: before applying FQDN policies there, check those values only, using the `get cm` line below.
 
-The development VM was installed from the old file and was switched with the procedure below on 2026-10-26. Its FQDN result is in "Development VM result" below; the follow-up is #70. The procedure also applies to any cluster installed from a file older than #60. Run it in a maintenance window with no runner turns in progress:
+The development VM (deleted in #125) was installed from the old file and was switched with the procedure below on 2026-10-26. Its FQDN result is in "Development VM result" below; the follow-up is #70. The procedure also applies to any cluster installed from a file older than #60. Run it in a maintenance window with no runner turns in progress:
 
 1. Save the config, upgrade, and diff. **This block ends at the diff on purpose:**
 
@@ -86,9 +159,9 @@ k -n kube-system get ds cilium-envoy    # NotFound
   - record the temporary difference.
 - **Rollback:** set `l7Proxy: false` and run the same `cilium upgrade` with the diff and both restarts. FQDN egress (`toFQDNs`) then stops working. The broker's default `world` egress does not depend on the proxy.
 
-### Development VM result: the DNS proxy path fails (#60, follow-up #70)
+### Development VM result: the DNS proxy path failed (#60, follow-up #70)
 
-The broker's FQDN egress was measured on the development VM with Cilium 1.20.2. This VM matches production in KPR `false`, tunnel (vxlan), iptables masquerade and host legacy routing.
+The broker's FQDN egress was measured on the development VM (deleted in #125) with Cilium 1.20.2. That VM matched production in KPR `false`, tunnel (vxlan), iptables masquerade and host legacy routing.
 - **Symptom:** with the broker's `fqdn` policy, **every** lookup from the broker times out over UDP and TCP to CoreDNS (`10.43.0.10`), cluster names included. So TokenReview and Pod GET fail too.
 - **What was observed:**
   - The proxy receives and forwards the queries (received = forwarded, denied 0).
@@ -107,7 +180,16 @@ The broker's FQDN egress was measured on the development VM with Cilium 1.20.2. 
 
 ## Validation and reboot
 
-Follow `DEFAULT-ALLOW.md` for the removed objects and both firewall views, then run the site checks in DEV-VM.md hosting procedure step 2 (`/readyz` from the API Pod; the web root and `/api/version` through Traefik; `/api/internal/...` 404; a signed-in read, create, CAS PATCH with the exact `Origin` and `expectedVersion`, stale-version 409 and readback), and the PAT checks in `backend/AGENT-RESEARCH.md` "Operating the PAT API" (no real credential: missing or fake `rpat1.` → 401, `llm.md` → 200; on a plain-HTTP origin the flag stays off and the agent route is 404). Run the Docker regressions. An API response alone is not the end-to-end gate. The runner TCP8080/login/Codex response/logout check and the API Pod's `/run/runner-kube` request to the Kubernetes API are retired with the runner (#124): the current API Pod mounts no ServiceAccount token. The historical issue-1 tenant matrix is no longer an acceptance requirement for default-allow namespaces.
+Follow `DEFAULT-ALLOW.md` for the removed objects and both firewall views, then run "Site checks" below, with the PAT checks in `backend/AGENT-RESEARCH.md` "Operating the PAT API" (no real credential: missing or fake `rpat1.` → 401, `llm.md` → 200; on a plain-HTTP origin the flag stays off and the agent route is 404). Run the Docker regressions. An API response alone is not the end-to-end gate. The runner TCP8080/login/Codex response/logout check and the API Pod's `/run/runner-kube` request to the Kubernetes API are retired with the runner (#124): the current API Pod mounts no ServiceAccount token. The historical issue-1 tenant matrix is no longer an acceptance requirement for default-allow namespaces.
+
+### Site checks
+
+After a rollout, on a new node and after the transition above:
+
+- From the API Pod, `/readyz` returns 200.
+- Through Traefik with the site's Host: the web root and `/api/version` return 200, and `/api/internal/research/tools` returns 404.
+- With a signed-in approved editor session: a research read, a create, a CAS PATCH with `Origin` and `expectedVersion` (a stale version is 409), and a readback of the body and version number.
+- PAT path: follow `backend/AGENT-RESEARCH.md` "Operating the PAT API". On a plain-HTTP origin `RESEARCH_AGENT_API_ENABLE` stays false (the API refuses it without HTTPS 443) and `POST /api/research/agent/v1/research_list` returns 404. PAT issue and use are checked only on an HTTPS origin.
 
 Use [REBOOT.md](REBOOT.md) for reboot evidence. The collector checks current infrastructure and policy presence, then exits 2 to require live API follow-up; it does not assert that policy contents or the application path passed.
 
