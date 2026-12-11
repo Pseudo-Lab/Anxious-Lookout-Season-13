@@ -6,11 +6,12 @@ Roles:
 - back writes this runbook; review checks it.
 - **Production:** the user's production agent runs it on the node, working from this runbook and the #124 comments, at the user approvals marked below. The agents of this repository have no remote production access.
 
-Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → checks → ③ stop writes + paired backup + candidate check → GATE → 0012 → resume → ④ cleanup → ⑤ recovery copies deleted after the window ends (own approval).**
+Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → checks → P read check, no downtime (#128) → ③ stop writes + paired backup + candidate check → GATE → 0012 → resume → ④ cleanup → ⑤ recovery copies deleted after the window ends (own approval).**
 
 **Rehearsal (development VM, December 2026; the VM is retired since then, user decision D5 of 2026-12-11):**
 - Rehearsed, each with rc 0: ⓪; ① and ②; R1 and R2 (rollback, then forward again through ① and ②); ③; GATE; 0012; R.
 - **④ was not rehearsed.** Production is the first run of every ④ item, including each "immediately before" re-read in it (see ④).
+- **P and L (#128) came after the rehearsal, and the VM had no SELinux.** Their first run is in production, where P costs no downtime.
 
 **Scope of ④ (user decision D6, 2026-12-11):** every Codex resource in production goes, `codex-trial` included. No data of them is kept.
 
@@ -21,6 +22,37 @@ Order (PM): **⓪ live dump → ① Deployment patch → ② image switch → ch
 - Each step's checks are part of the step. If a check fails or a result is unclear: stop, take no recovery action that is not written here, and report the step, command, exit status and the saved output names.
 - Messages and issues get names, counts, hashes and pass/fail only. Env values, Secret contents, dumps, archives and private text stay under `$W`.
 - Images are referenced only as `name@sha256:<digest>` after import into the node's containerd (`imagePullPolicy: Never`), as in [RELEASE-ROUNDTRIP.md](RELEASE-ROUNDTRIP.md). The api and web release images come from the approved SHA. Keep the current (pre-#124) api and web images and the runner image until ④ closes the rollback window.
+- **SELinux ([#128](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/128)).** The production node is SELinux `Enforcing`. The development VM had no SELinux, so the first production ③ (run `r202612110254`) was the first to meet it, and ③4 was denied every read.
+  - **Why:** on such a node the runtime relabels a volume only for a **read-write** mount, to the mounting Pod's own MCS level. A **read-only** mount keeps the label that the last read-write Pod (the api) left. A Pod with another level is then denied every read, even with the right UID and fsGroup.
+  - **So a Pod that mounts an existing volume read-only runs with the level that volume carries,** read right before by **L** (below). That applies to `render-issue124-pod.sh live` and `api_env_patch.py verify-pod`. The Pod shares the api Pod's categories, runs the api image and gets no access the api Pod does not have.
+  - **No step mounts `hosting-post-images` read-write except the api itself.** A read-write mount by another Pod would relabel the volume to that Pod's level and take it away from the running api.
+  - **Nothing relabels or writes a volume to make a read work:** no `chcon`, no relabelling mount option, no privileged SELinux type.
+  - **Every step that mounts an existing volume, checked for this:**
+    - **P and ③4:** the live Pod, read-only. It takes the level from L.
+    - **0012 step 4:** the verify Pod, read-only. It takes the level from L.
+    - **"Incident after 0012":** its new failed-state pair repeats ③4, L included.
+    - **Read-write mounts, which need no level:**
+      - ③5's candidate Pod: a new, empty volume, relabelled to the Pod's own level;
+      - the api after ①, ②, R1/R2, R and an incident switch to the ③ pair: the api's own read-write mount relabels the volume to its level.
+    - **Steps that mount no volume:**
+      - ⓪1 runs `ls` inside the running api Pod, with its own mount;
+      - ⑤'s database check runs inside the serving api Pod;
+      - ④ and ⑤ remove node directories as root on the node;
+      - every other read uses the API or `psql`.
+
+**L. The image volume's SELinux level (read only, on the node).** Used by P, ③4, 0012 step 4 and "Incident after 0012", each into the directory `$D` it names:
+1. `getenforce > $D/getenforce.txt`: it must say `Enforcing`. Anything else stops: this runbook is written for the production node as recorded.
+2. The volume:
+   - `$K -n m2-hosting get pvc hosting-post-images -o json > $D/pvc.json`. It must be `Bound`, and `.spec.volumeName` names its PV.
+   - `$K get pv <that PV> -o json > $D/pv.json`. Its `claimRef.uid` must be the PVC's UID.
+   - It has exactly one of `spec.hostPath.path` and `spec.local.path`. A CSI PV stops: this read is for a node directory.
+   - The cluster has one node (`$K get nodes -o name`), and the PV's node affinity names it.
+3. `realpath -e <path>` must equal the literal path.
+4. `find <path> -xdev -printf '%Z\n' > $D/contexts.txt`, with rc 0. This prints the SELinux context of every entry, the directory itself included; never names or contents.
+5. `python3 -I -B backend/ops/issue124_selinux.py level $D/contexts.txt > $D/level.txt`, with rc 0.
+   - It prints one level, such as `s0:c734,c826`, only when every entry carries the same `container_file_t` context with two categories.
+   - It refuses (rc 1) when the read is empty, SELinux is off (`?`), the type is another one, or two contexts differ. The level is then unclear, and the step stops.
+   - Reports may give the level and the line count of `contexts.txt`.
 
 ## ⓪ Live dump (read only)
 
@@ -176,6 +208,29 @@ The old image accepts only research revision `0011_ui_feedback`, so these exist 
   4. R2 needs what the old spec mounts: Secret `hosting-runner-pool-v2` and the old images. ④ removes them only after 0012.
 - **Rehearsed on the development VM:** R1 and R2 for real, the ①4 checks after each, then forward again through ① and ②. All rc 0. In production they run only if needed.
 
+## P. Read check before ③ (#128; no downtime)
+
+Run after ② and before ③, **while the api serves.** It proves that ③4's read-only Pod can read the image volume on this node, before any writer stops. A failure here costs no downtime. ③ does not start until P passes in the same run.
+
+1. `umask 077`. Record the api Pod's name, UID and restart count (`$K -n m2-hosting get pods -l app=hosting-api -o json`); there is exactly one. Then run L into `$W/pre/`.
+2. `API_IMAGE=<new api ref> SELINUX_LEVEL="$(cat $W/pre/level.txt)" bash infra/hosting/render-issue124-pod.sh live > $W/pre/pod.yaml`, then `$K apply -f $W/pre/pod.yaml` and `$K -n m2-hosting wait --for=condition=Ready pod/issue124-images-live --timeout=120s`.
+   - The Pod runs beside the api Pod on the same node. The claim is `ReadWriteOnce`, which allows several Pods on one node.
+3. The ③4 reads, each with rc 0 and every output under `$W/pre/`. Nothing here is a backup.
+   - `exec issue124-images-live -- ls -A /var/lib/posts/images > $W/pre/root.txt`: only `data`, or `data` and `lost+found`.
+   - `exec … -- python -B -m ops.post_image_inventory > $W/pre/inventory.json`.
+   - `exec … -- tar --numeric-owner -C /var/lib/posts/images -cf - data > /dev/null`. tar runs inside the Pod and writes to the exec stream, so it reads every file; the rc is tar's.
+   - `exec … -- python -B -m ops.issue124_candidate manifest /var/lib/posts/images/data > $W/pre/manifest.txt`.
+   - `exec … -- stat -c '%u:%g %a' /var/lib/posts/images/data > $W/pre/data-dir.txt`.
+   - Writes go on meanwhile, so none of these outputs is compared with ③. They show only that the reads work.
+4. `$K -n m2-hosting delete pod issue124-images-live --wait=true`, then `get pod issue124-images-live --ignore-not-found` prints nothing.
+5. **The api was not touched:**
+   - the same api Pod (name and UID as in 1) is Ready, with the same restart count;
+   - `/api/health` is 200 through the gateway, and an existing post image is still served;
+   - L again, into `$W/pre/after/`, gives the same level: `cmp $W/pre/level.txt $W/pre/after/level.txt`. The read-only mount relabelled nothing.
+- **A failure anywhere in P** stops the run before ③. That covers a refusal of L, a Pod that is not Ready, a denied read and any rc ≠ 0. Delete the Pod if it exists, leave the api as it is, and report the step, command, rc and file names.
+  - P has no side effects, so it may be run again, for example after a write raced the inventory. Report every run.
+- The gate packet shows P's level, the api Pod UID at P and P's pass.
+
 ## ③ Stop writes, paired backup, candidate check
 
 Writers stay stopped from the start of ③ until the resume point.
@@ -193,13 +248,18 @@ Writers stay stopped from the start of ③ until the resume point.
    - with `infra/hosting/issue124-table-hashes.sql` → `$W/backup/rows-live.txt`: one line per table (`schema.table|rows|md5`);
    - with `infra/hosting/issue124-row-keys.sql` → `$W/backup/row-keys-Q.txt`: one line per row (`schema.table|key md5|row md5`), the base for a loss review after R.
 4. **Image copy at Q.** The boundary is the data directory `/var/lib/posts/images/data` (`POST_IMAGE_ROOT`), not the volume root. The root belongs to the volume (`root:10001`, setgid via fsGroup) and is never archived or restored.
-   1. `API_IMAGE=<new api ref> bash infra/hosting/render-issue124-pod.sh live | $K apply -f -`, then wait for Ready. The Pod mounts `hosting-post-images` read-only.
+   0. L into `$W/backup/selinux/`. The api has been at 0 replicas since ③1, so the label is the one its last Pod left. It differs from P's level only if the api Pod was replaced between P and ③1; record both.
+   1. `API_IMAGE=<new api ref> SELINUX_LEVEL="$(cat $W/backup/selinux/level.txt)" bash infra/hosting/render-issue124-pod.sh live | $K apply -f -`, then wait for Ready. The Pod mounts `hosting-post-images` read-only, with the volume's level (#128).
    2. Volume root entries: `exec issue124-images-live -- ls -A /var/lib/posts/images`. They must be only `data`, or `data` and `lost+found`. Anything else stops: the boundary is not the reviewed one.
    3. `exec … -- python -B -m ops.post_image_inventory > $W/backup/inventory.json`. Any missing or corrupt bytes fail here.
    4. `exec … -- tar --numeric-owner -C /var/lib/posts/images -cf - data > $W/backup/images.tar`. The archive holds the data directory and everything under it: retained files and tombstones.
    5. `exec … -- python -B -m ops.issue124_candidate manifest /var/lib/posts/images/data > $W/backup/manifest-live.txt`. This is one process, with no pipeline that could hide a failure. Each line is path, type, uid:gid, mode, size, and sha256 for files (or the target for links). The data directory's own owner and mode: `exec … -- stat -c '%u:%g %a' /var/lib/posts/images/data > $W/backup/data-dir-live.txt`.
    6. `sha256sum` of every backup file → `$W/backup/SHA256SUMS`. Delete the Pod.
-   - **A failure in 2, 3 or 4 invalidates the whole pair.** Never keep a DB-only or images-only backup as the recovery point.
+   - **A failure in 0, 1, 2, 3 or 4 invalidates the whole pair.** Never keep a DB-only or images-only backup as the recovery point.
+     - ③ then ends before the GATE, so nothing irreversible has run.
+     - Delete the Pod. Move this run's partial outputs aside (for example `$W/w3/failed-pair/`); never use them, and delete nothing.
+     - Resume the api: `scale deployment api --replicas=1`, then the ②4 checks. The runner writers stay stopped.
+     - Report. ③ starts again from P, with a new run-id, a new Q and a new dump. This is what production did on 2026-12-11 (#128).
 5. **Candidate pair (writers still stopped):**
    - DB: `createdb restore_124_<run-id>` in `postgres-0`, then `pg_restore -U postgres -d restore_124_<run-id> --no-owner --no-privileges --exit-on-error --single-transaction < db.dump`.
    - Row digests of the candidate **before** grants are reapplied (that step revokes sessions): `rows-candidate.txt` must equal `rows-live.txt`.
@@ -256,6 +316,12 @@ Production stops here for one approval from the user. The packet shows real name
     - [#13](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/13): no TCP 10250 grant to the pod network (`infra/k3s/README.md`, `PARITY.md` "Must match"). Opening it conflicts with that decision.
     - [#61](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/61) option 1 (user decision of 2026-11-02): finalize one namespace only once its content is proven gone, pinned to its UID (`issue61/w1c-finalize-ns.py`).
     - Neither has been run in production for ④3. Whether and how either applies there is the user's decision at that gate.
+  - **Production decision G2** (2026-12-11, run `r202612110254`, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)):
+    - The ④3 namespaces are deleted while `v1beta1.metrics.k8s.io` is `Available=False (MissingEndpoints)`.
+    - They finish by #61 option 1: a namespace is finalized only once its content is proven gone again, pinned to its UID. That is ④3's last step.
+    - Another APIService that is not `Available` stops.
+    - The tool G2 names, `w1c-finalize-ns.py` of b326d38, fixed the development VM's namespace name and UID in its source. This runbook runs it as `backend/ops/issue124_finalize_ns.py`, which takes the name and UID as arguments and is otherwise the same (#128).
+    - G2 stays valid for a new run until the user changes it.
 
 Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that appears later and is not in the packet needs a new approval.
 
@@ -268,7 +334,11 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
    - A failed Job changed nothing (the transaction rolls back): stop and report. The writers are still stopped and the pair is intact.
 3. Read only: the marker is `0012_remove_chatbot`, the runner schemas and the three roles are absent, and `post_markdown_backups` has no `post_proposals` row.
 4. **Verify before writes resume.** api is still at 0 replicas, so nothing has written since Q.
-   1. `python3 -I -B backend/ops/api_env_patch.py verify-pod $W/w2/api-new.json > $W/m/verify-pod.json`. This is the api Deployment's own patched template, with the same image, env, Secrets and probes. The Pod is labelled `app=hosting-ops`, so the reviewed PostgreSQL ingress admits it and the `hosting-api` Service does not select it. Its PVCs are read-only, `restartPolicy: Never`, and it stops after one hour.
+   1. L into `$W/m/selinux/`, then `python3 -I -B backend/ops/api_env_patch.py verify-pod $W/w2/api-new.json --selinux-level "$(cat $W/m/selinux/level.txt)" > $W/m/verify-pod.json`.
+      - This is the api Deployment's own patched template, with the same image, env, Secrets and probes.
+      - The Pod is labelled `app=hosting-ops`, so the reviewed PostgreSQL ingress admits it and the `hosting-api` Service does not select it.
+      - Its one PVC, `hosting-post-images`, is read-only, and the Pod runs with the level the volume carries (#128). The tool refuses a template that mounts any other claim or sets SELinux options of its own.
+      - `restartPolicy: Never`, and it stops after one hour.
    2. Apply it and wait for Ready. Readiness requires the 0012 schema: the image serves 0011 and 0012, and `/readyz` checks the marker.
    3. `$K cp` the ③ `inventory.json` to its `/tmp`, then `exec issue124-verify -- python -B -m ops.issue124_candidate verify-live --marker 0012_remove_chatbot --inventory /tmp/inventory.json --release <release SHA>`. As the API role it checks the schema, readiness and the image inventory. Over the Pod's own port (plain HTTP; both paths are outside the transport check) it checks `/readyz` 200 and `/api/version` = the release. Then it runs the `routes` check of ②4 in this Pod: removed routes 404 with their old methods, controls, and no 8081 listener. It must print `"pass": true`.
    4. Delete the Pod.
@@ -285,7 +355,7 @@ Nothing in 0012 or in ④'s ✗ items runs without this approval. An item that a
 - **Before R** (writers never resumed): switch to the ③ candidate pair as one unit (POSTS.md). The site returns to its state at Q at 0011. The old images can serve it, and nothing written by users is lost.
 - **After R:**
   1. Scale api to 0 and drain again as in ③1. Record the time.
-  2. Take a new full pair of the failed state with ③2–4 into a new `$W` (`row-keys`, `manifest`, `inventory` included). Never overwrite.
+  2. Take a new full pair of the failed state with ③2–4 into a new `$W` (`row-keys`, `manifest`, `inventory` included; ③4 with its L read, since the api Pod after R left a new level). Never overwrite.
   3. Compute what the switch would lose. These are counts and names only, and no timestamp is assumed:
      - rows: `python3 -I -B backend/ops/issue124_candidate.py rowdiff $W_Q/backup/row-keys-Q.txt $W_F/backup/row-keys-Q.txt`. This gives rows added, removed or changed per table, by primary key. 0012's own removals are known from `plan-Q.txt` and are expected.
      - files: `diff` of the two `manifest-live.txt`;
@@ -317,7 +387,7 @@ Run them in this order:
    - A unit removed while the drop-in remains would leave k3s requiring a missing unit, and k3s would then fail to start at the next boot.
 2. ✗ Drop the runner **login** roles from ⓪4. After 0012 they have no membership. `DROP ROLE` refuses if anything still depends on them.
 3. ✗ Delete the runner namespaces from ⓪3 (`codex-runner`, `codex-runner-rehearsal`, `runner-control`, `codex-broker`, `codex-trial`, whichever exist). For `codex-trial` its Pods, database and PVCs go with it, and nothing is kept (D6). **Immediately before**, read again and compare with the gate packet:
-   - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else;
+   - every APIService is `Available=True` now (`get apiservice`). If one is not, a namespace deleted now would stay `Terminating` (see ⓪3 and GATE). Stop here, before any namespace is deleted, unless the gate packet holds the user's decision for exactly the APIServices unavailable now. Then follow that decision, and nothing else. In production that is G2: `v1beta1.metrics.k8s.io` alone may be unavailable;
    - **the namespace's UID** equals the packet's;
    - **its whole content, listed again as in ⓪3,** against the packet's gate inventory (taken after ③, so ③'s scale-downs are already in it):
      - the same kinds, names and UIDs;
@@ -330,6 +400,21 @@ Run them in this order:
    - that no `m2-hosting` claim or PV appears in the list.
    Any difference, or a failed lookup, stops. A `Delete` PV and its backing volume go with the namespace, which is why they are in the packet.
    - **Then delete it with the UID as a precondition:** `$K delete --raw /api/v1/namespaces/<ns> -f -`, with `{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"<packet UID>"}}` on stdin. A conflict means it is not the approved namespace: stop.
+   - **Then let it finish, per the user's decision in the gate packet.** In production that is G2, #61 option 1:
+     - wait until the namespace is `Terminating` with `NamespaceContentRemaining=False`;
+     - then, as root on the node: `python3 -I -B backend/ops/issue124_finalize_ns.py <ns> <packet UID>`.
+     - **Before any change, the tool checks:**
+       - the name and UID;
+       - `Terminating` with only the `kubernetes` finalizer;
+       - the content conditions;
+       - a discovery failure naming `metrics.k8s.io/v1beta1` alone;
+       - every listable namespaced type in every group version listing empty. Only `metrics.k8s.io/v1beta1` may fail to list.
+     - It then sends the finalize call with the object as read (UID and resourceVersion), and waits up to 60 s for the namespace to be gone.
+     - **Exit codes:**
+       - rc 0: finalized and gone;
+       - rc 3: refused, nothing changed. Read why, and stop this namespace;
+       - rc 5 or 8: do not rerun. Stop and report.
+     - A namespace that finishes by itself (every APIService `Available`) needs no finalize.
 4. ✗ After that, delete exactly the PVs on the packet's list (the `Retain` PVs whose claim was in a ④3 namespace), and their backing volumes. Check each one again first:
    - its UID is the packet's PV UID;
    - its current reclaim policy, storageClass, node (node affinity) and source equal the packet's. The source is its `hostPath`/`local` path, or its CSI driver and `volumeHandle`. So a changed link or policy under the same UID stops;
@@ -356,6 +441,17 @@ Run them in this order:
        - provisioner `rancher.io/local-path` and `Retain`;
        - that it is not the default class.
      - It is deleted only after ④4, when no PVC or PV anywhere uses it any more.
+   - **Name-only RBAC pairs (production decision G4**, 2026-12-11, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)**):**
+     - Each pair is a ClusterRole and the ClusterRoleBinding of the same name: `codex-runner-preparer`, `runner-pool-api`, `runner-pool-observer`, `runner-pool-supply` and `runner-web-namespace`.
+     - ⓪3 found them by name only, which would make them review candidates (⓪3). The user's decision takes the place of review here, so the five pairs are on the ④5 list.
+     - As recorded for G4:
+       - four pairs have empty `rules` and `subjects`;
+       - `runner-pool-api` grants to ServiceAccount `m2-hosting/hosting` only `get` on `namespaces/codex-runner`.
+     - **Immediately before**, each must still match that record:
+       - the same rules and subjects (empty for the four);
+       - each binding's `roleRef` names its own ClusterRole;
+       - no other RoleBinding or ClusterRoleBinding names the ClusterRole.
+     - Each is deleted with its UID as `preconditions.uid`, the binding first. A difference stops that pair, and only that pair.
 
    **Immediately before**, read each one again by kind and name, with what the packet gives as its reason:
    - binding subjects, or the runner namespace its spec names;
@@ -376,6 +472,31 @@ Run them in this order:
    - or the lookup fails.
    This ends R2, which is already impossible after 0012.
 7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. They are deleted without copying (D6: no data is kept). Never send their contents anywhere.
+   - **First, for each path:**
+     - read the whole mount table, `findmnt -rn -o TARGET,SOURCE,FSTYPE`, with its rc, and keep the lines whose target is the path or starts with `<path>/` (`findmnt -R <path>` alone misses mounts under a path that is not itself a mount);
+     - `losetup -l -n -O NAME,BACK-FILE,AUTOCLEAR`.
+     - A path with no mount at or under it is removed with `rm -rf --one-file-system -- <path>`, as root, after `realpath -e` equals the literal path.
+     - A path with a mount is removed only by the G3 procedure below. Any other mounted path stops.
+   - **`/var/lib/anxious-lookout/user-runners` (production decision G3**, 2026-12-11, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)**):** in production it is bind-mounted onto itself, with loop-backed ext4 mounts under it (16 when G3 was decided).
+     - **Preconditions, read now:**
+       - ④3 and ④4 have finished;
+       - the `issue16-*` units are gone (④1);
+       - no Pod in any namespace has a `hostPath` at, under or above the path. Compare literal and canonical paths, as in ⓪3.
+     - **The mounts must be exactly as G3 recorded:**
+       - the bind at the path itself;
+       - every other mount under it is `ext4` from a `/dev/loopN`;
+       - `losetup -l` lists each of those devices with its backing file;
+       - the count is the recorded one.
+       - Record the table: target, loop device, backing file and AUTOCLEAR. Anything else stops: another filesystem type, a source that is not a loop device, a mount outside the path, a missing or extra mount, or a failed read.
+     - **Then, deepest target first, for each loop mount:**
+       1. `umount <target>`. findmnt must no longer show the target.
+       2. Release its loop device:
+          - **AUTOCLEAR 0:** `losetup -d /dev/loopN`;
+          - **AUTOCLEAR 1:** the kernel releases the device at the umount, so `losetup -d` is not run.
+       3. Either way, `losetup -l` must no longer list that device.
+     - Then `umount <path>` (the bind). The mount table, read and filtered as above, must show nothing at or under it.
+     - Then, after `realpath -e` equals the literal path: `rm -rf --one-file-system -- /var/lib/anxious-lookout/user-runners`.
+     - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
 9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:
    - no PVC or PV anywhere uses that driver or its StorageClasses;
@@ -449,5 +570,9 @@ Even without a recorded switch, these must hold right before ⑤ starts, or noth
   - `verify-live`: the 0012 verify Pod;
   - `routes`: removed routes, controls and listeners, in any API Pod;
   - `manifest` and `rowdiff`: standard library only.
+- #128:
+  - `backend/ops/issue124_selinux.py` (`level`): L's level from the node's context read. Standard library only.
+  - `render-issue124-pod.sh live` takes `SELINUX_LEVEL`, and `api_env_patch.py verify-pod` takes `--selinux-level`; `candidate` takes none.
+  - `backend/ops/issue124_finalize_ns.py NAMESPACE UID`: G2's finalize tool, from b326d38's `issue61/w1c-finalize-ns.py`, with the name and UID as arguments. Standard library only; run as root on the node.
 - `infra/hosting/issue124-table-hashes.sql` (per-table digests), `issue124-row-keys.sql` (per-row key and digest) and `issue124-removal-plan.sql` (what 0012 removes, with classified dependencies). All are read only.
 - Existing: `render-image-patch.sh`, `render-migration.sh` (`REVISION=0012_remove_chatbot`), `db-backup.sh`, `ops.post_image_inventory`, `app.restore_research`.

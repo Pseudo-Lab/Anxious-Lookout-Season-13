@@ -399,8 +399,9 @@ def test_envfrom_template_round_trip_needs_the_configmap_dump_everywhere():
 def test_verify_pod_is_the_patched_template_unrouted_and_read_only():
     """review B5 r1 blocker: 0012 is checked by a Pod no Service selects, before writes resume."""
     from ops.api_env_patch import verify_pod
+    level = 's0:c734,c826'
     patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
-    pod = verify_pod(patched)
+    pod = verify_pod(patched, level)
     assert pod['metadata'] == {'name': 'issue124-verify', 'namespace': 'm2-hosting', 'labels': {'app': 'hosting-ops'}}
     spec, template = pod['spec'], patched['spec']['template']['spec']
     assert spec['restartPolicy'] == 'Never' and spec['activeDeadlineSeconds'] == 3600
@@ -408,8 +409,54 @@ def test_verify_pod_is_the_patched_template_unrouted_and_read_only():
     assert spec['containers'][0]['env'] == template['containers'][0]['env']
     assert {'name': 'post-images', 'persistentVolumeClaim': {'claimName': 'hosting-post-images', 'readOnly': True}} in spec['volumes']
     assert {'name': 'post-images', 'mountPath': '/var/lib/posts/images', 'readOnly': True} in spec['containers'][0]['volumeMounts']
+    # #128: the image volume's level on the Pod; every other securityContext field is the template's
+    assert spec['securityContext'] == {**template['securityContext'], 'seLinuxOptions': {'level': level}}
+    assert spec['containers'][0]['securityContext'] == template['containers'][0]['securityContext']
+    assert 'seLinuxOptions' not in template['securityContext']  # the dump is not modified
     assert patched['spec']['template']['spec']['volumes'] == template['volumes']  # the dump is not modified
     with pytest.raises(Refused):
-        verify_pod(live())  # the pre-patch spec still has the runner initContainer
+        verify_pod(live(), level)  # the pre-patch spec still has the runner initContainer
     with pytest.raises(Refused):
-        verify_pod(web())
+        verify_pod(web(), level)
+
+
+@pytest.mark.parametrize('level', [None, '', 's0', 's0:c734', 's0:c826,c734', 's0:c734,c734', 's0:c1,c1024',
+                                   's0:c01,c2', 's0:c1,c2,c3', 's0-s0:c1,c2', 's1:c1,c2', ' s0:c1,c2', 's0:c1,c2\n'])
+def test_verify_pod_refuses_a_level_that_is_not_two_ascending_categories(level):
+    """#128: only s0:cA,cB with A < B <= 1023, the shape the runtime gives a container (and the node read checks)."""
+    from ops.api_env_patch import verify_pod
+    with pytest.raises(Refused):
+        verify_pod(server_side(live(), apply(live(), render(live(), 'true')[0])), level)
+
+
+def test_verify_pod_refuses_selinux_options_of_its_own_and_any_other_claim():
+    """#128: one level fits one volume; a template that sets SELinux options itself is not the reviewed one."""
+    from ops.api_env_patch import verify_pod
+    patched = server_side(live(), apply(live(), render(live(), 'true')[0]))
+    for place in ('pod', 'container'):
+        changed = copy.deepcopy(patched)
+        spec = changed['spec']['template']['spec']
+        (spec if place == 'pod' else spec['containers'][0])['securityContext']['seLinuxOptions'] = {'level': 's0:c1,c2'}
+        with pytest.raises(Refused):
+            verify_pod(changed, 's0:c1,c2')
+    extra = copy.deepcopy(patched)
+    extra['spec']['template']['spec']['volumes'].append({'name': 'other', 'persistentVolumeClaim': {'claimName': 'other'}})
+    with pytest.raises(Refused):
+        verify_pod(extra, 's0:c1,c2')
+    renamed = copy.deepcopy(patched)
+    for volume in renamed['spec']['template']['spec']['volumes']:
+        if 'persistentVolumeClaim' in volume:
+            volume['persistentVolumeClaim']['claimName'] = 'hosting-post-images-restore-x'
+    with pytest.raises(Refused):
+        verify_pod(renamed, 's0:c1,c2')
+
+
+def test_verify_pod_cli_requires_the_level(tmp_path, capsys):
+    current = tmp_path / 'api-new.json'
+    current.write_text(json.dumps(server_side(live(), apply(live(), render(live(), 'true')[0]))))
+    assert main(['verify-pod', str(current)]) == 1
+    assert main(['verify-pod', str(current), '--selinux-level', 's0:c9,c3']) == 1
+    capsys.readouterr()
+    assert main(['verify-pod', str(current), '--selinux-level', 's0:c3,c9']) == 0
+    pod = json.loads(capsys.readouterr().out)
+    assert pod['spec']['securityContext']['seLinuxOptions'] == {'level': 's0:c3,c9'}

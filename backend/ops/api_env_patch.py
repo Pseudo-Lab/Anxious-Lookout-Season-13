@@ -6,7 +6,8 @@ verify BEFORE_JSON AFTER_JSON --expect patch --enable ENABLE [--configmap CONFIG
 verify BEFORE_JSON AFTER_JSON --expect image --image REPO@sha256:DIGEST
 restore ORIGINAL_JSON CURRENT_JSON  -> JSON patch putting the pre-patch pod template back (only while the DB is 0011)
 verify CURRENT_JSON AFTER_JSON --expect restore --original ORIGINAL_JSON
-verify-pod CURRENT_JSON  -> the unrouted check Pod (label hosting-ops, PVCs read-only) from the patched api template
+verify-pod CURRENT_JSON --selinux-level LEVEL  -> the unrouted check Pod (label hosting-ops, PVCs read-only, the image
+        volume's SELinux level, #128) from the patched api template
         -> exit 0 only when AFTER differs from BEFORE by exactly the expected change
 
 The patch may change only (PM decision on #124, 2026-12-10):
@@ -32,6 +33,7 @@ REVIEWED_INIT = {'runner-pool-input': {('pool-input', '/run/pool-input', True), 
 REVIEWED_API_MOUNTS = {'pool-private': ('/run/pool-private', True), 'runner-kube': ('/run/runner-kube', True)}
 RETIRED_NAMES = {'runner-private-input', 'runner-input', 'runner-private', 'owner-input'}  # older writers: never reviewed
 KEPT_SECRET_VOLUMES = {'hosting-api'}
+SELINUX_LEVEL = re.compile(r's0:c(0|[1-9][0-9]{0,3}),c(0|[1-9][0-9]{0,3})')
 
 
 def reviewed_volume(volume):
@@ -179,23 +181,41 @@ def restore(original, current):
             {'op': 'replace', 'path': '/spec/template/spec', 'value': original['spec']['template']['spec']}]
 
 
-def verify_pod(deployment):
+def selinux_level(level):
+    """#128: the same rule as ops/issue124_selinux.py check_level (this tool runs with python -I, standalone)."""
+    match = SELINUX_LEVEL.fullmatch(level) if isinstance(level, str) else None
+    if not match or not int(match.group(1)) < int(match.group(2)) <= 1023:
+        raise Refused('the SELinux level is not of the form s0:cA,cB with A < B <= 1023')
+    return level
+
+
+def verify_pod(deployment, level):
     """An unrouted Pod from the api Deployment's own template (#124 B5 r1: 0012 is checked before writes resume).
 
     Same image, env, Secrets and probes; label app=hosting-ops (the reviewed path to PostgreSQL; no Service selects
-    it); every PersistentVolumeClaim and its mounts read-only; never restarts; stops itself after one hour."""
+    it); every PersistentVolumeClaim and its mounts read-only; never restarts; stops itself after one hour.
+    #128: a read-only mount is not relabelled, so on an SELinux-enforcing node the Pod runs with the MCS level the
+    image volume already carries (read on the node, ops/issue124_selinux.py). The template must mount exactly one
+    claim, hosting-post-images, and set no SELinux options of its own; anything else refuses."""
     api_index(deployment)
+    selinux_level(level)
     spec = copy.deepcopy(deployment['spec']['template']['spec'])
     if spec.get('initContainers'):
         raise Refused('the verify Pod is made only from the patched spec (no initContainers)')
+    if any('seLinuxOptions' in (part.get('securityContext') or {}) for part in [spec] + spec['containers']):
+        raise Refused('the api template sets SELinux options of its own')
     claims = set()
     for volume in spec.get('volumes', []):
         if 'persistentVolumeClaim' in volume:
             volume['persistentVolumeClaim']['readOnly'] = True
-            claims.add(volume['name'])
+            claims.add((volume['name'], volume['persistentVolumeClaim'].get('claimName')))
+    if len(claims) != 1 or next(iter(claims))[1] != 'hosting-post-images':
+        raise Refused('the api template must mount exactly one claim, hosting-post-images')
+    names = {name for name, _ in claims}
     for mount in spec['containers'][0].get('volumeMounts', []):
-        if mount['name'] in claims:
+        if mount['name'] in names:
             mount['readOnly'] = True
+    spec.setdefault('securityContext', {})['seLinuxOptions'] = {'level': level}
     spec['restartPolicy'] = 'Never'
     spec['activeDeadlineSeconds'] = 3600
     return {'apiVersion': 'v1', 'kind': 'Pod',
@@ -266,8 +286,8 @@ def main(argv):
             patch, summary = render(load(argv[2]), enable, load(argv[3]) if len(argv) == 4 else None)
             print(json.dumps(summary, sort_keys=True), file=sys.stderr)
             print(json.dumps(patch, separators=(',', ':')))
-        elif argv[:1] == ['verify-pod'] and len(argv) == 2:
-            print(json.dumps(verify_pod(load(argv[1])), separators=(',', ':')))
+        elif argv[:1] == ['verify-pod'] and len(argv) == 4 and argv[2] == '--selinux-level':
+            print(json.dumps(verify_pod(load(argv[1]), argv[3]), separators=(',', ':')))
         elif argv[:1] == ['restore'] and len(argv) == 3:
             print(json.dumps(restore(load(argv[1]), load(argv[2])), separators=(',', ':')))
         elif argv[:1] == ['verify'] and len(argv) >= 5:
@@ -279,7 +299,7 @@ def main(argv):
                              load(options['--original']) if '--original' in options else None)
             print(json.dumps({'pass': True, 'changed_paths': changed}, sort_keys=True))
         else:
-            raise Refused('usage: render ENABLE DEPLOYMENT [CONFIGMAP] | restore ORIGINAL CURRENT | verify-pod CURRENT | verify BEFORE AFTER --expect patch|image|restore ...')
+            raise Refused('usage: render ENABLE DEPLOYMENT [CONFIGMAP] | restore ORIGINAL CURRENT | verify-pod CURRENT --selinux-level LEVEL | verify BEFORE AFTER --expect patch|image|restore ...')
     except (Refused, KeyError, ValueError) as error:
         print('REFUSED: ' + (str(error) if isinstance(error, Refused) else 'malformed input'), file=sys.stderr)
         return 1
