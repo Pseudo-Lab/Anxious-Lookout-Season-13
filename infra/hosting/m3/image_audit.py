@@ -13,7 +13,7 @@ POLICY = {
     "root-web": ("edff9cefe26b58d51619238bb12538a94249a9e9", "sha256:02b39712fd75b482b7e966008eb76ee2bf97304dbc0752af0e304c1e429afa0e", "docker.io/library/anxious-s13-personal-web"),
     "root-web-f5": ("f5ca65ab15543085d6af1a999a541aa9135439e7", "sha256:a82a2ac0fa395b19376d7b7b96d9ee1e44448fccab8e50dc2305dc2fef08c7d1", "docker.io/library/anxious-s13-personal-web"),
 }
-# Platform chain per Docker architecture; arm64 is production, amd64 the x86_64 dev VM.
+# Platform chain per Docker architecture; arm64 is production. amd64 was for the x86_64 development VM, deleted in #125.
 VARIANTS = {"arm64": {"", "v8"}, "amd64": {""}}
 
 

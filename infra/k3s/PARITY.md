@@ -2,9 +2,13 @@
 
 > **#124 (2026-12-10):** the chatbot, runner, broker and controller are removed from the source. Runner/codex rows and steps below describe objects that stay on the clusters until the #124 cleanup runbook removes them; do not create new ones from this text.
 
-Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). Production is the OCI aarch64 node. Development is the x86_64 KVM guest `anxious-dev` on the development server ([DEV-VM.md](DEV-VM.md), issue #48). This table is the single place that says how the two differ and whether each difference is allowed. DEV-VM.md and the hosting documents describe how to build each side, and point here for the judgement.
+> **#125 (2026-12-11): the development VM is deleted.** The x86_64 guest `anxious-dev`, its disks, snapshots and access keys were removed with the user's approval. There is no development cluster any more: development and verification run in Docker, and no place rehearses production k3s procedures. The "Development VM" column below is the guest's last recorded state, kept as history; it describes no running system. The production column and the recorded user decisions in the Class and Basis columns (#13, #60, #61, #62, …) stay valid as production records. `DEV-VM.md`, cited in the Basis column, was removed in #125; its last version is in commit c88e9d3. Its node-generic steps are in [README.md](README.md) "New node" and "Site checks".
+
+Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). Production is the OCI aarch64 node. Development was the x86_64 KVM guest `anxious-dev` on the development server (issue #48, deleted in #125). This table was the single place that said how the two differed and whether each difference was allowed.
 
 ## Classes
+
+The classes as they were applied while the VM existed:
 
 - **Must match.** A difference is a defect. Fix the side that drifted, or change both together.
 - **May differ.** A development-only difference that does not change what production does. It must not be carried to production.
@@ -12,14 +16,14 @@ Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). 
 
 ## Rules
 
-1. A change that creates a new difference adds or updates a row here, with its class, in the same PR. A PR that leaves an unclassified difference is not mergeable.
-2. A change to the production value of a **Must match** row updates the production procedure documents (`infra/k3s/README.md`, `infra/hosting/README.md`, rollout and cutover documents) in the same PR, and the development side follows in that PR or in the next one.
-3. A **May differ** row names its guard: what keeps the development value from reaching production.
-4. **Record** rows are not permanent. Whoever next has production access measures them.
+1. Since #125 there is no development side, so no new difference rows are added.
+2. A change to a production value updates the production procedure documents (`infra/k3s/README.md`, `infra/hosting/README.md`, runbooks) in the same PR, and the row's production column here if a row exists.
+3. A **May differ** row names the guard that kept the development value from reaching production.
+4. **Record** rows are not permanent. Whoever next has production access measures the production value.
 
 ## Table
 
-| Item | Production (OCI) | Development VM | Class | Basis |
+| Item | Production (OCI) | Development VM (last state; deleted in #125) | Class | Basis |
 | --- | --- | --- | --- | --- |
 | CPU architecture | aarch64 | x86_64 | May differ: the one intended platform difference | #48 |
 | Codex version | 0.160.1 | 0.160.1 | Must match | `backend/runner/install_codex.py` |
@@ -65,7 +69,7 @@ Issue [#54](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/54). 
 | Public origin | the reviewed production `M2_PUBLIC_ORIGIN` (numeric public IPv4) | `http://192.88.99.1` (RFC 7526), used only through `curl --resolve 192.88.99.1:80:10.0.0.107` inside the guest | May differ. Guard: never announced on the internet, never queried from outside the guest | #48, DEV-VM.md "Network" |
 | Provider credential supply | host supply worker from the operator's Codex login | none; supply, observer and paid turns not run | May differ | #48 R4 |
 | Release archive build host | the OCI node (Docker containerd image store) | guest Docker for development images. The development server's own Docker (classic store) cannot produce auditable archives | May differ: release archives stay on the OCI node | #48 R3, #52, `infra/hosting/CROSS-BUILD.md` |
-| Host-side changes | none | development server: libvirt/QEMU packages; `qemu-user-static` (arm64 emulation for R3); AppArmor local override `/etc/apparmor.d/local/abstractions/libvirt-qemu` (passt only, harmless with SLIRP, kept) | May differ: development server only | #48 |
+| Host-side changes | none | development server: libvirt/QEMU packages; `qemu-user-static` (arm64 emulation for R3); AppArmor local override `/etc/apparmor.d/local/abstractions/libvirt-qemu` (passt only, harmless with SLIRP, kept). After the guest's deletion, a read-only look on 2026-12-11 (#125) found them still there: packages `libvirt-daemon-system`, `qemu-system-x86`, `qemu-user-static`, `virtinst` and `passt` installed, the override file present, `libvirtd` inactive, no `127.0.0.1:22107` listener. Removing them is a separate host decision | May differ: development server only | #48, #125 |
 | Isolation-check expected differences | n/a | `127.0.0.1:22107` QEMU listener, the AppArmor override file, and QEMU-owned ephemeral UDP egress sockets that SLIRP opens (seen in `ss -lntu`; not a forward) | May differ | #48 R4, DEV-VM.md "Isolation checks" |
 | `kernel.yama.ptrace_scope` | **0**, the OL9 default (read-only check on 2026-10-26) | **1** since 2026-10-25T19:13Z (`/etc/sysctl.d/90-shell-pilot-yama.conf`) | May differ until the user applies `infra/hosting/m3/native-shell/README.md` section 1 on production (#68 requirement 5, user-executed; defence in depth only, the #68 isolation holds at 0 or 1). Guard: the sysctl.d file exists only in the guest. Then **Must match** (1), and the guest renames its file to `90-anxious-yama.conf` | #58 F, #64, #68 |
 | Kernel LSMs (`/sys/kernel/security/lsm`) and `user.max_user_namespaces` | `lockdown,capability,yama,selinux,bpf,ima,evm` (no landlock, no AppArmor); 59346 (2026-10-26) | same LSM list; 29738 (scales with memory) | Must match (LSM list). The namespace limit may differ (memory-derived default). Neither side has landlock, so a Landlock-based sandbox is unavailable; pilot B therefore sandboxes with bubblewrap plus a seccomp profile | #64, PM production check 2026-10-26 |
