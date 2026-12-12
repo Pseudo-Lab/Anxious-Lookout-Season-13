@@ -134,27 +134,57 @@ def service(name, status='True', reason='Passed'):
     return {'metadata': {'name': name}, 'status': {'conditions': [{'type': 'Available', 'status': status, 'reason': reason}]}}
 
 
+PROBE = '/api/v1/namespaces/issue124-finalize-probe-absent'
+
+
+def klog(verb, path, status):
+    """One kubectl -v=6 response line as client-go 1.27+ writes it."""
+    return ('I1212 05:06:40.123456   12345 round_trippers.go:632] "Response" verb="%s" url="https://127.0.0.1:6443%s" '
+            'status="%s" milliseconds=4' % (verb, path, status))
+
+
+PROBE_ANSWER = '\n'.join([klog('GET', PROBE, '404 Not Found'),
+                          'Error from server (NotFound): namespaces "issue124-finalize-probe-absent" not found']).encode()
+
+
+def refusal(status, reason, ns='codex-trial'):
+    """kubectl -v=6 stderr of a refused finalize PUT; the message must never be printed."""
+    return '\n'.join([klog('PUT', '/api/v1/namespaces/%s/finalize' % ns, status),
+                      'Error from server (%s): Operation cannot be fulfilled on namespaces "%s": the object has been '
+                      'modified; please apply your changes to the latest version and try again' % (reason, ns)]).encode()
+
+
 class FakeCluster:
-    def __init__(self, namespace, lists=None, failing=('metrics.k8s.io/v1beta1',), services=None):
+    def __init__(self, namespace, lists=None, failing=('metrics.k8s.io/v1beta1',), services=None, answers=(),
+                 probe=(1, PROBE_ANSWER), on_refusal=None):
         self.namespace, self.lists, self.failing = namespace, lists or {}, set(failing)
         self.services = services if services is not None else [
             service('v1.apps'), service('v1beta1.metrics.k8s.io', 'False', 'MissingEndpoints')]
         self.calls, self.replaced = [], []
+        self.answers, self.probe, self.on_refusal = list(answers), probe, on_refusal  # answers: stderr of refusals
 
     def __call__(self, args, **_):
         self.calls.append(args[1:])
         assert args[0] == '/usr/local/bin/k3s' and args[1] == 'kubectl'
         if args[2:4] == ['get', 'namespace']:
             body = json.dumps(self.namespace) if self.namespace else ''
-            return SimpleNamespace(returncode=0, stdout=body.encode())
+            return SimpleNamespace(returncode=0, stdout=body.encode(), stderr=b'')
         if args[2:4] == ['replace', '--raw']:
-            assert args[5] == '-f'
+            assert args[5] == '-f' and args[7:] == ['-v=6']
             with open(args[6]) as stream:
                 self.replaced.append((args[4], json.load(stream)))
+            if self.answers:  # refused: nothing written
+                stderr = self.answers.pop(0)
+                if self.on_refusal:
+                    self.on_refusal(self)
+                return SimpleNamespace(returncode=1, stdout=b'', stderr=stderr)
             self.namespace = None  # finalized: gone
-            return SimpleNamespace(returncode=0, stdout=b'{}')
+            return SimpleNamespace(returncode=0, stdout=b'{}', stderr=b'')
         assert args[2:4] == ['get', '--raw']
         path = args[4]
+        if path == PROBE:
+            assert args[5:] == ['-v=6']
+            return SimpleNamespace(returncode=self.probe[0], stdout=b'', stderr=self.probe[1])
         documents = {
             '/api/v1': {'resources': [{'name': 'pods', 'namespaced': True, 'verbs': ['get', 'list']},
                                       {'name': 'pods/log', 'namespaced': True, 'verbs': ['get']},
@@ -183,6 +213,7 @@ def cluster(monkeypatch, tmp_path):
     monkeypatch.setattr(fin.tempfile, 'NamedTemporaryFile', lambda *a, **k: real(*a, **{**k, 'dir': str(tmp_path)}))
     monkeypatch.setattr(fin.os, 'geteuid', lambda: 0)
     monkeypatch.setattr(fin, 'WAIT', 1)
+    monkeypatch.setattr(fin.time, 'sleep', lambda seconds: None)
 
     def make(*args, **kwargs):
         fake = FakeCluster(*args, **kwargs)
@@ -199,7 +230,7 @@ def test_finalizes_the_named_namespace_pinned_to_its_uid(cluster, capsys):
     assert path == '/api/v1/namespaces/codex-trial/finalize'
     assert body['metadata']['uid'] == NS_UID and body['metadata']['resourceVersion'] == '9123'
     assert body['spec']['finalizers'] == []
-    listed = [call[3] for call in fake.calls if call[1:3] == ['get', '--raw'] and '/namespaces/' in call[3]]
+    listed = [call[3] for call in fake.calls if call[1:3] == ['get', '--raw'] and '?limit=' in call[3]]
     assert sorted(listed) == ['/api/v1/namespaces/codex-trial/pods?limit=500',
                               '/apis/apps/v1/namespaces/codex-trial/deployments?limit=500',
                               '/apis/cilium.io/v2/namespaces/codex-trial/ciliumnetworkpolicies?limit=500']
@@ -295,5 +326,100 @@ def test_apiservices_are_read_again_right_before_the_put(cluster):
     fin.subprocess.run = changing
     assert fin.main(['codex-trial', NS_UID]) == 3
     assert len(reads) == 2 and fake.replaced == []
-    listed = [i for i, call in enumerate(fake.calls) if call[1:3] == ['get', '--raw'] and '/namespaces/' in call[3]]
+    listed = [i for i, call in enumerate(fake.calls) if call[1:3] == ['get', '--raw'] and '?limit=' in call[3]]
     assert reads[0] < min(listed) and reads[1] > max(listed)  # before and after the enumeration
+
+
+# --- #130: the finalize call's answer, and a 409 Conflict retried from the start ---------------------------------
+
+FINALIZE = '/api/v1/namespaces/codex-trial/finalize'
+
+
+@pytest.mark.parametrize('stderr, expected', [
+    (refusal('409 Conflict', 'Conflict'), (409, 'Conflict')),
+    (refusal('422 Unprocessable Entity', 'Invalid'), (422, 'Invalid')),
+    (refusal('500 Internal Server Error', 'InternalError'), (500, 'InternalError')),
+    # the older one-line form
+    (('I1212 05:06:40.123456 12345 round_trippers.go:553] PUT https://127.0.0.1:6443%s 409 Conflict in 4 milliseconds\n'
+      'Error from server (Conflict): the object has been modified' % FINALIZE).encode(), (409, 'Conflict')),
+    (b'', (None, None)),
+    (b'error: unable to connect to the server', (None, None)),
+    # a reason without a response line, a response line without a reason
+    (b'Error from server (Conflict): the object has been modified', (None, 'Conflict')),
+    (klog('PUT', FINALIZE, '409 Conflict').encode(), (409, None)),
+    # two responses (kubectl retried), or a response for another path or verb
+    (b'\n'.join([klog('PUT', FINALIZE, '409 Conflict').encode(), refusal('409 Conflict', 'Conflict')]), (None, 'Conflict')),
+    (refusal('409 Conflict', 'Conflict', ns='codex-broker'), (None, 'Conflict')),
+    (b'\n'.join([klog('GET', FINALIZE, '409 Conflict').encode(), b'Error from server (Conflict): x']), (None, 'Conflict')),
+    (klog('PUT', FINALIZE, 'garbled').encode() + b'\nError from server (Conflict): x', (None, 'Conflict')),
+])
+def test_answer_reads_status_and_reason_only_when_unambiguous(stderr, expected):
+    assert fin.answer(stderr, 'PUT', FINALIZE) == expected
+
+
+def test_a_409_conflict_starts_again_from_the_beginning(cluster, capsys, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(fin.time, 'sleep', sleeps.append)
+
+    def controller_updates_status(fake):
+        fake.namespace['metadata']['resourceVersion'] = '9124'
+    fake = cluster(terminating(), answers=[refusal('409 Conflict', 'Conflict')], on_refusal=controller_updates_status)
+    assert fin.main(['codex-trial', NS_UID]) == 0
+    assert [body['metadata']['resourceVersion'] for _, body in fake.replaced] == ['9123', '9124']
+    assert sum(call[2:4] == ['namespace', 'codex-trial'] for call in fake.calls) == 3  # 2 prechecks + postcheck
+    assert sum(call[3:4] == ['/apis/apiregistration.k8s.io/v1/apiservices'] for call in fake.calls) == 4
+    assert sum('?limit=' in call[3] for call in fake.calls if call[1:3] == ['get', '--raw']) == 6  # 2 enumerations
+    assert sleeps[0] == fin.CONFLICT_PAUSE
+    out = capsys.readouterr().out
+    assert 'finalize refused: HTTP 409, reason Conflict' in out and 'attempt 2 of 3' in out
+    assert 'modified' not in out and 'Operation cannot' not in out  # never the message
+    assert out.endswith('result rc=0\n')
+
+
+def test_409_in_every_attempt_is_rc_4(cluster, capsys):
+    fake = cluster(terminating(), answers=[refusal('409 Conflict', 'Conflict')] * fin.CONFLICT_ATTEMPTS)
+    assert fin.main(['codex-trial', NS_UID]) == 4
+    assert len(fake.replaced) == fin.CONFLICT_ATTEMPTS == 3
+    assert capsys.readouterr().out.endswith('in all 3 attempts; nothing changed\nresult rc=4\n')
+
+
+@pytest.mark.parametrize('stderr', [
+    refusal('422 Unprocessable Entity', 'Invalid'), refusal('500 Internal Server Error', 'InternalError'),
+    refusal('409 Conflict', 'AlreadyExists'), refusal('404 Not Found', 'NotFound'),
+    b'', b'error: unable to connect to the server', b'Error from server (Conflict): the object has been modified',
+    klog('PUT', FINALIZE, '409 Conflict').encode()])
+def test_any_other_refusal_or_an_unreadable_answer_is_rc_5_without_retry(cluster, capsys, stderr):
+    fake = cluster(terminating(), answers=[stderr])
+    assert fin.main(['codex-trial', NS_UID]) == 5
+    assert len(fake.replaced) == 1
+    out = capsys.readouterr().out
+    assert 'finalize refused: HTTP ' in out and 'modified' not in out and out.endswith('result rc=5\n')
+
+
+@pytest.mark.parametrize('change', ['uid', 'content', 'condition', 'finalizers', 'apiservice', 'gone'])
+def test_a_change_seen_in_the_retry_is_rc_3(cluster, change):
+    def changed(fake):
+        if change == 'uid':
+            fake.namespace['metadata']['uid'] = '0' * 8 + NS_UID[8:]
+        elif change == 'content':
+            fake.lists['pods'] = [{'metadata': {'name': 'late'}}]
+        elif change == 'condition':
+            fake.namespace['status']['conditions'][0]['status'] = 'True'
+        elif change == 'finalizers':
+            fake.namespace['spec']['finalizers'] = ['kubernetes', 'example.com/x']
+        elif change == 'apiservice':
+            fake.services = fake.services + [service('v2.cilium.io', 'False', 'FailedDiscoveryCheck')]
+        else:
+            fake.namespace = None
+    fake = cluster(terminating(), answers=[refusal('409 Conflict', 'Conflict')], on_refusal=changed)
+    assert fin.main(['codex-trial', NS_UID]) == 3
+    assert len(fake.replaced) == 1
+
+
+@pytest.mark.parametrize('probe', [(1, b''), (0, b'{}'), (1, refusal('403 Forbidden', 'Forbidden')),
+                                   (1, b'Error from server (NotFound): namespaces "x" not found')])
+def test_an_unreadable_probe_refuses_before_any_namespace_read(cluster, probe):
+    fake = cluster(terminating(), probe=probe)
+    assert fin.main(['codex-trial', NS_UID]) == 3
+    assert fake.calls == [['kubectl', 'get', '--raw', PROBE, '-v=6']]
+    assert fake.replaced == []

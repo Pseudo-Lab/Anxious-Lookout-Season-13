@@ -1,0 +1,360 @@
+"""#130: ④7's G3 table read from mountinfo, with production's shape (#124 comment 7644883209): a self-bind of the path
+(shared:1) and, per loop device, one mount under the self-bind and its propagated copy under the bind's parent in one
+peer group; backing files matched by BACK-MAJ:MIN and BACK-INO, since losetup prints container-relative names.
+
+The backing files are real files in tmp_path, so their device and inode come from the kernel as on the node. The
+kernel's umount propagation itself is production-only: both outcomes (the lower entry gone with its upper, or left
+until the bind is gone) are fed in here.
+"""
+import json
+import os
+
+import pytest
+
+from ops import issue124_g3_mounts as g3
+
+ROOT_ID, BIND_ID = 149, 105
+
+
+class Node:
+    """A node's mount table and loop list, with production's G5 shape."""
+
+    def __init__(self, path, ids=2, autoclear=1):
+        self.path, self.rows, self.loops, self.devices = path, {}, {}, []
+        self.add(ROOT_ID, 1, '252:0', '/', '/', 'xfs', '/dev/mapper/ocivolume-root', 'shared:1')
+        self.add(BIND_ID, ROOT_ID, '252:0', path, path, 'xfs', '/dev/mapper/ocivolume-root', 'shared:1')
+        self.add(40, ROOT_ID, '8:1', '/', '/boot', 'xfs', '/dev/sda1', 'shared:5')
+        self.add(41, ROOT_ID, '7:99', '/', '/snap/core', 'squashfs', '/dev/loop99', 'shared:6')
+        self.loops['/dev/loop99'] = '/dev/loop99 7:99 8:1 77 1'
+        k = 0
+        for i in range(ids):
+            os.makedirs(os.path.join(path, 'u%d' % i))
+            for kind in ('control', 'native'):
+                backing = os.path.join(path, 'u%d' % i, kind + '.ext4')
+                with open(backing, 'w'):
+                    pass
+                st = os.stat(backing)
+                target = os.path.join(path, 'u%d' % i, kind)
+                upper, lower = 1000 + 2 * k + 1, 1000 + 2 * k
+                self.add(upper, BIND_ID, '7:%d' % k, '/', target, 'ext4', '/dev/loop%d' % k, 'shared:%d' % (500 + k))
+                self.add(lower, ROOT_ID, '7:%d' % k, '/', target, 'ext4', '/dev/loop%d' % k, 'shared:%d' % (500 + k))
+                self.loops['/dev/loop%d' % k] = '/dev/loop%d 7:%d %d:%d %d %d' % (
+                    k, k, os.major(st.st_dev), os.minor(st.st_dev), st.st_ino, autoclear)
+                self.devices.append({'name': '/dev/loop%d' % k, 'upper': upper, 'lower': lower, 'target': target})
+                k += 1
+
+    def add(self, mid, parent, dev, root, target, fstype, source, peer):
+        tags = (' ' + peer) if peer else ''
+        self.rows[mid] = '%d %d %s %s %s rw,relatime%s - %s %s rw' % (
+            mid, parent, dev, root.replace(' ', '\\040'), target.replace(' ', '\\040'), tags, fstype, source)
+
+    def mountinfo(self):
+        return '\n'.join(self.rows[mid] for mid in sorted(self.rows)) + '\n'
+
+    def losetup(self):
+        return ''.join(line + '\n' for _, line in sorted(self.loops.items()))
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    path = str(tmp_path / 'var' / 'lib' / 'anxious-lookout' / 'user-runners')
+    monkeypatch.setattr(g3, 'PATH', path)
+    proc = tmp_path / 'proc'
+    for pid, ns in (('self', 'mnt:[1]'), ('1', 'mnt:[1]'), ('7', 'mnt:[1]')):
+        (proc / pid / 'ns').mkdir(parents=True)
+        (proc / pid / 'ns' / 'mnt').symlink_to(ns)
+    monkeypatch.setattr(g3, 'PROC', str(proc))
+
+    def make(**kwargs):
+        return Node(path, **kwargs)
+    make.proc = proc
+    return make
+
+
+def table_of(n, count=4):
+    return json.loads(json.dumps(g3.build_table(count, n.mountinfo(), n.losetup())))
+
+
+def test_production_shape_gives_the_table(node):
+    n = node()
+    table = table_of(n)
+    assert table['bind']['id'] == BIND_ID and table['bind_parent'] == ROOT_ID and table['bind']['peer'] == 'shared:1'
+    assert [d['name'] for d in table['devices']] == ['/dev/loop0', '/dev/loop1', '/dev/loop2', '/dev/loop3']
+    first = table['devices'][0]
+    assert first['backing'] == os.path.join(g3.PATH, 'u0', 'control.ext4') and first['autoclear'] == 1
+    assert (first['upper']['parent'], first['lower']['parent']) == (BIND_ID, ROOT_ID)
+    assert first['upper']['peer'] == first['lower']['peer'] == 'shared:500'
+    lines = list(g3.table_lines(table))
+    assert lines[0].startswith('self-bind: id 105 parent 149 dev 252:0') and lines[-1].startswith('4 devices, 8 mount')
+    assert 'backing u0/control.ext4' in lines[1] and 'upper id 1001 parent 105, lower id 1000 parent 149' in lines[1]
+
+
+def test_cli_table_writes_the_reads_and_the_table(node, tmp_path, monkeypatch, capsys):
+    n = node()
+
+    def live(outdir):
+        os.mkdir(outdir)
+        return n.mountinfo(), n.losetup()
+    monkeypatch.setattr(g3, 'read_live', live)
+    out = str(tmp_path / 'g3')
+    assert g3.main(['table', '4', out]) == 0
+    assert json.load(open(os.path.join(out, 'table.json')))['devices'][3]['name'] == '/dev/loop3'
+    assert capsys.readouterr().out.splitlines()[-1] == '4 devices, 8 mount entries under the path plus the self-bind'
+    assert g3.main(['table', '4', out]) == 2  # OUTDIR must be new: the fake mkdir fails
+    assert g3.main(['table', '0', str(tmp_path / 'g4')]) == 2 and g3.main(['bogus']) == 2
+
+
+def refuse(n, count=4):
+    with pytest.raises(g3.Refused):
+        g3.build_table(count, n.mountinfo(), n.losetup())
+
+
+def test_another_count_refuses(node):
+    refuse(node(), count=16)
+
+
+def test_a_device_with_one_entry_refuses(node):
+    n = node()
+    del n.rows[n.devices[1]['lower']]
+    refuse(n)
+
+
+def test_a_third_entry_refuses(node):
+    n = node()
+    n.add(1500, BIND_ID, '7:0', '/', n.devices[0]['target'], 'ext4', '/dev/loop0', 'shared:500')
+    refuse(n)
+
+
+def test_a_mount_under_a_loop_mount_refuses(node):
+    n = node()
+    n.add(1600, n.devices[0]['upper'], '0:50', '/', n.devices[0]['target'] + '/tmp', 'tmpfs', 'tmpfs', None)
+    refuse(n)
+
+
+def test_a_device_also_mounted_outside_the_path_refuses(node):
+    n = node()
+    n.add(1700, ROOT_ID, '7:2', '/', '/mnt/copy', 'ext4', '/dev/loop2', None)
+    refuse(n)
+
+
+def test_a_device_mounted_in_another_namespace_refuses(node):
+    n = node()
+    (node.proc / '9' / 'ns').mkdir(parents=True)
+    (node.proc / '9' / 'ns' / 'mnt').symlink_to('mnt:[2]')
+    (node.proc / '9' / 'mountinfo').write_text('3000 2999 7:1 / /work rw shared:9 - ext4 /dev/loop1 rw\n')
+    refuse(n)
+
+
+def test_another_namespace_without_table_devices_is_fine(node):
+    n = node()
+    (node.proc / '9' / 'ns').mkdir(parents=True)
+    (node.proc / '9' / 'ns' / 'mnt').symlink_to('mnt:[2]')
+    (node.proc / '9' / 'mountinfo').write_text('3000 2999 7:99 / /snap rw - squashfs /dev/loop99 rw\n')
+    assert len(table_of(n)['devices']) == 4
+
+
+def test_backing_matched_by_inode_not_by_name(node):
+    n = node()
+    name, dev, back, ino, auto = n.loops['/dev/loop1'].split()
+    n.loops['/dev/loop1'] = ' '.join([name, dev, back, str(int(ino) + 100000), auto])
+    refuse(n)
+
+
+def test_backing_on_another_device_refuses(node):
+    n = node()
+    name, dev, back, ino, auto = n.loops['/dev/loop1'].split()
+    n.loops['/dev/loop1'] = ' '.join([name, dev, '259:7', ino, auto])
+    refuse(n)
+
+
+def test_a_device_not_in_the_loop_list_refuses(node):
+    n = node()
+    del n.loops['/dev/loop3']
+    refuse(n)
+
+
+def test_a_second_loop_device_on_a_table_backing_refuses(node):
+    n = node()
+    _, _, back, ino, _ = n.loops['/dev/loop0'].split()
+    n.loops['/dev/loop9'] = '/dev/loop9 7:9 %s %s 1' % (back, ino)
+    refuse(n)
+
+
+def test_peer_groups_that_differ_refuse(node):
+    n = node()
+    d = n.devices[0]
+    n.add(d['lower'], ROOT_ID, '7:0', '/', d['target'], 'ext4', '/dev/loop0', 'shared:777')
+    refuse(n)
+
+
+def test_a_bind_of_something_else_refuses(node):
+    n = node()
+    n.add(BIND_ID, ROOT_ID, '252:0', '/srv/other', g3.PATH, 'xfs', '/dev/mapper/ocivolume-root', 'shared:1')
+    refuse(n)
+
+
+def test_a_bind_from_another_filesystem_refuses(node):
+    n = node()
+    n.add(BIND_ID, ROOT_ID, '253:3', g3.PATH, g3.PATH, 'xfs', '/dev/mapper/other', 'shared:1')
+    refuse(n)
+
+
+def test_a_non_ext4_or_partial_loop_mount_refuses(node):
+    n = node()
+    d = n.devices[2]
+    n.add(d['upper'], BIND_ID, '7:2', '/sub', d['target'], 'ext4', '/dev/loop2', 'shared:502')
+    refuse(n)
+
+
+def test_a_symlinked_backing_file_refuses(node, tmp_path):
+    n = node()
+    victim = os.path.join(g3.PATH, 'u1', 'native.ext4')
+    os.unlink(victim)
+    os.symlink(str(tmp_path / 'elsewhere'), victim)
+    refuse(n)
+
+
+def test_a_path_with_spaces_is_read_from_the_octal_escapes(node):
+    rows = g3.mountinfo('5 1 7:0 / /a\\040b rw shared:3 - ext4 /dev/loop0 rw\n')
+    assert rows[0]['target'] == '/a b' and rows[0]['peer'] == 'shared:3'
+    with pytest.raises(g3.ReadFailed):
+        g3.mountinfo('5 1 7:0 / /a rw shared:3 ext4 /dev/loop0 rw\n')
+    with pytest.raises(g3.ReadFailed):
+        g3.loops('/dev/loop0 7:0 252:0 12 yes\n')
+
+
+# --- check: one step at a time ------------------------------------------------------------------------------------
+
+def run(n, table):
+    return g3.next_step(table, n.mountinfo(), n.losetup())
+
+
+def umount(n, line):
+    """Apply a NEXT umount line to the fake node: the top mount at that target goes."""
+    target = line.split('umount -- ', 1)[1].split('   (')[0].strip("'")
+    mid = int(line.rsplit('mount ', 1)[1].rstrip(')'))
+    assert n.rows[mid].split(' ')[4] == target
+    del n.rows[mid]
+    return mid
+
+
+def detach_if_free(n):
+    """AUTOCLEAR 1: the kernel detaches a device when its last mount goes."""
+    for d in n.devices:
+        if d['upper'] not in n.rows and d['lower'] not in n.rows:
+            n.loops.pop(d['name'], None)
+
+
+@pytest.mark.parametrize('propagates', [False, True])
+def test_the_steps_reach_done_with_either_umount_propagation(node, propagates):
+    n = node()
+    table = table_of(n)
+    steps = []
+    for _ in range(20):
+        step, states = run(n, table)
+        steps.append(step)
+        if step.startswith('DONE'):
+            break
+        assert step.startswith('NEXT: umount -- ')
+        mid = umount(n, step)
+        if propagates:  # the propagated copy goes with the upper entry
+            for d in n.devices:
+                if d['upper'] == mid:
+                    del n.rows[d['lower']]
+        detach_if_free(n)
+    assert steps[-1].startswith('DONE')
+    kinds = [step.split('(')[1].split(' mount')[0].rstrip(',') for step in steps[:-1]]
+    if propagates:
+        assert kinds == ['upper'] * 4 + ['self-bind']
+    else:
+        assert kinds == ['upper'] * 4 + ['self-bind'] + ['lower'] * 4
+    assert sorted(n.rows) == [40, 41, ROOT_ID] and sorted(n.loops) == ['/dev/loop99']
+
+
+def test_autoclear_1_still_attached_says_wait(node):
+    n = node()
+    table = table_of(n)
+    d = n.devices[0]
+    del n.rows[d['upper']], n.rows[d['lower']]
+    step, _ = run(n, table)
+    assert step.startswith('NEXT: wait for /dev/loop0 (AUTOCLEAR 1')
+
+
+def test_autoclear_0_gets_losetup_d_after_its_last_mount(node):
+    n = node(autoclear=0)
+    table = table_of(n)
+    d = n.devices[0]
+    del n.rows[d['upper']]
+    assert run(n, table)[0].startswith('NEXT: umount -- ')  # the lower is still mounted: no detach yet
+    del n.rows[d['lower']]
+    assert run(n, table)[0] == 'NEXT: losetup -d /dev/loop0'
+
+
+def check_refuses(n, table):
+    with pytest.raises(g3.Refused):
+        run(n, table)
+
+
+def test_a_lower_gone_before_its_upper_refuses(node):
+    n = node()
+    table = table_of(n)
+    del n.rows[n.devices[1]['lower']]
+    check_refuses(n, table)
+
+
+def test_the_bind_gone_while_an_upper_is_there_refuses(node):
+    n = node()
+    table = table_of(n)
+    del n.rows[BIND_ID]
+    check_refuses(n, table)
+
+
+def test_a_new_mount_under_the_path_refuses(node):
+    n = node()
+    table = table_of(n)
+    n.add(1900, BIND_ID, '0:60', '/', os.path.join(g3.PATH, 'u0', 'new'), 'tmpfs', 'tmpfs', None)
+    check_refuses(n, table)
+
+
+def test_a_reused_mount_id_refuses(node):
+    n = node()
+    table = table_of(n)
+    d = n.devices[0]
+    del n.rows[d['upper']]
+    n.add(d['upper'], BIND_ID, '7:0', '/', d['target'], 'ext4', '/dev/loop0', 'shared:999')
+    check_refuses(n, table)
+
+
+def test_a_device_detached_while_mounted_refuses(node):
+    n = node()
+    table = table_of(n)
+    del n.loops['/dev/loop2']
+    check_refuses(n, table)
+
+
+def test_a_device_name_reattached_to_another_file_refuses(node):
+    n = node()
+    table = table_of(n)
+    d = n.devices[3]
+    del n.rows[d['upper']], n.rows[d['lower']]
+    n.loops['/dev/loop3'] = '/dev/loop3 7:3 252:0 4242 1'
+    check_refuses(n, table)
+
+
+def test_cli_check_prints_states_and_next(node, tmp_path, monkeypatch, capsys):
+    n = node()
+    path = tmp_path / 'table.json'
+    path.write_text(json.dumps(table_of(n)))
+
+    def live(outdir):
+        os.mkdir(outdir)
+        return n.mountinfo(), n.losetup()
+    monkeypatch.setattr(g3, 'read_live', live)
+    assert g3.main(['check', str(path), str(tmp_path / 'c1')]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == '/dev/loop0 upper mounted lower mounted attached' and out[-2] == 'self-bind mounted'
+    assert out[-1] == 'NEXT: umount -- %s   (upper mount 1001)' % os.path.join(g3.PATH, 'u0', 'control')
+    other = json.loads(path.read_text())
+    other['path'] = '/elsewhere'
+    path.write_text(json.dumps(other))
+    assert g3.main(['check', str(path), str(tmp_path / 'c2')]) == 1
