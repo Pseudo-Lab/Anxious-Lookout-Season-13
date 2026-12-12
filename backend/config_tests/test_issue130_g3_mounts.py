@@ -77,8 +77,21 @@ def node(tmp_path, monkeypatch):
         for name in ('entered', 'mountinfo'):
             if (proc / pid / name).exists():
                 return (proc / pid / name).read_text()
-        return None
+        raise AssertionError('no view for %s' % pid)
+
+    def list_namespaces():
+        """The kernel's list in this fake: this namespace, then every namespace a pid directory's ns/mnt names
+        (handle: the first such pid). Threads (task/) and descriptors (fd/) are only for the cross-check."""
+        own = os.readlink(proc / 'self' / 'ns' / 'mnt')
+        yield own, None
+        seen = {own}
+        for pid in sorted((d.name for d in proc.iterdir() if d.name.isdigit()), key=int):
+            ns = os.readlink(proc / pid / 'ns' / 'mnt')
+            if ns not in seen:
+                seen.add(ns)
+                yield ns, pid
     monkeypatch.setattr(g3, 'namespace_text', namespace_text)
+    monkeypatch.setattr(g3, 'list_namespaces', list_namespaces)
 
     def make(**kwargs):
         return Node(path, **kwargs)
@@ -586,15 +599,6 @@ def test_a_process_chrooted_to_a_mount_root_does_not_hide_the_namespace(node, ch
     assert len([pid for pid in node.entered if pid in pids]) == 1  # one entry per namespace, whichever pid
 
 
-def test_an_ended_process_is_skipped_for_the_next_one_of_its_namespace(node):
-    n = node()
-    target = n.devices[1]['target']
-    other_ns(node, '11', '', ns='50')
-    os.unlink(node.proc / '11' / 'mountinfo')  # namespace_text gives None: the process ended
-    other_ns(node, '12', slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target]), ns='50')
-    refuse(n, match='would propagate to mount 2100')
-
-
 def test_a_namespace_root_view_that_is_not_whole_refuses(node):
     n = node()
     other_ns(node, '11', '2001 2000 252:0 %s /x rw master:1 - xfs /dev/mapper/ocivolume-root rw\n' % g3.PATH)
@@ -664,3 +668,63 @@ def test_recorded_copies_may_go(node):
     (node.proc / '9' / 'mountinfo').write_text(slave_copies(n, []).replace(
         '\n2001 ', '\n#').split('\n#')[0] + '\n')  # only the root copy is left
     assert run(n, table)[2].startswith('NEXT: umount -- ')
+
+
+# --- #130 review r5: the kernel's list of namespaces, not the processes -----------------------------------------
+
+def held(node, pid, kind, ns):
+    """A namespace that only a thread (task/<tid>/ns/mnt) or an open descriptor (fd/<n>) of `pid` refers to."""
+    if kind == 'task':
+        (node.proc / pid / 'task' / '99' / 'ns').mkdir(parents=True)
+        (node.proc / pid / 'task' / '99' / 'ns' / 'mnt').symlink_to(ns)
+    else:
+        (node.proc / pid / 'fd').mkdir(parents=True)
+        (node.proc / pid / 'fd' / '5').symlink_to(ns)
+
+
+@pytest.mark.parametrize('kind', ['task', 'fd'])
+def test_a_namespace_only_a_thread_or_descriptor_holds_must_be_in_the_kernel_list(node, kind):
+    n = node()
+    held(node, '1', kind, 'mnt:[77]')
+    refuse(n, match=r'missing from the kernel list \(mnt:\[77\]\)')
+
+
+@pytest.mark.parametrize('kind', ['task', 'fd'])
+def test_such_a_namespace_in_the_kernel_list_is_read(node, kind):
+    """The kernel lists it (here: pid 30 stands for the list's entry), so its view is judged like any other."""
+    n = node()
+    held(node, '1', kind, 'mnt:[77]')
+    target = n.devices[1]['target']
+    other_ns(node, '30', slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target]), ns='77')
+    refuse(n, match='would propagate to mount 2100')
+
+
+def test_namespaces_subcommand_counts_or_refuses(node, capsys):
+    n = node()
+    other_ns(node, '9', slave_copies(n, []))
+    assert g3.main(['namespaces']) == 0
+    assert capsys.readouterr().out.strip().endswith(': 1 besides this one')
+    held(node, '1', 'fd', 'mnt:[78]')
+    assert g3.main(['namespaces']) == 1
+    assert 'cannot all be proved' in capsys.readouterr().out
+
+
+def test_the_real_kernel_list_gives_this_namespace_first_or_refuses():
+    """The real NS_MNT_GET_NEXT/PREV walk. Without the right to see all namespaces (the unit container) or on a
+    kernel without these requests it refuses; with them it starts with this namespace and never repeats one."""
+    names = []
+    try:
+        for name, fd in g3.list_namespaces():
+            assert os.fstat(fd).st_ino == int(name[len('mnt:['):-1])
+            names.append(name)
+    except g3.Refused as refused:
+        assert 'does not list its mount namespaces' in str(refused)
+    else:
+        assert names[0] == os.readlink('/proc/self/ns/mnt') and len(set(names)) == len(names)
+
+
+def test_the_request_numbers_are_the_kernels():
+    """_IOR(NSIO=0xb7, 11 and 12, struct mnt_ns_info of 16 bytes), as include/uapi/linux/nsfs.h defines them."""
+    assert (g3.NS_MNT_GET_NEXT >> 30, (g3.NS_MNT_GET_NEXT >> 16) & 0x3fff, (g3.NS_MNT_GET_NEXT >> 8) & 0xff,
+            g3.NS_MNT_GET_NEXT & 0xff) == (2, 16, 0xb7, 11)
+    assert g3.NS_MNT_GET_PREV == g3.NS_MNT_GET_NEXT + 1

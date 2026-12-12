@@ -4,6 +4,7 @@ Run as root on the node, standard library only:
 
     python3 -I -B backend/ops/issue124_g3_mounts.py table COUNT OUTDIR             # the table, for the user
     python3 -I -B backend/ops/issue124_g3_mounts.py check TABLE SHA256 OUTDIR      # right before every step
+    python3 -I -B backend/ops/issue124_g3_mounts.py namespaces                     # can G5 run here at all?
 
 Both read the live state themselves (/proc/self/mountinfo; `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,
 BACK-INO,AUTOCLEAR`; the mountinfo of every other mount namespace, from that namespace's own root) and keep each
@@ -43,6 +44,11 @@ table: refuses (rc 1) unless the tree is exactly that shape:
     other namespace with setns(CLONE_NEWNS), which sets its root to the namespace's root, and reads its own
     mountinfo (#130 review r4). A namespace that cannot be entered or read refuses. Everything (this namespace, the
     loop list, every other namespace) is read twice, and the two reads must be identical;
+  - the namespaces are the kernel's own list (NS_MNT_GET_NEXT/PREV from this namespace, both ways), not the
+    processes: a namespace held only by a thread or an open descriptor is in it (#130 review r5). A kernel that
+    cannot give the list, or a namespace that a thread or descriptor refers to but the list lacks, refuses: the
+    namespaces cannot all be proved, and G5 stops before any NEXT or DONE (PM decision 2026-12-12). Detached mount
+    trees (open_tree/fsmount without a namespace) are in no list the kernel offers;
   - COUNT devices.
   It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
 check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
@@ -63,6 +69,8 @@ check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then
   lower entry with its upper is seen here, not assumed.
 rc: 0 table made / state as allowed; 1 refused (the reason is printed); 2 usage or a failed read.
 """
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -81,6 +89,17 @@ DEV = re.compile(r'[0-9]+:[0-9]+')
 ESCAPE = re.compile(r'\\([0-7]{3})')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 CLONE_NEWNS = 0x00020000
+MNT_NS_INFO_SIZE = 16  # struct mnt_ns_info { __u32 size; __u32 nr_mounts; __u64 mnt_ns_id; } (MNT_NS_INFO_SIZE_VER0)
+
+
+def _ior(nr, size):
+    """_IOR(NSIO, nr, size) of include/uapi/linux/nsfs.h, NSIO = 0xb7."""
+    return (2 << 30) | (size << 16) | (0xb7 << 8) | nr
+
+
+NS_MNT_GET_NEXT = _ior(11, MNT_NS_INFO_SIZE)
+NS_MNT_GET_PREV = _ior(12, MNT_NS_INFO_SIZE)
+MAX_NAMESPACES = 100000
 
 
 class Refused(Exception):
@@ -171,17 +190,14 @@ def full_view(rows):
     return len(tops) == 1 and tops[0]['target'] == '/'
 
 
-def namespace_text(pid):
-    """The mountinfo of the mount namespace of `pid`, seen from that namespace's own root (#130 review r4).
+def namespace_text(ns_fd):
+    """The mountinfo of the mount namespace behind nsfs descriptor `ns_fd`, seen from that namespace's own root
+    (#130 review r4, r5: the descriptor the kernel's list gave, so the namespace listed is the one read).
 
     A forked child enters the namespace with setns(CLONE_NEWNS). That sets its root and cwd to the namespace's root
-    (man 2 setns), whatever root `pid` has, and the child reads its own mountinfo through the /proc it had before.
-    Nothing outside the child changes. None if `pid` has ended; Refused if the namespace cannot be entered or read."""
+    (man 2 setns), and the child reads its own mountinfo through the /proc it had before. Nothing outside the child
+    changes. Refused if the namespace cannot be entered or read."""
     import ctypes  # only here: table and check need it, the tests replace this function
-    try:
-        ns_fd = os.open(posixpath.join(PROC, pid, 'ns', 'mnt'), os.O_RDONLY | os.O_CLOEXEC)
-    except (FileNotFoundError, ProcessLookupError):
-        return None
     proc_fd = os.open(PROC, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     read_end, write_end = os.pipe()
     child = os.fork()
@@ -212,34 +228,93 @@ def namespace_text(pid):
         data += chunk
     os.close(read_end)
     os.close(proc_fd)
-    os.close(ns_fd)
     _, status = os.waitpid(child, 0)
     if status != 0:
-        raise Refused('the mount namespace of process %s cannot be entered or read (status %d); propagation cannot '
-                      'be decided' % (pid, status))
+        raise Refused('a mount namespace cannot be entered or read (status %d); propagation cannot be decided'
+                      % status)
     return data.decode('utf-8', 'surrogateescape')
 
 
-def other_namespaces():
-    """[(namespace, mountinfo text)] of every mount namespace other than this one, one read per namespace from its own
-    root (namespace_text)."""
+def list_namespaces():
+    """Yield (name, nsfs fd) of every mount namespace the kernel lists, this one first (#130 review r5).
+
+    The kernel keeps its mount namespaces in one ordered list; NS_MNT_GET_NEXT and NS_MNT_GET_PREV on an nsfs
+    descriptor return a descriptor of the neighbour (include/uapi/linux/nsfs.h, fs/nsfs.c). Walking both ways from
+    this namespace covers the list without relying on any process, thread or open file. Only ENOENT ends a
+    direction; a kernel without these requests, a refusal (they need may_see_all_namespaces()) or any other error
+    refuses: the namespaces then cannot all be proved, and G5 stops (PM decision 2026-12-12). A descriptor is
+    valid only until the next item is taken."""
+    own = os.open(posixpath.join(PROC, 'self', 'ns', 'mnt'), os.O_RDONLY | os.O_CLOEXEC)
     try:
-        own = os.readlink(posixpath.join(PROC, 'self', 'ns', 'mnt'))
-    except OSError:
-        raise ReadFailed('the own mount namespace cannot be read') from None
-    found = {}
-    for pid in sorted((name for name in os.listdir(PROC) if name.isdigit()), key=int):
-        try:
-            ns = os.readlink(posixpath.join(PROC, pid, 'ns', 'mnt'))
-        except (FileNotFoundError, ProcessLookupError):
-            continue  # the process ended between the listing and the read
-        except OSError:
-            raise ReadFailed('a mount namespace cannot be read') from None
-        if ns == own or ns in found:
+        seen = {os.fstat(own).st_ino}
+        yield 'mnt:[%d]' % os.fstat(own).st_ino, own
+        for request in (NS_MNT_GET_NEXT, NS_MNT_GET_PREV):
+            current = own
+            for _ in range(MAX_NAMESPACES):
+                try:
+                    following = fcntl.ioctl(current, request, bytearray(MNT_NS_INFO_SIZE), True)
+                except OSError as error:
+                    if error.errno == errno.ENOENT:
+                        break
+                    raise Refused('the kernel does not list its mount namespaces here (errno %d); the namespaces '
+                                  'cannot all be proved' % error.errno) from None
+                finally:
+                    if current != own:
+                        os.close(current)
+                current = following
+                ino = os.fstat(current).st_ino
+                if ino in seen:
+                    raise Refused('the kernel listed a mount namespace twice; the list cannot be trusted')
+                seen.add(ino)
+                yield 'mnt:[%d]' % ino, current
+            else:
+                raise Refused('more than %d mount namespaces' % MAX_NAMESPACES)
+            current = own
+    finally:
+        os.close(own)
+
+
+def process_namespaces():
+    """Names of the mount namespaces every thread (/proc/<pid>/task/<tid>/ns/mnt) and every open descriptor
+    (/proc/<pid>/fd/<n>) refers to: a cross-check of the kernel's list, never a substitute for it."""
+    names = set()
+    for pid in (name for name in os.listdir(PROC) if name.isdigit()):
+        links = []
+        for sub in ('task', 'fd'):
+            try:
+                entries = os.listdir(posixpath.join(PROC, pid, sub))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                raise ReadFailed('/proc/%s/%s cannot be listed' % (pid, sub)) from None
+            links += [posixpath.join(PROC, pid, sub, e, 'ns', 'mnt') if sub == 'task' else
+                      posixpath.join(PROC, pid, sub, e) for e in entries]
+        for link in links:
+            try:
+                target = os.readlink(link)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                raise ReadFailed('a namespace link cannot be read') from None
+            if target.startswith('mnt:['):
+                names.add(target)
+    return names
+
+
+def other_namespaces():
+    """[(namespace, mountinfo text)] of every mount namespace other than this one, as the kernel lists them, each
+    read from its own root through the descriptor the list gave. A namespace that a thread or an open descriptor
+    refers to but the kernel's list lacks refuses."""
+    found, own = {}, None
+    for ns, fd in list_namespaces():
+        if own is None:
+            own = ns
             continue
-        text = namespace_text(pid)
-        if text is not None:
-            found[ns] = text
+        found[ns] = namespace_text(fd)
+    missing = sorted(name for name in process_namespaces() if name != own and name not in found)
+    if missing:
+        raise Refused('mount namespaces in use are missing from the kernel list (%s); the namespaces cannot all be '
+                      'proved' % ', '.join(missing[:5]))
     return sorted(found.items())
 
 
@@ -555,6 +630,11 @@ def main(argv=None):
                 print(line)
             print('table.json sha256 %s' % hashlib.sha256(data).hexdigest())
             return 0
+        if argv == ['namespaces']:
+            others = other_namespaces()
+            print('mount namespaces listed by the kernel and read from their own root: %d besides this one'
+                  % len(others))
+            return 0
         if len(argv) == 4 and argv[0] == 'check' and SHA256.fullmatch(argv[2]):
             with open(argv[1], 'rb') as stream:
                 data = stream.read()
@@ -576,7 +656,7 @@ def main(argv=None):
     except (ReadFailed, OSError, ValueError, KeyError, TypeError) as failed:
         print('FAILED: %s' % (failed if isinstance(failed, ReadFailed) else 'a read failed or the table is malformed'))
         return 2
-    print('usage: table COUNT OUTDIR | check TABLE SHA256 OUTDIR')
+    print('usage: namespaces | table COUNT OUTDIR | check TABLE SHA256 OUTDIR')
     return 2
 
 

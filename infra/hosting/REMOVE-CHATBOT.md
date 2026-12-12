@@ -584,6 +584,8 @@ Run them in this order:
        - ④3 and ④4 have finished;
        - the `issue16-*` units are gone (④1);
        - the consumer check passes for the path.
+       - **The namespaces can be listed:** `… issue124_g3_mounts.py namespaces; echo "rc=$?"` prints `mount namespaces listed by the kernel and read from their own root: <N> besides this one` and rc 0.
+         - Any other answer (rc 1 with `REFUSED:`, for example a kernel without the list) means G5 cannot prove its scope on this node. **Stop ④7 for this path; that is an allowed result, not a failure** (PM decision 2026-12-12). Report the output. The user decides what follows, for example rebooting the node, checking that the path has no mount left, and then deleting it.
        - **If `$W/d4/g3/table/` already exists** (a resumed ④7): go on at 4 with the table and the hash the user approved. With no approval recorded, stop and report.
        - **When `check` refuses copies it did not record** (for example a service restarted and made new ones):
          - **Before any `NEXT` line of 4 has been run:** make a new table into a new directory (`table-2/`, …) and show it to the user as in 3. On approval, record its hash in `approved-2.sha256`, and from then on use `table-2/table.json` with that hash, the pair together, in every `check` and in 5. The old pair is no longer used.
@@ -612,6 +614,10 @@ Run them in this order:
          - **In another mount namespace,** a mount of the tree only where an umount of a table row reaches it, for example a systemd service's private namespace. The host's umounts then take it along.
            - A copy whose parent receives nothing refuses, whatever its own `master:` tag. It would outlive the host's mounts, hold the files, and keep an AUTOCLEAR device attached.
            - **Every such copy is part of the table** (#130 review r3): namespace, mount ID, parent, target, device, root and tags. The approved hash covers it.
+         - **The namespaces come from the kernel's list** (#130 review r5):
+           - The tool walks the kernel's list of mount namespaces both ways from its own (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`), not the processes. A namespace that only a thread or an open descriptor keeps alive is in that list.
+           - Each listed namespace is read through the descriptor the list gave, so the namespace listed is the one read.
+           - A kernel that cannot give the list refuses. So does a namespace that a thread (`/proc/*/task/*/ns/mnt`) or an open descriptor (`/proc/*/fd/*`) refers to but the list lacks.
          - **Each namespace is read from its own root** (#130 review r3, r4):
            - `/proc/<pid>/mountinfo` shows only what that process's root reaches. A process chrooted to a mount's root shows one row at `/`, which looks whole. So the tool never uses another process's view.
            - For each other namespace, a forked child of the tool enters it with `setns(CLONE_NEWNS)`. That sets the child's root to the namespace's root. The child then reads its own mountinfo and exits; nothing else changes.
@@ -655,6 +661,7 @@ Run them in this order:
        - the timing of those;
        - which other mount namespaces exist on the node;
        - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only;
+       - the kernel's namespace list (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`) as root: whether the production kernel offers it, and that its end is `ENOENT`. Any other answer refuses, so G5 then stops at step 1.
        - entering each namespace with `setns` as root. The unit tests run that path only where it is refused (no `CAP_SYS_ADMIN`); the views themselves come from fixtures.
        - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
      - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
