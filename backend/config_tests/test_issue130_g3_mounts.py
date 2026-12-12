@@ -73,6 +73,9 @@ def node(tmp_path, monkeypatch):
     (proc / 'self' / 'status').write_text('Name:\tpython\nCapEff:\t000001ffffffffff\n')
     monkeypatch.setattr(g3, 'PROC', str(proc))
     monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(tmp_path / 'no-selinux' / 'enforce'))
+    (tmp_path / 'securityfs').mkdir()
+    (tmp_path / 'securityfs' / 'lsm').write_text('lockdown,capability,yama,integrity,landlock')
+    monkeypatch.setattr(g3, 'LSM_LIST', str(tmp_path / 'securityfs' / 'lsm'))
     entered = []
 
     def namespace_text(pid):
@@ -754,7 +757,34 @@ def relink(path, target):
     path.symlink_to(target)
 
 
-@pytest.mark.parametrize('case', ['user', 'pid', 'no-cap', 'no-capeff', 'confined'])
+def selinux(node, tmp_path, monkeypatch, state, context, modules='lockdown,capability,yama,selinux,landlock'):
+    """SELinux in the LSM list (unless `modules` says otherwise), its state file (None: absent) and our domain."""
+    (tmp_path / 'securityfs' / 'lsm').write_text(modules)
+    enforce = tmp_path / 'selinux' / 'enforce'
+    enforce.parent.mkdir(exist_ok=True)
+    if state is not None:
+        enforce.write_text(state)
+    monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(enforce))
+    (node.proc / 'self' / 'attr').mkdir(exist_ok=True)
+    (node.proc / 'self' / 'attr' / 'current').write_text(context + '\0')
+
+
+CONFINED = 'system_u:system_r:container_t:s0'
+UNCONFINED = 'unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023'
+SCOPE_CASES = {
+    'user': 'not in the initial user namespace', 'pid': 'not in the initial pid namespace',
+    'no-cap': 'CAP_SYS_ADMIN is not effective', 'no-capeff': 'CAP_SYS_ADMIN is not effective',
+    'confined': 'SELinux is enforcing',
+    # #130 review r7: the SELinux state cannot be read or is not 0/1
+    'state-missing': 'enforce cannot be read', 'state-empty': "SELinux state '' is neither",
+    'state-other': "SELinux state '2' is neither",
+    # #130 review r7: modules that may refuse the capability, or no list at all
+    'lsm-missing': 'lsm cannot be read', 'lsm-empty': 'active security modules is empty',
+    'lsm-apparmor': 'security modules apparmor are active', 'lsm-bpf': 'security modules bpf are active',
+}
+
+
+@pytest.mark.parametrize('case', sorted(SCOPE_CASES))
 def test_a_caller_the_kernel_may_list_only_part_for_refuses(node, monkeypatch, capsys, tmp_path, case):
     """Linux v6.13 leaves out the namespaces the caller lacks CAP_SYS_ADMIN over and still ends with ENOENT, so the
     fake list (which lists everything) is not trusted unless the caller could see all of it."""
@@ -768,27 +798,29 @@ def test_a_caller_the_kernel_may_list_only_part_for_refuses(node, monkeypatch, c
             (self_dir / 'status').write_text('CapEff:\t00000000a80425fb\n')  # Docker's default set
         elif case == 'no-capeff':
             (self_dir / 'status').write_text('Name:\tpython\n')
+        elif case == 'confined':
+            selinux(node, tmp_path, monkeypatch, '1', CONFINED)
+        elif case.startswith('state-'):  # review r7's fixture: a confined domain, the state unknown
+            selinux(node, tmp_path, monkeypatch, {'state-missing': None, 'state-empty': '',
+                                                  'state-other': '2'}[case], CONFINED)
+        elif case == 'lsm-missing':
+            os.unlink(tmp_path / 'securityfs' / 'lsm')
         else:
-            enforce = tmp_path / 'selinux' / 'enforce'
-            enforce.parent.mkdir()
-            enforce.write_text('1')
-            monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(enforce))
-            (self_dir / 'attr').mkdir()
-            (self_dir / 'attr' / 'current').write_text('system_u:system_r:container_t:s0\0')
-    match = {'user': 'not in the initial user namespace', 'pid': 'not in the initial pid namespace',
-             'no-cap': 'CAP_SYS_ADMIN is not effective', 'no-capeff': 'CAP_SYS_ADMIN is not effective',
-             'confined': 'SELinux is enforcing'}[case]
-    all_three_refuse(node, n, monkeypatch, capsys, change, match)
+            (tmp_path / 'securityfs' / 'lsm').write_text(
+                {'lsm-empty': '\n', 'lsm-apparmor': 'lockdown,capability,yama,apparmor',
+                 'lsm-bpf': 'lockdown,capability,yama,selinux,bpf,landlock'}[case])
+            selinux(node, tmp_path, monkeypatch, '1', UNCONFINED, modules=(tmp_path / 'securityfs' / 'lsm').read_text())
+    all_three_refuse(node, n, monkeypatch, capsys, change, SCOPE_CASES[case])
 
 
-def test_selinux_enforcing_as_unconfined_t_passes(node, tmp_path, monkeypatch):
+@pytest.mark.parametrize('state, context, modules', [
+    ('1', UNCONFINED, 'lockdown,capability,yama,selinux,landlock'),  # enforcing as unconfined_t
+    ('0', CONFINED, 'lockdown,capability,yama,selinux,landlock'),  # permissive
+    (None, CONFINED, 'lockdown,capability,yama,integrity,ima,evm,ipe,landlock'),  # SELinux not active at all
+])
+def test_scope_passes(node, tmp_path, monkeypatch, state, context, modules):
     n = node()
-    enforce = tmp_path / 'selinux' / 'enforce'
-    enforce.parent.mkdir()
-    enforce.write_text('1')
-    monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(enforce))
-    (node.proc / 'self' / 'attr').mkdir()
-    (node.proc / 'self' / 'attr' / 'current').write_text('unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0')
+    selinux(node, tmp_path, monkeypatch, state, context, modules)
     g3.build_table(4, n.mountinfo(), n.losetup())
 
 

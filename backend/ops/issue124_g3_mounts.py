@@ -52,7 +52,9 @@ table: refuses (rc 1) unless the tree is exactly that shape:
   - the list counts only where it can be whole (#130 review r6): Linux v6.13 silently leaves out namespaces the
     caller lacks CAP_SYS_ADMIN over and still ends with ENOENT. So the tool refuses outside the initial user and
     PID namespaces, without CAP_SYS_ADMIN effective, or under SELinux enforcing outside unconfined_t; and a
-    namespace an nsfs bind mount holds must be listed too;
+    namespace an nsfs bind mount holds must be listed too. The active security modules come from securityfs: one
+    that may decide a capability check (other than selinux), an unreadable list or an unreadable SELinux state
+    refuses (#130 review r7);
   - COUNT devices.
   It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
 check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
@@ -87,6 +89,10 @@ import sys
 PATH = '/var/lib/anxious-lookout/user-runners'
 PROC = '/proc'
 SELINUX_ENFORCE = '/sys/fs/selinux/enforce'
+LSM_LIST = '/sys/kernel/security/lsm'
+# Active LSMs whose hooks never decide a capability check (#130 review r7). selinux is judged on its own; any
+# other name (apparmor, smack, tomoyo, bpf, safesetid, an unknown one) may filter the list, so it refuses.
+NEUTRAL_LSMS = frozenset({'capability', 'lockdown', 'yama', 'landlock', 'integrity', 'ima', 'evm', 'ipe'})
 # The fixed inode numbers of the initial namespaces (include/linux/proc_ns.h: PROC_USER_INIT_INO 0xEFFFFFFD,
 # PROC_PID_INIT_INO 0xEFFFFFFC). A kernel that numbers them otherwise refuses: a safe stop.
 INIT_USER_NS = 'user:[%d]' % 0xEFFFFFFD
@@ -317,16 +323,20 @@ def listing_scope():
     error, every mount namespace whose user namespace the caller lacks CAP_SYS_ADMIN in, and still ends with
     ENOENT; current Linux asks for CAP_SYS_ADMIN in the initial user namespace and the initial PID namespace. So
     the tool must run in the initial user and PID namespaces with CAP_SYS_ADMIN effective; CAP_SYS_ADMIN there
-    covers every user namespace. Under SELinux enforcing, a confined domain may be refused that capability in
-    other user namespaces (cap_userns), so only unconfined_t passes. Anything that cannot be read refuses."""
+    covers every user namespace.
+
+    Security modules can refuse a capability too (#130 review r7). The active ones are read from securityfs
+    (LSM_LIST); a list that cannot be read, or a module outside NEUTRAL_LSMS and selinux, refuses. With selinux
+    active, its state must be read: '0' (permissive) passes, '1' (enforcing) passes only as unconfined_t (a
+    confined domain may be refused the capability in other user namespaces, cap_userns), and anything else,
+    an unreadable or empty state included, refuses. SELinux counts as off only when the LSM list lacks it.
+    Anything that cannot be read refuses."""
     def read(path):
         try:
             if path.startswith(PROC) and posixpath.basename(path) in ('user', 'pid'):
                 return os.readlink(path)
             with open(path, encoding='utf-8', errors='surrogateescape') as stream:
                 return stream.read()
-        except FileNotFoundError:
-            return None
         except OSError:
             raise Refused('%s cannot be read; the namespaces cannot all be proved' % path) from None
     for kind, init in (('user', INIT_USER_NS), ('pid', INIT_PID_NS)):
@@ -338,12 +348,25 @@ def listing_scope():
     if capeff is None or not int(capeff.group(1), 16) >> CAP_SYS_ADMIN & 1:
         raise Refused('CAP_SYS_ADMIN is not effective, so the kernel may list only part of the mount namespaces; '
                       'run it on the host as root')
-    if (read(SELINUX_ENFORCE) or '').strip() not in ('', '0'):
-        context = (read(posixpath.join(PROC, 'self', 'attr', 'current')) or '').rstrip('\0\n')
-        parts = context.split(':')
-        if len(parts) < 3 or parts[2] != 'unconfined_t':
-            raise Refused('SELinux is enforcing and the tool runs as %r, not unconfined_t, so the kernel may list '
-                          'only part of the mount namespaces' % context)
+    modules = [name for name in read(LSM_LIST).strip().split(',') if name]
+    if not modules:
+        raise Refused('the list of active security modules is empty; the namespaces cannot all be proved')
+    other = sorted(set(modules) - NEUTRAL_LSMS - {'selinux'})
+    if other:
+        raise Refused('security modules %s are active and may refuse the capability the list needs; the namespaces '
+                      'cannot all be proved' % ','.join(other))
+    if 'selinux' not in modules:
+        return
+    state = read(SELINUX_ENFORCE).strip()
+    if state == '0':
+        return
+    if state != '1':
+        raise Refused('the SELinux state %r is neither 0 nor 1; the namespaces cannot all be proved' % state)
+    context = read(posixpath.join(PROC, 'self', 'attr', 'current')).rstrip('\0\n')
+    parts = context.split(':')
+    if len(parts) < 3 or parts[2] != 'unconfined_t':
+        raise Refused('SELinux is enforcing and the tool runs as %r, not unconfined_t, so the kernel may list '
+                      'only part of the mount namespaces' % context)
 
 
 def nsfs_unlisted(rows, others):

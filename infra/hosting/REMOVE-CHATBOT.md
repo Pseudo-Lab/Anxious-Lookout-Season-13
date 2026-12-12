@@ -619,6 +619,8 @@ Run them in this order:
            - Each listed namespace is read through the descriptor the list gave, so the namespace listed is the one read.
            - A kernel that cannot give the list refuses. So does a namespace that a thread (`/proc/*/task/*/ns/mnt`) or an open descriptor (`/proc/*/fd/*`) refers to but the list lacks.
            - **The list must be able to be whole.** Linux v6.13 silently leaves out the namespaces the caller lacks `CAP_SYS_ADMIN` over, and still ends the list normally. So the tool refuses unless it runs in the initial user and PID namespaces (the host, not a container), with `CAP_SYS_ADMIN` effective, and, under SELinux enforcing, as `unconfined_t`.
+           - **Security modules** (#130 review r7): the active ones are read from `/sys/kernel/security/lsm`. The tool refuses if that list cannot be read or is empty, or if a module that may refuse a capability is active (anything outside `capability`, `lockdown`, `yama`, `landlock`, `integrity`, `ima`, `evm`, `ipe` and `selinux`; `bpf` and `apparmor` included).
+           - With `selinux` in that list, `/sys/fs/selinux/enforce` must read `0` (permissive) or `1` (enforcing, then only as `unconfined_t`). Anything else, a missing or empty file included, refuses. SELinux counts as off only when the list lacks it.
            - A namespace that an nsfs bind mount holds (fstype `nsfs`, root `mnt:[N]`), in this namespace or a listed one, must be listed too.
            - These checks apply to `namespaces`, `table` and `check` alike.
          - **Each namespace is read from its own root** (#130 review r3, r4):
@@ -664,7 +666,7 @@ Run them in this order:
        - the timing of those;
        - which other mount namespaces exist on the node;
        - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only;
-       - the scope checks on the node: the initial namespaces' fixed inode numbers (`user:[4026531837]`, `pid:[4026531836]`), `CapEff`, and the SELinux domain of the shell the tool runs from. Any mismatch refuses at step 1.
+       - the scope checks on the node: the initial namespaces' fixed inode numbers (`user:[4026531837]`, `pid:[4026531836]`), `CapEff`, the active security modules (a node whose list names `bpf`, as many RHEL-family kernels do, stops here), the SELinux state, and the SELinux domain of the shell the tool runs from. Any mismatch refuses at step 1.
        - the kernel's namespace list (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`) as root: whether the production kernel offers it, and that its end is `ENOENT`. Any other answer refuses, so G5 then stops at step 1.
        - entering each namespace with `setns` as root. The unit tests run that path only where it is refused (no `CAP_SYS_ADMIN`); the views themselves come from fixtures.
        - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
