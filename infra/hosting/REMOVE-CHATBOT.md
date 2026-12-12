@@ -362,7 +362,7 @@ Production stops here for one approval from the user. The packet shows real name
   - the line "nothing kept (D6)".
 - **Unresolved items:** anything ⓪3 could not place on a list. Examples: a runner-namespace PV with an unclear backing, a directory that failed the identity or overlap checks, or a StorageClass with another user. Each is shown apart, and is not deleted.
 - ④5 and ④6 as explicit lists from ⓪3 (kind and name with users or scope; image ref → digest), never as a name search. Name matches that are not on the list are shown apart as not approved.
-- ④7's node paths with their sizes, and for a mounted path the G3 table (④7): the self-bind, and each loop mount's target → device → backing file (`device:inode`) → AUTOCLEAR. ④7 removes only what this table shows.
+- ④7's node paths with their sizes, and for a mounted path the G3 table (④7). Since G5 (#130) that table comes from `issue124_g3_mounts.py table` and is shown to the user again right before ④7 runs: the self-bind, and per loop device its upper and lower mount IDs with parents, target, peer group, backing file (by `device:inode`) and AUTOCLEAR. ④7 removes only what that table shows.
 - every APIService ⓪3 found not `Available`, with its reason. ④3 cannot finish while one is.
   - **Seen on the development VM:** while `v1beta1.metrics.k8s.io` was `Available=False (MissingEndpoints)`, deleted namespaces stayed `Terminating` with no content left (`shell-full` and `shell-pilot`, from October 2026). Production records the same APIService state (`PARITY.md`, 2026-11-01).
   - **How ④3's namespaces may finish is a user decision at the production gate.** This runbook does not choose it, and whatever is chosen runs only as the user decides.
@@ -474,11 +474,32 @@ Run them in this order:
        - the APIServices against G2's exact rule (above), read before the enumeration and again right before the call;
        - every listable namespaced type in every group version listing empty. Only `metrics.k8s.io/v1beta1` may fail to list.
      - It then sends the finalize call with the object as read (UID and resourceVersion), and waits up to 60 s for the namespace to be gone.
+     - **Reading the call's answer (#130):**
+       - Before the precheck, a read-only probe must read back an absent namespace as HTTP 404 `NotFound`. Otherwise the tool cannot tell a conflict apart and refuses (rc 3).
+       - If the call is refused, the tool prints the HTTP status and the Status reason only, never the message or the body.
+       - **Exactly HTTP 409 with reason `Conflict`:** the API server refused the call's precondition, so nothing was written (PM decision 2026-12-12). The namespace controller can update the namespace's status while the tool enumerates; production's `codex-broker` stopped on this, most likely. The tool waits 10 s, then starts again with every check above from the beginning. At most 3 finalize calls in one run.
      - **Exit codes:**
        - rc 0: finalized and gone;
-       - rc 3: refused, nothing changed. Read why, and stop this namespace;
-       - rc 5 or 8: do not rerun. Stop and report.
+       - rc 3: the probe or a check refused, in any attempt; nothing changed. Read why, and stop this namespace. A content condition that is still settling (as with `codex-runner` in production) may be read again and the tool run again;
+       - rc 4: every call answered 409 `Conflict`; nothing changed. Stop this namespace and report;
+       - rc 5 (any other refusal, or an answer that cannot be read) or rc 8: do not rerun. Stop and report.
      - A namespace that finishes by itself (every APIService `Available`) needs no finalize.
+   - **Resuming after an rc 5 from the tool before #130** (production, run `r202612111450`: `codex-broker`, 2026-12-12). That call printed no HTTP answer. Its namespace is resumed only when these reads, saved under `$W/d4/resume-<ns>/`, show that the call changed nothing (`mkdir -p` that directory first):
+     1. `$K get namespace <ns> -o json`, then:
+        - the same name, and the packet's UID;
+        - `status.phase` `Terminating` with a `deletionTimestamp`;
+        - `spec.finalizers` exactly `["kubernetes"]`. A finalize that had been applied would have emptied it, and the namespace would be gone.
+     2. The tool on the node is #130's: `sha256sum` of `backend/ops/issue124_finalize_ns.py` equals the hash in the merge's review message.
+     3. Then run it as above. Its own checks (content, APIServices, enumeration) decide the rest, and its exit codes apply.
+     - Anything else stops: the namespace absent, another UID, another phase or finalizer list, or a failed read. Report it; do not finalize by another way.
+     - **Then continue in order. Done steps are not repeated:**
+       - ④1–④2;
+       - ④3's `codex-runner` and `runner-control`;
+       - ④7's two paths without a mount, if already removed.
+     - **Next:**
+       - ④3 `codex-trial`, from its "Immediately before" reads;
+       - ④4–④6 as written;
+       - ④7, its not-yet-removed paths, and `user-runners` by G5 (below).
 4. ✗ After that, delete exactly the PVs on the packet's list (the `Retain` PVs whose claim was in a ④3 namespace), and their backing volumes. Check each one again first:
    - its UID is the packet's PV UID;
    - its current reclaim policy, storageClass, node (node affinity) and source equal the packet's. The source is its `hostPath`/`local` path, or its CSI driver and `volumeHandle`. So a changed link or policy under the same UID stops;
@@ -538,47 +559,117 @@ Run them in this order:
 7. ✗ Node paths from ⓪3. They hold per-user runner homes and may hold personal credentials. They are deleted without copying (D6: no data is kept). Never send their contents anywhere.
    - **Reads used below, each with its rc recorded; a failed read stops:**
      - **the mount table:** `findmnt -rn -o TARGET,SOURCE,FSTYPE`, whole. **Filtered to a path** means the lines whose target is the path or starts with `<path>/`. `findmnt -R <path>` alone misses mounts under a path that is not itself a mount;
-     - **the loop list:** `losetup -l -n -O NAME,BACK-FILE,AUTOCLEAR`;
      - **the consumer check**, as ⓪3's overlap check:
        - no PV's `hostPath`/`local` path and no Pod's direct `hostPath`, in any namespace, equals the path, lies inside it or contains it;
        - compared on literal and on canonical paths, both ways.
-   - **A path with no mount at or under it** (the mount table filtered to it is empty):
+   - **A path with no mount at or under it** (the mount table filtered to it is empty), **except `/var/lib/anxious-lookout/user-runners`**:
      - `realpath -e` equals the literal path, and the consumer check passes;
      - then `rm -rf --one-file-system -- <path>`, as root.
-   - **A path with a mount** is removed only by the G3 procedure below. Any other mounted path stops.
-   - **`/var/lib/anxious-lookout/user-runners` (production decision G3**, 2026-12-11, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)**):** in production it is bind-mounted onto itself, with loop-backed ext4 mounts under it (16 when G3 was decided).
-     - **The G3 table, fixed in the gate packet** (read when the packet is made; the user's GATE approval covers exactly this table):
-       - the self-bind: target = the path, and its `SOURCE` as findmnt prints it (device plus `[<subpath>]`);
-       - for each loop mount:
-         - its target;
-         - `/dev/loopN` and fstype `ext4`;
-         - the backing file, with `stat -c '%d:%i'` of that file;
-         - AUTOCLEAR.
-       - The table is made from the filtered mount table and the loop list, and its count is G3's.
-       - Anything else stops before the packet: another filesystem type, a source that is not a loop device, a loop device without a backing file, or a different count.
-     - **Preconditions, read now:**
+   - **`/var/lib/anxious-lookout/user-runners` always goes by G5 below, whatever the mount table shows now** (#130 review). Its loop devices can be attached with no mount, and `findmnt` would not show them. Any other mounted path stops.
+   - **`/var/lib/anxious-lookout/user-runners` (production decisions G3**, 2026-12-11, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)**, and G5**, 2026-12-12, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7644883209)**; procedure #130):**
+     - **The production shape:**
+       - The path is bind-mounted onto itself (`shared:1`).
+       - Under it are 16 loop devices, ext4, all AUTOCLEAR 1, and **each is mounted twice**:
+         - one entry hangs under the self-bind (the "upper");
+         - its propagated copy hangs under the self-bind's parent, hidden by the bind (the "lower"), in the same peer group (`shared:N`).
+       - `losetup` prints BACK-FILE relative to the container that attached the device (`/<id>/native.ext4`). A backing file is therefore matched by `BACK-MAJ:MIN` and `BACK-INO` against `<path>/<id>/{control,native}.ext4` on the host, never by name.
+       - G3's table (one mount per device) does not fit this, so G5 held the path back until this procedure.
+     - **The tool**, as root on the node: `python3 -I -B backend/ops/issue124_g3_mounts.py`. It changes nothing. Each run reads the live state itself and keeps its raw reads in a new directory:
+       - `/proc/self/mountinfo`;
+       - `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR`;
+       - the mountinfo of every other mount namespace.
+       - rc 0 is a pass, rc 1 a refusal with its reason, rc 2 a failed read. Anything but 0 stops.
+       - **"Of the tree"** means a mount of a table loop device, or a mount of the self-bind's filesystem (same MAJ:MIN) whose root is the self-bind's root or lies under it: another view of the same files.
+     - **1. Preconditions, read now:**
        - ④3 and ④4 have finished;
        - the `issue16-*` units are gone (④1);
        - the consumer check passes for the path.
-     - **The tree is still exactly the table:**
-       - the mount table filtered to the path and the loop list give the same targets, devices, backing files (same `device:inode`) and AUTOCLEAR values;
-       - no mount is missing or extra.
-     - **Nothing else uses those devices or that tree.** In the whole mount table, no target outside the path has as its `SOURCE`:
-       - one of the table's loop devices;
-       - the self-bind's device with a `[<subpath>]` at or under the self-bind's subpath. That would be a second bind of the tree elsewhere.
-     - **Then, deepest target first, for each loop mount:**
-       1. **Re-read its row just before:** `findmnt -rn -o TARGET,SOURCE,FSTYPE --mountpoint <target>` and `losetup -l -n -O NAME,BACK-FILE,AUTOCLEAR <device>` must equal its table row.
-       2. `umount <target>`. findmnt must no longer show the target.
-       3. Release its loop device:
-          - **AUTOCLEAR 0:** re-read the device's row once more, then `losetup -d /dev/loopN`;
-          - **AUTOCLEAR 1:** the kernel releases the device at the umount, so `losetup -d` is not run.
-       4. Either way, the loop list must no longer show that device.
-     - **Then the bind:**
-       - re-read the self-bind row: the same target and `SOURCE`, and nothing else left under the path;
-       - `umount <path>`;
-       - the mount table filtered to the path must then be empty.
-     - **Then:** the consumer check again, `realpath -e` equal to the literal path, then `rm -rf --one-file-system -- /var/lib/anxious-lookout/user-runners`.
-     - A backing file outside the path is not removed here. It is reported, and needs a new approval.
+       - **The namespaces can be listed:** `… issue124_g3_mounts.py namespaces; echo "rc=$?"` prints `mount namespaces listed by the kernel and read from their own root: <N> besides this one` and rc 0.
+         - Any other answer (rc 1 with `REFUSED:`, for example a kernel without the list) means G5 cannot prove its scope on this node. **Stop ④7 for this path; that is an allowed result, not a failure** (PM decision 2026-12-12). Report the output. The user decides what follows, for example rebooting the node, checking that the path has no mount left, and then deleting it.
+       - **If `$W/d4/g3/table/` already exists** (a resumed ④7): go on at 4 with the table and the hash the user approved. With no approval recorded, stop and report.
+       - **When `check` refuses copies it did not record** (for example a service restarted and made new ones):
+         - **Before any `NEXT` line of 4 has been run:** make a new table into a new directory (`table-2/`, …) and show it to the user as in 3. On approval, record its hash in `approved-2.sha256`, and from then on use `table-2/table.json` with that hash, the pair together, in every `check` and in 5. The old pair is no longer used.
+         - **After any `NEXT` line of 4 has been run:** a new table cannot be made, because `table` refuses a tree that is partly gone. Stop. Report the last `check` output: what is still mounted and attached, and the copies it refused. Wait for the user's decision.
+     - **2. The table:** `mkdir -p $W/d4/g3`, then `… issue124_g3_mounts.py table 16 $W/d4/g3/table > $W/d4/g3/table.txt; echo "rc=$?"`, and read `table.txt` whole.
+       - The tool makes `table/` and each `check-<NN>/` itself, and refuses one that exists.
+       - It writes `table.json` and prints one line per device: device, MAJ:MIN, AUTOCLEAR, backing file (with `device ino`), target, peer group, and the upper and lower mount IDs with their parents.
+       - Its last line is `table.json sha256 <hash>`.
+       - It refuses unless all of these hold:
+         - **The self-bind:** exactly one mount at the path, a bind of its parent's own filesystem onto the same place.
+         - **Each device:**
+           - exactly one upper and one lower mount, with the same target and one peer group;
+           - ext4, mounted whole (root `/`);
+           - nothing mounted under them.
+         - **Nothing else at or under the path.**
+         - **Backing:**
+           - each device is in the loop list, and its backing is exactly one regular file `<path>/<id>/{control,native}.ext4`, matched by device and inode;
+           - no two candidate files are the same file (a hard link);
+           - **every loop device attached to any regular file of the tree** is a table device, mounted or not (#130 review r2). The tool reads every file in the path's own filesystem by device and inode. Files hidden under a mount are seen once that mount is gone, at a later `check`.
+         - **Nothing of the tree outside the path** in this namespace. A bind of the tree or a subdirectory elsewhere would still show the files `rm` removes. Other views of the same filesystem whose root lies outside the tree are fine.
+         - **Propagation, as the kernel does it** ([sharedsubtree](https://docs.kernel.org/filesystems/sharedsubtree.html), `fs/pnode.c`; #130 review r2):
+           - An umount of a mount whose parent is in peer group N reaches every mount that receives from N, in any namespace: N's peers, its slaves, and on through a slave's own peer group.
+           - In each of those, it takes the mount at the same place, **whatever its device**.
+           - For every table row, each mount at such a place must be a copy of the row (same MAJ:MIN and root). Anything else there refuses, because the umount would take it too.
+           - A receiving mount of another filesystem refuses as undecidable.
+         - **In another mount namespace,** a mount of the tree only where an umount of a table row reaches it, for example a systemd service's private namespace. The host's umounts then take it along.
+           - A copy whose parent receives nothing refuses, whatever its own `master:` tag. It would outlive the host's mounts, hold the files, and keep an AUTOCLEAR device attached.
+           - **Every such copy is part of the table** (#130 review r3): namespace, mount ID, parent, target, device, root and tags. The approved hash covers it.
+         - **The namespaces come from the kernel's list** (#130 review r5, r6):
+           - The tool walks the kernel's list of mount namespaces both ways from its own (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`), not the processes. A namespace that only a thread or an open descriptor keeps alive is in that list.
+           - Each listed namespace is read through the descriptor the list gave, so the namespace listed is the one read.
+           - A kernel that cannot give the list refuses. So does a namespace that a thread (`/proc/*/task/*/ns/mnt`) or an open descriptor (`/proc/*/fd/*`) refers to but the list lacks.
+           - **The list must be able to be whole.** Linux v6.13 silently leaves out the namespaces the caller lacks `CAP_SYS_ADMIN` over, and still ends the list normally. So the tool refuses unless it runs in the initial user and PID namespaces (the host, not a container), with `CAP_SYS_ADMIN` effective, and, under SELinux enforcing, as `unconfined_t`.
+           - **Security modules** (#130 review r7): the active ones are read from `/sys/kernel/security/lsm`. The tool refuses if that list cannot be read or is empty, or if a module that may refuse a capability is active (anything outside `capability`, `lockdown`, `yama`, `landlock`, `integrity`, `ima`, `evm`, `ipe` and `selinux`; `bpf` and `apparmor` included).
+           - With `selinux` in that list, `/sys/fs/selinux/enforce` must read `0` (permissive) or `1` (enforcing, then only as `unconfined_t`). Anything else, a missing or empty file included, refuses. SELinux counts as off only when the list lacks it.
+           - A namespace that an nsfs bind mount holds (fstype `nsfs`, root `mnt:[N]`), in this namespace or a listed one, must be listed too.
+           - These checks apply to `namespaces`, `table` and `check` alike.
+         - **Each namespace is read from its own root** (#130 review r3, r4):
+           - `/proc/<pid>/mountinfo` shows only what that process's root reaches. A process chrooted to a mount's root shows one row at `/`, which looks whole. So the tool never uses another process's view.
+           - For each other namespace, a forked child of the tool enters it with `setns(CLONE_NEWNS)`. That sets the child's root to the namespace's root. The child then reads its own mountinfo and exits; nothing else changes.
+           - A namespace that cannot be entered or read, or whose view is not whole (one row without a visible parent, at `/`), refuses: its propagation cannot be decided.
+           - This namespace's own view must be whole too.
+           - **Everything is read twice:** this namespace, the loop list, and every other namespace. The two reads must be identical; a change in between refuses, and `check` is simply run again.
+         - **Exactly 16 devices**, G3's count.
+       - **A refusal stops ④7 for this path.** That includes a tree with no mount left at all. Report it; deleting it then needs a new user decision.
+     - **3. User confirmation, right before 4 (G5):**
+       - Show the user the printed table, including the copies in other namespaces and its last line, the sha256.
+       - G5 approved "delete after the fix is merged", but this table's shape differs from what G3 approved. Go on only on the user's answer to this table.
+       - Record the hash the user approved, taken from the tool's output and never typed: `awk 'END {print $3}' $W/d4/g3/table.txt > $W/d4/g3/approved.sha256`. It must equal the first field of `sha256sum $W/d4/g3/table/table.json` and the value the user saw.
+     - **4. One step at a time.** Before every step:
+       - run `H=$(cat $W/d4/g3/approved.sha256)`, then `… issue124_g3_mounts.py check $W/d4/g3/table/table.json "$H" $W/d4/g3/check-<NN> > $W/d4/g3/check-<NN>.txt` with `NN` = 01, 02, …;
+       - the tool refuses a table whose sha256 is not `H`.
+       - It compares the live state with the table:
+         - every mount at or under the path is a table row with the same fields;
+         - a lower mount is gone only after its upper;
+         - the self-bind is gone only after every upper;
+         - a table device is attached, with the same fields, while any of its mounts is there;
+         - the loop, outside-the-path, propagation and other-namespace rules of 2, for the rows still present. So the umount a `NEXT` line names reaches only copies of its row, and a copy in another namespace that no present row's umount reaches refuses.
+         - **The copies:** a copy the table did not record, or one whose fields changed, refuses. A recorded copy that is gone is fine, since the host's umounts take copies along.
+       - It prints each device's state, then a `STEP:` line that says what comes next (for the record), and last one line to act on. Act only on that last line, then check again:
+         - **`NEXT: <command>`:** everything after `NEXT: ` is one shell command. Run exactly it, and nothing else. In order:
+           1. `umount -- <target>`: the upper mounts, deepest first.
+           2. `umount -- <path>`: the self-bind, once no upper is left. A lower mount cannot be named while the bind covers it, so the bind goes before the lowers. This is not the order "upper, lower, bind" the issue first suggested.
+           3. `umount -- <target>`: the lower mounts, now reachable.
+           4. `losetup -d <device>`: an AUTOCLEAR 0 device, once all its mounts are gone. This is G3's rule; production has no AUTOCLEAR 0 device.
+         - **`WAIT: <device> …`:** all its mounts are gone but it is still attached (AUTOCLEAR 1). Run nothing; check again after 5 s. If it says the same 3 times in a row for the same device, stop and report: something else holds it.
+         - **`DONE: …`:** nothing of the tree is mounted anywhere, and no table device is attached.
+       - **The kernel decides one thing here.** Umount propagation may take a lower mount away together with its upper (the two are peers). Then `check` shows it gone, and no lower step follows. If not, the lowers are unmounted after the bind. Both are allowed; any other change stops.
+       - At most 16 × 2 + 1 umounts, plus the waits. More `NEXT` lines than that stop.
+     - **5. Remove**, after the consumer check has passed once more:
+       - one command, so nothing runs in between: the final `check` and its rc, its last line starting with `DONE: `, `realpath -e` equal to the literal path, then `rm -rf --one-file-system -- /var/lib/anxious-lookout/user-runners`.
+       - For example (NN the next number): `P=/var/lib/anxious-lookout/user-runners; H=$(cat $W/d4/g3/approved.sha256); python3 -I -B backend/ops/issue124_g3_mounts.py check $W/d4/g3/table/table.json "$H" $W/d4/g3/check-NN > $W/d4/g3/check-NN.txt && tail -n 1 $W/d4/g3/check-NN.txt | grep -q '^DONE: ' && [ "$(realpath -e -- "$P")" = "$P" ] && rm -rf --one-file-system -- "$P"; echo "rc=$?"`
+       - The backing files lie inside the path and go with it.
+     - **Production only:**
+       - the real propagation;
+       - what an umount takes with it;
+       - the AUTOCLEAR release;
+       - the timing of those;
+       - which other mount namespaces exist on the node;
+       - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only;
+       - the scope checks on the node: the initial namespaces' fixed inode numbers (`user:[4026531837]`, `pid:[4026531836]`), `CapEff`, the active security modules (a node whose list names `bpf`, as many RHEL-family kernels do, stops here), the SELinux state, and the SELinux domain of the shell the tool runs from. Any mismatch refuses at step 1.
+       - the kernel's namespace list (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`) as root: whether the production kernel offers it, and that its end is `ENOENT`. Any other answer refuses, so G5 then stops at step 1.
+       - entering each namespace with `setns` as root. The unit tests run that path only where it is refused (no `CAP_SYS_ADMIN`); the views themselves come from fixtures.
+       - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
      - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
 9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:
@@ -658,5 +749,8 @@ Even without a recorded switch, these must hold right before ⑤ starts, or noth
   - `backend/ops/issue124_selinux.py` (`level`): L's level from the node's context read. Standard library only.
   - `render-issue124-pod.sh live` takes `SELINUX_LEVEL`, and `api_env_patch.py verify-pod` takes `--selinux-level`; `candidate` takes none.
   - `backend/ops/issue124_finalize_ns.py NAMESPACE UID`: G2's finalize tool, from b326d38's `issue61/w1c-finalize-ns.py`, with the name and UID as arguments. Standard library only; run as root on the node.
+- #130:
+  - `issue124_finalize_ns.py` prints a refused call's HTTP status and Status reason, and retries a 409 `Conflict` from the start (rc 4 if every call conflicts).
+  - `backend/ops/issue124_g3_mounts.py` (`table`, `check`): ④7's G5 table from mountinfo, and the next single step. It changes nothing. Standard library only; run as root on the node.
 - `infra/hosting/issue124-table-hashes.sql` (per-table digests), `issue124-row-keys.sql` (per-row key and digest) and `issue124-removal-plan.sql` (what 0012 removes, with classified dependencies). All are read only.
 - Existing: `render-image-patch.sh`, `render-migration.sh` (`REVISION=0012_remove_chatbot`), `db-backup.sh`, `ops.post_image_inventory`, `app.restore_research`.
