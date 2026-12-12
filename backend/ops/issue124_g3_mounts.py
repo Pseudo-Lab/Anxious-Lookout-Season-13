@@ -49,6 +49,10 @@ table: refuses (rc 1) unless the tree is exactly that shape:
     cannot give the list, or a namespace that a thread or descriptor refers to but the list lacks, refuses: the
     namespaces cannot all be proved, and G5 stops before any NEXT or DONE (PM decision 2026-12-12). Detached mount
     trees (open_tree/fsmount without a namespace) are in no list the kernel offers;
+  - the list counts only where it can be whole (#130 review r6): Linux v6.13 silently leaves out namespaces the
+    caller lacks CAP_SYS_ADMIN over and still ends with ENOENT. So the tool refuses outside the initial user and
+    PID namespaces, without CAP_SYS_ADMIN effective, or under SELinux enforcing outside unconfined_t; and a
+    namespace an nsfs bind mount holds must be listed too;
   - COUNT devices.
   It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
 check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
@@ -82,6 +86,13 @@ import sys
 
 PATH = '/var/lib/anxious-lookout/user-runners'
 PROC = '/proc'
+SELINUX_ENFORCE = '/sys/fs/selinux/enforce'
+# The fixed inode numbers of the initial namespaces (include/linux/proc_ns.h: PROC_USER_INIT_INO 0xEFFFFFFD,
+# PROC_PID_INIT_INO 0xEFFFFFFC). A kernel that numbers them otherwise refuses: a safe stop.
+INIT_USER_NS = 'user:[%d]' % 0xEFFFFFFD
+INIT_PID_NS = 'pid:[%d]' % 0xEFFFFFFC
+CAP_SYS_ADMIN = 21
+NSFS_MNT = re.compile(r'mnt:\[[0-9]+\]')
 BACKING_NAMES = ('control.ext4', 'native.ext4')
 LOSETUP = ['losetup', '-l', '-n', '-r', '-O', 'NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR']
 LOOP_NAME = re.compile(r'/dev/loop[0-9]+')
@@ -301,10 +312,63 @@ def process_namespaces():
     return names
 
 
+def listing_scope():
+    """Refuse unless the kernel's list can be the whole list (#130 review r6). Linux v6.13 leaves out, without an
+    error, every mount namespace whose user namespace the caller lacks CAP_SYS_ADMIN in, and still ends with
+    ENOENT; current Linux asks for CAP_SYS_ADMIN in the initial user namespace and the initial PID namespace. So
+    the tool must run in the initial user and PID namespaces with CAP_SYS_ADMIN effective; CAP_SYS_ADMIN there
+    covers every user namespace. Under SELinux enforcing, a confined domain may be refused that capability in
+    other user namespaces (cap_userns), so only unconfined_t passes. Anything that cannot be read refuses."""
+    def read(path):
+        try:
+            if path.startswith(PROC) and posixpath.basename(path) in ('user', 'pid'):
+                return os.readlink(path)
+            with open(path, encoding='utf-8', errors='surrogateescape') as stream:
+                return stream.read()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise Refused('%s cannot be read; the namespaces cannot all be proved' % path) from None
+    for kind, init in (('user', INIT_USER_NS), ('pid', INIT_PID_NS)):
+        if read(posixpath.join(PROC, 'self', 'ns', kind)) != init:
+            raise Refused('the tool is not in the initial %s namespace, so the kernel may list only part of the '
+                          'mount namespaces; run it on the host as root' % kind)
+    status = read(posixpath.join(PROC, 'self', 'status')) or ''
+    capeff = re.search(r'^CapEff:\s*([0-9a-f]+)$', status, re.M)
+    if capeff is None or not int(capeff.group(1), 16) >> CAP_SYS_ADMIN & 1:
+        raise Refused('CAP_SYS_ADMIN is not effective, so the kernel may list only part of the mount namespaces; '
+                      'run it on the host as root')
+    if (read(SELINUX_ENFORCE) or '').strip() not in ('', '0'):
+        context = (read(posixpath.join(PROC, 'self', 'attr', 'current')) or '').rstrip('\0\n')
+        parts = context.split(':')
+        if len(parts) < 3 or parts[2] != 'unconfined_t':
+            raise Refused('SELinux is enforcing and the tool runs as %r, not unconfined_t, so the kernel may list '
+                          'only part of the mount namespaces' % context)
+
+
+def nsfs_unlisted(rows, others):
+    """Refuse when a mount namespace that an nsfs bind mount holds (fstype nsfs, root mnt:[N]) in this namespace
+    or a listed one is neither this one nor listed (#130 review r6): a cross-check of the list, like
+    process_namespaces."""
+    try:
+        own = os.readlink(posixpath.join(PROC, 'self', 'ns', 'mnt'))
+    except OSError:
+        raise ReadFailed('the own mount namespace cannot be read') from None
+    listed = {own} | {ns for ns, _ in others}
+    held = {row['root'] for found in [rows] + [found for _, found in others] for row in found
+            if row['fstype'] == 'nsfs' and NSFS_MNT.fullmatch(row['root'])}
+    missing = sorted(held - listed)
+    if missing:
+        raise Refused('mount namespaces held by nsfs mounts are missing from the kernel list (%s); the namespaces '
+                      'cannot all be proved' % ', '.join(missing[:5]))
+
+
 def other_namespaces():
     """[(namespace, mountinfo text)] of every mount namespace other than this one, as the kernel lists them, each
-    read from its own root through the descriptor the list gave. A namespace that a thread or an open descriptor
-    refers to but the kernel's list lacks refuses."""
+    read from its own root through the descriptor the list gave. Only where the list can be whole
+    (listing_scope). A namespace that a thread or an open descriptor refers to but the kernel's list lacks
+    refuses; nsfs bind mounts are checked by nsfs_unlisted, on the parsed views."""
+    listing_scope()
     found, own = {}, None
     for ns, fd in list_namespaces():
         if own is None:
@@ -422,6 +486,7 @@ def common(rows, loop_list, bind, devices, present=None, approved=None, others=N
     for ns, found in others:
         if not full_view(found):
             raise Refused('the view of mount namespace %s from its own root is not a full view' % ns)
+    nsfs_unlisted(rows, others)
     everything = [(own, row) for row in rows] + [(ns, row) for ns, found in others for row in found]
     by_ns = {own: {row['id']: row for row in rows}}
     by_ns.update({ns: {row['id']: row for row in found} for ns, found in others})
@@ -631,7 +696,8 @@ def main(argv=None):
             print('table.json sha256 %s' % hashlib.sha256(data).hexdigest())
             return 0
         if argv == ['namespaces']:
-            others = other_namespaces()
+            mount_text, _, others = stable(snapshot)
+            nsfs_unlisted(mountinfo(mount_text), [(ns, mountinfo(text)) for ns, text in others])
             print('mount namespaces listed by the kernel and read from their own root: %d besides this one'
                   % len(others))
             return 0

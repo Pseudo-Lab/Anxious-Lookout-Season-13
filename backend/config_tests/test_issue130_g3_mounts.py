@@ -9,6 +9,7 @@ until the bind is gone) are fed in here.
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -67,7 +68,11 @@ def node(tmp_path, monkeypatch):
     for pid, ns in (('self', 'mnt:[1]'), ('1', 'mnt:[1]'), ('7', 'mnt:[1]')):
         (proc / pid / 'ns').mkdir(parents=True)
         (proc / pid / 'ns' / 'mnt').symlink_to(ns)
+    (proc / 'self' / 'ns' / 'user').symlink_to(g3.INIT_USER_NS)
+    (proc / 'self' / 'ns' / 'pid').symlink_to(g3.INIT_PID_NS)
+    (proc / 'self' / 'status').write_text('Name:\tpython\nCapEff:\t000001ffffffffff\n')
     monkeypatch.setattr(g3, 'PROC', str(proc))
+    monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(tmp_path / 'no-selinux' / 'enforce'))
     entered = []
 
     def namespace_text(pid):
@@ -699,8 +704,9 @@ def test_such_a_namespace_in_the_kernel_list_is_read(node, kind):
     refuse(n, match='would propagate to mount 2100')
 
 
-def test_namespaces_subcommand_counts_or_refuses(node, capsys):
+def test_namespaces_subcommand_counts_or_refuses(node, capsys, monkeypatch):
     n = node()
+    monkeypatch.setattr(g3, 'snapshot', lambda: (n.mountinfo(), n.losetup(), g3.other_namespaces()))
     other_ns(node, '9', slave_copies(n, []))
     assert g3.main(['namespaces']) == 0
     assert capsys.readouterr().out.strip().endswith(': 1 besides this one')
@@ -728,3 +734,92 @@ def test_the_request_numbers_are_the_kernels():
     assert (g3.NS_MNT_GET_NEXT >> 30, (g3.NS_MNT_GET_NEXT >> 16) & 0x3fff, (g3.NS_MNT_GET_NEXT >> 8) & 0xff,
             g3.NS_MNT_GET_NEXT & 0xff) == (2, 16, 0xb7, 11)
     assert g3.NS_MNT_GET_PREV == g3.NS_MNT_GET_NEXT + 1
+
+
+# --- #130 review r6: a list filtered by rights ends like a whole one --------------------------------------------
+
+def all_three_refuse(node, n, monkeypatch, capsys, change, match):
+    """`table`, `check` (on a table approved before) and `namespaces` all refuse after `change`."""
+    table = g3.build_table(4, n.mountinfo(), n.losetup())
+    change()
+    refuse(n, match=match)
+    check_refuses(n, table, match)
+    monkeypatch.setattr(g3, 'snapshot', lambda: (n.mountinfo(), n.losetup(), g3.other_namespaces()))
+    assert g3.main(['namespaces']) == 1
+    assert re.search(match, capsys.readouterr().out)
+
+
+def relink(path, target):
+    os.unlink(path)
+    path.symlink_to(target)
+
+
+@pytest.mark.parametrize('case', ['user', 'pid', 'no-cap', 'no-capeff', 'confined'])
+def test_a_caller_the_kernel_may_list_only_part_for_refuses(node, monkeypatch, capsys, tmp_path, case):
+    """Linux v6.13 leaves out the namespaces the caller lacks CAP_SYS_ADMIN over and still ends with ENOENT, so the
+    fake list (which lists everything) is not trusted unless the caller could see all of it."""
+    n = node()
+    self_dir = node.proc / 'self'
+
+    def change():
+        if case in ('user', 'pid'):
+            relink(self_dir / 'ns' / case, '%s:[4026532999]' % case)
+        elif case == 'no-cap':
+            (self_dir / 'status').write_text('CapEff:\t00000000a80425fb\n')  # Docker's default set
+        elif case == 'no-capeff':
+            (self_dir / 'status').write_text('Name:\tpython\n')
+        else:
+            enforce = tmp_path / 'selinux' / 'enforce'
+            enforce.parent.mkdir()
+            enforce.write_text('1')
+            monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(enforce))
+            (self_dir / 'attr').mkdir()
+            (self_dir / 'attr' / 'current').write_text('system_u:system_r:container_t:s0\0')
+    match = {'user': 'not in the initial user namespace', 'pid': 'not in the initial pid namespace',
+             'no-cap': 'CAP_SYS_ADMIN is not effective', 'no-capeff': 'CAP_SYS_ADMIN is not effective',
+             'confined': 'SELinux is enforcing'}[case]
+    all_three_refuse(node, n, monkeypatch, capsys, change, match)
+
+
+def test_selinux_enforcing_as_unconfined_t_passes(node, tmp_path, monkeypatch):
+    n = node()
+    enforce = tmp_path / 'selinux' / 'enforce'
+    enforce.parent.mkdir()
+    enforce.write_text('1')
+    monkeypatch.setattr(g3, 'SELINUX_ENFORCE', str(enforce))
+    (node.proc / 'self' / 'attr').mkdir()
+    (node.proc / 'self' / 'attr' / 'current').write_text('unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0')
+    g3.build_table(4, n.mountinfo(), n.losetup())
+
+
+def test_a_namespace_held_only_by_an_nsfs_mount_must_be_listed(node, monkeypatch, capsys):
+    """Review r6's case: no process, thread or descriptor holds the namespace, only an nsfs bind mount; a list that
+    lacks it (as a filtered v6.13 list would) is refused in all three paths."""
+    n = node()
+    all_three_refuse(node, n, monkeypatch, capsys,
+                     lambda: n.add(1995, ROOT_ID, '0:4', 'mnt:[4026532999]', '/run/held', 'nsfs', 'nsfs', None),
+                     r'held by nsfs mounts are missing from the kernel list \(mnt:\[4026532999\]\)')
+
+
+def test_an_nsfs_mount_in_another_namespace_is_checked_too(node):
+    n = node()
+    other_ns(node, '9', slave_copies(n, [], extra=['2200 2000 0:4 mnt:[88] /held rw - nsfs nsfs rw']))
+    refuse(n, match=r'missing from the kernel list \(mnt:\[88\]\)')
+
+
+def test_nsfs_mounts_of_listed_namespaces_pass(node):
+    n = node()
+    other_ns(node, '9', slave_copies(n, [], extra=['2200 2000 0:4 mnt:[1] /held rw - nsfs nsfs rw']))
+    n.add(1995, ROOT_ID, '0:4', 'mnt:[9]', '/run/held', 'nsfs', 'nsfs', None)
+    n.add(1996, ROOT_ID, '0:4', 'net:[5]', '/run/netns/x', 'nsfs', 'nsfs', None)  # not a mount namespace
+    g3.build_table(4, n.mountinfo(), n.losetup())
+
+
+def test_the_real_scope_check_refuses_in_the_unit_container():
+    """The unit container has its own PID namespace and no CAP_SYS_ADMIN: the real check must refuse."""
+    with pytest.raises(g3.Refused, match='initial|CAP_SYS_ADMIN|SELinux'):
+        g3.listing_scope()
+
+
+def test_the_initial_namespace_numbers_are_the_kernels():
+    assert (g3.INIT_USER_NS, g3.INIT_PID_NS) == ('user:[4026531837]', 'pid:[4026531836]')

@@ -614,10 +614,13 @@ Run them in this order:
          - **In another mount namespace,** a mount of the tree only where an umount of a table row reaches it, for example a systemd service's private namespace. The host's umounts then take it along.
            - A copy whose parent receives nothing refuses, whatever its own `master:` tag. It would outlive the host's mounts, hold the files, and keep an AUTOCLEAR device attached.
            - **Every such copy is part of the table** (#130 review r3): namespace, mount ID, parent, target, device, root and tags. The approved hash covers it.
-         - **The namespaces come from the kernel's list** (#130 review r5):
+         - **The namespaces come from the kernel's list** (#130 review r5, r6):
            - The tool walks the kernel's list of mount namespaces both ways from its own (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`), not the processes. A namespace that only a thread or an open descriptor keeps alive is in that list.
            - Each listed namespace is read through the descriptor the list gave, so the namespace listed is the one read.
            - A kernel that cannot give the list refuses. So does a namespace that a thread (`/proc/*/task/*/ns/mnt`) or an open descriptor (`/proc/*/fd/*`) refers to but the list lacks.
+           - **The list must be able to be whole.** Linux v6.13 silently leaves out the namespaces the caller lacks `CAP_SYS_ADMIN` over, and still ends the list normally. So the tool refuses unless it runs in the initial user and PID namespaces (the host, not a container), with `CAP_SYS_ADMIN` effective, and, under SELinux enforcing, as `unconfined_t`.
+           - A namespace that an nsfs bind mount holds (fstype `nsfs`, root `mnt:[N]`), in this namespace or a listed one, must be listed too.
+           - These checks apply to `namespaces`, `table` and `check` alike.
          - **Each namespace is read from its own root** (#130 review r3, r4):
            - `/proc/<pid>/mountinfo` shows only what that process's root reaches. A process chrooted to a mount's root shows one row at `/`, which looks whole. So the tool never uses another process's view.
            - For each other namespace, a forked child of the tool enters it with `setns(CLONE_NEWNS)`. That sets the child's root to the namespace's root. The child then reads its own mountinfo and exits; nothing else changes.
@@ -661,6 +664,7 @@ Run them in this order:
        - the timing of those;
        - which other mount namespaces exist on the node;
        - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only;
+       - the scope checks on the node: the initial namespaces' fixed inode numbers (`user:[4026531837]`, `pid:[4026531836]`), `CapEff`, and the SELinux domain of the shell the tool runs from. Any mismatch refuses at step 1.
        - the kernel's namespace list (`NS_MNT_GET_NEXT` / `NS_MNT_GET_PREV`) as root: whether the production kernel offers it, and that its end is `ENOENT`. Any other answer refuses, so G5 then stops at step 1.
        - entering each namespace with `setns` as root. The unit tests run that path only where it is refused (no `CAP_SYS_ADMIN`); the views themselves come from fixtures.
        - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
