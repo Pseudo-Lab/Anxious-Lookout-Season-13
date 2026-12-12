@@ -111,8 +111,8 @@ def test_cli_table_writes_the_reads_and_the_table(node, tmp_path, monkeypatch, c
     assert g3.main(['table', '0', str(tmp_path / 'g4')]) == 2 and g3.main(['bogus']) == 2
 
 
-def refuse(n, count=4):
-    with pytest.raises(g3.Refused):
+def refuse(n, count=4, match=None):
+    with pytest.raises(g3.Refused, match=match):
         g3.build_table(count, n.mountinfo(), n.losetup())
 
 
@@ -297,8 +297,8 @@ def test_autoclear_0_gets_losetup_d_after_its_last_mount(node):
     assert run(n, table)[2] == 'NEXT: losetup -d /dev/loop0'
 
 
-def check_refuses(n, table):
-    with pytest.raises(g3.Refused):
+def check_refuses(n, table, match=None):
+    with pytest.raises(g3.Refused, match=match):
         run(n, table)
 
 
@@ -412,14 +412,20 @@ def test_an_alias_in_another_namespace_refuses(node):
     refuse(n)
 
 
-def slave_copies(n, rows):
-    """Another namespace's propagation copies (master:N) of the given host rows, as a systemd private namespace."""
-    lines = ['2000 1999 252:0 / / rw master:1 - xfs /dev/mapper/ocivolume-root rw']
-    for i, mid in enumerate(rows):
+def slave_copies(n, rows, receiving=True, extra=()):
+    """Another namespace's copy of the host tree, as a systemd private namespace: its root and every copied row are
+    slaves (master:N) of the host's peer groups, with the same parents as on the host. receiving=False makes the
+    copied root and bind private, so the host's umounts do not reach their children."""
+    ids = {ROOT_ID: 2000}
+    lines = ['2000 1999 252:0 / / rw%s - xfs /dev/mapper/ocivolume-root rw' % (' master:1' if receiving else '')]
+    for i, mid in enumerate([BIND_ID] + [m for m in rows if m != BIND_ID]):
+        ids[mid] = 2001 + i
+    for mid in [BIND_ID] + [m for m in rows if m != BIND_ID]:
         f = n.rows[mid].split(' ')
         peer = [t for t in f[6:f.index('-')] if t.startswith('shared:')][0]
-        lines.append(' '.join([str(2001 + i), '2000'] + f[2:6] + ['master:' + peer.split(':')[1], '-'] + f[f.index('-') + 1:]))
-    return '\n'.join(lines) + '\n'
+        tags = ['master:' + peer.split(':')[1]] if receiving or mid != BIND_ID else []
+        lines.append(' '.join([str(ids[mid]), str(ids[int(f[1])])] + f[2:6] + tags + ['-'] + f[f.index('-') + 1:]))
+    return '\n'.join(list(lines) + list(extra)) + '\n'
 
 
 def test_propagation_copies_in_another_namespace_are_fine_until_their_row_goes(node):
@@ -432,11 +438,93 @@ def test_propagation_copies_in_another_namespace_are_fine_until_their_row_goes(n
     check_refuses(n, table)
 
 
-def test_a_copy_without_the_right_master_refuses(node):
+def test_copies_under_parents_that_receive_nothing_refuse(node):
+    """#130 review r2 (1): the child's own master:N does not matter; its parent must receive the host's umount."""
     n = node()
-    text = slave_copies(n, [n.devices[0]['upper']]).replace('master:500', 'master:501')
-    other_ns(node, '9', text)
-    refuse(n)
+    other_ns(node, '9', slave_copies(n, [d[side] for d in n.devices for side in ('upper', 'lower')], receiving=False))
+    refuse(n, match='no umount of a present table row propagates to it')
+
+
+def test_another_device_at_a_place_the_umount_reaches_refuses_in_another_namespace(node):
+    """#130 review r2 (2): a tmpfs at a loop target under a receiving root copy would be unmounted too."""
+    n = node()
+    target = n.devices[1]['target']
+    other_ns(node, '9', slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target]))
+    refuse(n, match='would propagate to mount 2100')
+
+
+def test_another_device_at_a_place_the_umount_reaches_refuses_in_this_namespace(node):
+    n = node()
+    n.add(1850, ROOT_ID, '252:0', '/', '/mnt/rootview', 'xfs', '/dev/mapper/ocivolume-root', 'shared:1')
+    n.add(1851, 1850, '0:78', '/', '/mnt/rootview' + n.devices[2]['target'], 'tmpfs', 'tmpfs', None)
+    refuse(n, match='would propagate to mount 1851')
+
+
+def test_the_same_check_stops_a_step_after_the_table(node):
+    n = node()
+    table = table_of(n)
+    target = n.devices[0]['target']
+    other_ns(node, '9', slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target]))
+    check_refuses(n, table, match='would propagate to mount 2100')
+
+
+def test_a_receiving_mount_of_another_filesystem_cannot_be_decided(node):
+    n = node()
+    n.add(1860, ROOT_ID, '253:9', '/', '/mnt/odd', 'xfs', '/dev/mapper/odd', 'shared:1')
+    refuse(n, match='propagation cannot be decided')
+
+
+def test_a_receiving_mount_whose_root_misses_the_place_is_fine(node):
+    n = node()
+    n.add(1870, ROOT_ID, '252:0', '/srv/data', '/srv', 'xfs', '/dev/mapper/ocivolume-root', 'shared:1')
+    n.add(1871, 1870, '0:79', '/', '/srv/cache', 'tmpfs', 'tmpfs', None)
+    assert len(table_of(n)['devices']) == 4
+
+
+# --- #130 review r2: every loop device on a file of the tree is a table device ---------------------------------
+
+def extra_loop(n, relative, name='/dev/loop9'):
+    file = os.path.join(g3.PATH, relative)
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    with open(file, 'w'):
+        pass
+    st = os.stat(file)
+    n.loops[name] = '%s 7:9 %d:%d %d 1' % (name, os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+
+
+@pytest.mark.parametrize('relative', ['u5/control.ext4', 'u0/notes.img', 'u1/deep/er/x.ext4'])
+def test_an_unmounted_loop_on_a_file_of_the_tree_refuses_the_table(node, relative):
+    n = node()
+    extra_loop(n, relative)
+    refuse(n, match='loop9 is attached to a file in the tree')
+
+
+def test_an_unmounted_loop_attached_after_the_table_refuses_the_check(node):
+    n = node()
+    table = table_of(n)
+    extra_loop(n, 'u5/control.ext4')
+    check_refuses(n, table, match='loop9 is attached to a file in the tree')
+
+
+def test_an_unmounted_loop_left_at_the_end_refuses_instead_of_done(node):
+    n = node()
+    table = table_of(n)
+    for d in n.devices:
+        del n.rows[d['upper']], n.rows[d['lower']]
+        del n.loops[d['name']]
+    del n.rows[BIND_ID]
+    assert run(n, table)[2].startswith('DONE')
+    extra_loop(n, 'u0/control.ext4.bak')
+    check_refuses(n, table, match='loop9 is attached to a file in the tree')
+
+
+def test_a_loop_on_a_file_outside_the_tree_is_fine(node, tmp_path):
+    n = node()
+    outside = tmp_path / 'elsewhere.img'
+    outside.write_text('')
+    st = os.stat(outside)
+    n.loops['/dev/loop9'] = '/dev/loop9 7:9 %d:%d %d 1' % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    assert len(table_of(n)['devices']) == 4
 
 
 def test_hard_linked_backing_files_refuse(node):

@@ -599,12 +599,15 @@ Run them in this order:
          - **Backing:**
            - each device is in the loop list, and its backing is exactly one regular file `<path>/<id>/{control,native}.ext4`, matched by device and inode;
            - no two candidate files are the same file (a hard link);
-           - no other loop device has one of those backings.
+           - **every loop device attached to any regular file of the tree** is a table device, mounted or not (#130 review r2). The tool reads every file in the path's own filesystem by device and inode. Files hidden under a mount are seen once that mount is gone, at a later `check`.
          - **Nothing of the tree outside the path** in this namespace. A bind of the tree or a subdirectory elsewhere would still show the files `rm` removes. Other views of the same filesystem whose root lies outside the tree are fine.
-         - **In another mount namespace, only propagation copies:**
-           - a copy of a table row with the same target, MAJ:MIN and root, marked `master:N` where the row is `shared:N`;
-           - for example a systemd service's private namespace;
-           - the host's umount takes such a copy with it. Anything else of the tree there refuses, since it would hold the files, or keep an AUTOCLEAR device attached.
+         - **Propagation, as the kernel does it** ([sharedsubtree](https://docs.kernel.org/filesystems/sharedsubtree.html), `fs/pnode.c`; #130 review r2):
+           - An umount of a mount whose parent is in peer group N reaches every mount that receives from N, in any namespace: N's peers, its slaves, and on through a slave's own peer group.
+           - In each of those, it takes the mount at the same place, **whatever its device**.
+           - For every table row, each mount at such a place must be a copy of the row (same MAJ:MIN and root). Anything else there refuses, because the umount would take it too.
+           - A receiving mount of another filesystem refuses as undecidable.
+         - **In another mount namespace,** a mount of the tree only where an umount of a table row reaches it, for example a systemd service's private namespace. The host's umounts then take it along.
+           - A copy whose parent receives nothing refuses, whatever its own `master:` tag. It would outlive the host's mounts, hold the files, and keep an AUTOCLEAR device attached.
          - **Exactly 16 devices**, G3's count.
        - **A refusal stops ④7 for this path.** That includes a tree with no mount left at all. Report it; deleting it then needs a new user decision.
      - **3. User confirmation, right before 4 (G5):**
@@ -619,7 +622,7 @@ Run them in this order:
          - a lower mount is gone only after its upper;
          - the self-bind is gone only after every upper;
          - a table device is attached, with the same fields, while any of its mounts is there;
-         - the outside-the-path and other-namespace rules of 2. A copy in another namespace must be gone once its host row is gone.
+         - the loop, outside-the-path, propagation and other-namespace rules of 2, for the rows still present. So the umount a `NEXT` line names reaches only copies of its row, and a copy in another namespace that no present row's umount reaches refuses.
        - It prints each device's state, then a `STEP:` line that says what comes next (for the record), and last one line to act on. Act only on that last line, then check again:
          - **`NEXT: <command>`:** everything after `NEXT: ` is one shell command. Run exactly it, and nothing else. In order:
            1. `umount -- <target>`: the upper mounts, deepest first.
@@ -639,7 +642,8 @@ Run them in this order:
        - what an umount takes with it;
        - the AUTOCLEAR release;
        - the timing of those;
-       - which other mount namespaces exist on the node.
+       - which other mount namespaces exist on the node;
+       - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only.
        - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
      - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.

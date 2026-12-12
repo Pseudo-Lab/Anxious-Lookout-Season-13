@@ -26,11 +26,17 @@ table: refuses (rc 1) unless the tree is exactly that shape:
     in one peer group (shared:N); no mount under a loop mount;
   - each of those devices is in the loop list with its MAJ:MIN, and its backing (BACK-MAJ:MIN, BACK-INO) is exactly
     one regular file <path>/<id>/{control,native}.ext4, and no two candidate files share a device and inode (a hard
-    link would make the backing ambiguous); no other loop device has one of those backings;
+    link would make the backing ambiguous);
+  - every loop device attached to any regular file in the path's own filesystem (attached or mounted or not) is a
+    table device (#130 review r2);
   - outside the path, no mount of the tree in this namespace;
-  - in another mount namespace, a mount of the tree only as a propagation copy of a table row: same target, MAJ:MIN
-    and root, and `master:N` where the row is `shared:N` (a slave copy, such as a systemd service's private
-    namespace, that the host's umount takes with it);
+  - propagation, as the kernel does it (Documentation/filesystems/sharedsubtree.rst, fs/pnode.c): an umount of a
+    mount whose parent is in peer group N reaches, in every mount that receives from N (its peers, its slaves, and
+    on through a slave's own peer group, in any namespace), the mount at the same place, whatever its device. For
+    every table row, each mount at such a place must be a copy of the row (same MAJ:MIN and root); anything else
+    there, or a receiving mount of another filesystem (undecidable), refuses;
+  - in another mount namespace, a mount of the tree only where an umount of a table row reaches it, so the host's
+    umounts take it along (a slave copy, such as a systemd service's private namespace);
   - COUNT devices.
   It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
 check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
@@ -38,7 +44,8 @@ check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then
   - every mount at or under the path is a table row with the same fields (mount IDs are never reused silently);
   - a lower entry is gone only after its upper; the self-bind is gone only after every upper;
   - a table device is attached with the same fields while any of its rows is present;
-  - the outside-the-path and other-namespace rules of table, and a copy in another namespace is gone with its row.
+  - the loop, outside-the-path, propagation and other-namespace rules of table, for the rows still present: a copy in
+    another namespace that no present row's umount reaches refuses.
   The line to act on, in this order:
   - a device whose rows are all gone but which is still attached: `NEXT: losetup -d <device>` for AUTOCLEAR 0, or
     `WAIT: <device> …` for AUTOCLEAR 1 (the kernel detaches it; read again);
@@ -147,13 +154,13 @@ def backings(path):
     return found
 
 
-def other_namespaces(related):
-    """[(namespace, row)] of the mounts in any mount namespace other than this one for which related(row) holds."""
+def other_namespaces():
+    """[(namespace, rows)] of every mount namespace other than this one, all of its mounts."""
     try:
         own = os.readlink(posixpath.join(PROC, 'self', 'ns', 'mnt'))
     except OSError:
         raise ReadFailed('the own mount namespace cannot be read') from None
-    seen, hits = {own}, []
+    seen, found = {own}, []
     for pid in sorted((name for name in os.listdir(PROC) if name.isdigit()), key=int):
         try:
             ns = os.readlink(posixpath.join(PROC, pid, 'ns', 'mnt'))
@@ -166,14 +173,90 @@ def other_namespaces(related):
         except OSError:
             raise ReadFailed('a mount namespace cannot be read') from None
         seen.add(ns)
-        hits += [(ns, row) for row in mountinfo(text) if related(row)]
+        found.append((ns, mountinfo(text)))
+    return found
+
+
+def tree_files(path):
+    """(dev, ino) of every regular file in the path's own filesystem, not crossing into another mount; lstat only.
+    Files hidden under a mount are not seen while it is mounted; each check reads again as mounts go."""
+    try:
+        top = os.lstat(path).st_dev
+    except OSError:
+        raise ReadFailed('the path cannot be read') from None
+    found, todo = set(), [path]
+    while todo:
+        try:
+            entries = list(os.scandir(todo.pop()))
+        except OSError:
+            raise ReadFailed('a directory in the path cannot be listed') from None
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                raise ReadFailed('an entry in the path cannot be read') from None
+            kind = st.st_mode & 0o170000
+            if kind == 0o040000 and st.st_dev == top:
+                todo.append(entry.path)
+            elif kind == 0o100000:
+                found.add(('%d:%d' % (os.major(st.st_dev), os.minor(st.st_dev)), st.st_ino))
+    return found
+
+
+def receivers(group, everything):
+    """Every mount that a mount event under a parent of peer group `group` propagates to: the group's peers and its
+    slaves, and on through a slave's own peer group (sharedsubtree.txt)."""
+    todo, seen, members = [group], set(), {}
+    while todo:
+        g = todo.pop()
+        if g in seen:
+            continue
+        seen.add(g)
+        for ns, row in everything:
+            if row['peer'] == 'shared:' + g or row['master'] == 'master:' + g:
+                members[(ns, row['id'])] = (ns, row)
+                if row['peer']:
+                    todo.append(row['peer'].split(':', 1)[1])
+    return list(members.values())
+
+
+def reached(row, own, everything, by_ns):
+    """[(ns, id)] of the mounts an umount of host `row` takes with it by propagation: in every mount that receives
+    from its parent's peer group, the mount at the same place (the parent's dentry), whatever its device. Each must
+    be a copy of `row` (same MAJ:MIN and root); anything else there, or a relation that cannot be read, refuses
+    before a step is printed (#130 review r2)."""
+    parent = by_ns[own].get(row['parent'])
+    if parent is None:
+        raise Refused('the parent of mount %d is not in the mount table; propagation cannot be decided' % row['id'])
+    if parent['peer'] is None:
+        return []  # a parent in no peer group sends nothing
+    place = posixpath.normpath(posixpath.join(parent['root'], posixpath.relpath(row['target'], parent['target'])))
+    hits = []
+    for ns, other in receivers(parent['peer'].split(':', 1)[1], everything):
+        if (ns, other['id']) == (own, parent['id']):
+            continue
+        if other['dev'] != parent['dev']:
+            raise Refused('mount %d receives from the parent of mount %d but is another filesystem; propagation '
+                          'cannot be decided' % (other['id'], row['id']))
+        if not under(place, other['root']):
+            continue
+        spot = posixpath.normpath(posixpath.join(other['target'], posixpath.relpath(place, other['root'])))
+        for child in by_ns[ns].values():
+            if child['parent'] != other['id'] or child['target'] != spot or (ns, child['id']) == (own, row['id']):
+                continue
+            if (child['dev'], child['root']) != (row['dev'], row['root']):
+                raise Refused('an umount of mount %d would propagate to mount %d at %s (%s %s), which is not a copy '
+                              'of it' % (row['id'], child['id'], child['target'], child['fstype'], child['dev']))
+            hits.append((ns, child['id']))
     return hits
 
 
 def common(rows, loop_list, bind, devices, present=None):
-    """The rules table and check share. A mount of the tree outside the path, in this namespace, refuses. In another
-    namespace it may only be a propagation copy of a table row, and (in check) only while that row is present. No
-    other loop device may sit on one of the table's backing files."""
+    """The rules table and check share:
+    - a mount of the tree outside the path, in this namespace, refuses;
+    - a loop device attached to any file in the tree must be a table device with its fields (#130 review r2);
+    - an umount of each present table row may propagate only to copies of it, and every mount of the tree in another
+      namespace must be such a copy of a present row, so the host's umounts take it along."""
     devs, names = {d['dev'] for d in devices}, {d['name'] for d in devices}
 
     def related(row):
@@ -182,20 +265,27 @@ def common(rows, loop_list, bind, devices, present=None):
     outside = sorted(row['target'] for row in rows if related(row) and not under(row['target'], PATH))
     if outside:
         raise Refused('the tree is also mounted outside the path: %s' % ', '.join(outside))
+    files, by_name = tree_files(PATH), {d['name']: d for d in devices}
+    for loop in loop_list.values():
+        if (loop['back_dev'], loop['back_ino']) in files:
+            table = by_name.get(loop['name'])
+            if table is None or any(table[key] != loop[key] for key in ('dev', 'back_dev', 'back_ino')):
+                raise Refused('%s is attached to a file in the tree and is not that table device' % loop['name'])
+    own = 'this namespace'
+    others = other_namespaces()
+    everything = [(own, row) for row in rows] + [(ns, row) for ns, found in others for row in found]
+    by_ns = {own: {row['id']: row for row in rows}}
+    by_ns.update({ns: {row['id']: row for row in found} for ns, found in others})
     table_rows = [bind] + [d[side] for d in devices for side in ('upper', 'lower')]
-    for ns, row in other_namespaces(related):
-        copies = [t for t in table_rows if (t['target'], t['dev'], t['root']) == (row['target'], row['dev'], row['root'])
-                  and t['peer'] and row['master'] == 'master:' + t['peer'].split(':', 1)[1]]
-        if not copies:
-            raise Refused('the tree is mounted in another mount namespace (%s at %s), not as a propagation copy'
-                          % (ns, row['target']))
-        if present is not None and not any(t['id'] in present for t in copies):
-            raise Refused('a copy in another mount namespace (%s at %s) outlived its row' % (ns, row['target']))
-    backs = {(d['back_dev'], d['back_ino']) for d in devices}
-    again = [loop['name'] for loop in loop_list.values()
-             if loop['name'] not in names and (loop['back_dev'], loop['back_ino']) in backs]
-    if again:
-        raise Refused('another loop device is attached to a table backing file: %s' % ', '.join(sorted(again)))
+    covered = set()
+    for row in table_rows:
+        if present is None or row['id'] in present:
+            covered.update(reached(row, own, everything, by_ns))
+    for ns, found in others:
+        for row in found:
+            if related(row) and (ns, row['id']) not in covered:
+                raise Refused('the tree is mounted in another mount namespace (%s at %s), and no umount of a present '
+                              'table row propagates to it' % (ns, row['target']))
 
 
 def depth(row):
@@ -313,12 +403,14 @@ def next_step(table, mountinfo_text, losetup_text):
     states.append('self-bind %s' % ('mounted' if bind['id'] in present else 'gone'))
     if release:
         return (states,) + release
-    uppers = sorted((d['upper'] for d in devices if d['upper']['id'] in present), key=lambda r: (-depth(r), r['target']))
+    uppers = sorted((d['upper'] for d in devices if d['upper']['id'] in present),
+                    key=lambda r: (-depth(r), r['target']))
     if uppers:
         return (states,) + umount(uppers[0], 'upper')
     if bind['id'] in present:
         return (states,) + umount(bind, 'self-bind')
-    lowers = sorted((d['lower'] for d in devices if d['lower']['id'] in present), key=lambda r: (-depth(r), r['target']))
+    lowers = sorted((d['lower'] for d in devices if d['lower']['id'] in present),
+                    key=lambda r: (-depth(r), r['target']))
     if lowers:
         return (states,) + umount(lowers[0], 'lower')
     return states, 'STEP: none left', 'DONE: nothing of the tree is mounted anywhere, no table device attached'
