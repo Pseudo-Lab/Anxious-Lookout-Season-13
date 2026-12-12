@@ -89,7 +89,8 @@ def test_production_shape_gives_the_table(node):
     assert (first['upper']['parent'], first['lower']['parent']) == (BIND_ID, ROOT_ID)
     assert first['upper']['peer'] == first['lower']['peer'] == 'shared:500'
     lines = list(g3.table_lines(table))
-    assert lines[0].startswith('self-bind: id 105 parent 149 dev 252:0') and lines[-1].startswith('4 devices, 8 mount')
+    assert lines[0].startswith('self-bind: id 105 parent 149 dev 252:0') and lines[-2].startswith('4 devices, 8 mount')
+    assert lines[-1] == '0 copies in 0 other mount namespaces, taken along by the host umounts'
     assert 'backing u0/control.ext4' in lines[1] and 'upper id 1001 parent 105, lower id 1000 parent 149' in lines[1]
 
 
@@ -104,7 +105,7 @@ def test_cli_table_writes_the_reads_and_the_table(node, tmp_path, monkeypatch, c
     assert g3.main(['table', '4', out]) == 0
     assert json.load(open(os.path.join(out, 'table.json')))['devices'][3]['name'] == '/dev/loop3'
     printed = capsys.readouterr().out.splitlines()
-    assert printed[-2] == '4 devices, 8 mount entries under the path plus the self-bind'
+    assert printed[-3] == '4 devices, 8 mount entries under the path plus the self-bind'
     digest = hashlib.sha256(open(os.path.join(out, 'table.json'), 'rb').read()).hexdigest()
     assert printed[-1] == 'table.json sha256 ' + digest
     assert g3.main(['table', '4', out]) == 2  # OUTDIR must be new: the fake mkdir fails
@@ -148,7 +149,7 @@ def test_a_device_mounted_in_another_namespace_refuses(node):
     n = node()
     (node.proc / '9' / 'ns').mkdir(parents=True)
     (node.proc / '9' / 'ns' / 'mnt').symlink_to('mnt:[2]')
-    (node.proc / '9' / 'mountinfo').write_text('3000 2999 7:1 / /work rw shared:9 - ext4 /dev/loop1 rw\n')
+    (node.proc / '9' / 'mountinfo').write_text('2990 2989 0:90 / / rw - overlay overlay rw\n3000 2990 7:1 / /work rw shared:9 - ext4 /dev/loop1 rw\n')
     refuse(n)
 
 
@@ -156,7 +157,7 @@ def test_another_namespace_without_table_devices_is_fine(node):
     n = node()
     (node.proc / '9' / 'ns').mkdir(parents=True)
     (node.proc / '9' / 'ns' / 'mnt').symlink_to('mnt:[2]')
-    (node.proc / '9' / 'mountinfo').write_text('3000 2999 7:99 / /snap rw - squashfs /dev/loop99 rw\n')
+    (node.proc / '9' / 'mountinfo').write_text('2990 2989 0:90 / / rw - overlay overlay rw\n3000 2990 7:99 / /snap rw - squashfs /dev/loop99 rw\n')
     assert len(table_of(n)['devices']) == 4
 
 
@@ -373,9 +374,9 @@ def test_cli_check_prints_states_and_next(node, tmp_path, monkeypatch, capsys):
 
 # --- #130 review: other views of the tree, hard links, a runnable NEXT line ---------------------------------------
 
-def other_ns(node, pid, text):
+def other_ns(node, pid, text, ns=None):
     (node.proc / pid / 'ns').mkdir(parents=True)
-    (node.proc / pid / 'ns' / 'mnt').symlink_to('mnt:[%s]' % pid)
+    (node.proc / pid / 'ns' / 'mnt').symlink_to('mnt:[%s]' % (ns or pid))
     (node.proc / pid / 'mountinfo').write_text(text)
 
 
@@ -408,7 +409,7 @@ def test_an_alias_left_when_the_rest_is_gone_refuses_instead_of_done(node):
 
 def test_an_alias_in_another_namespace_refuses(node):
     n = node()
-    other_ns(node, '9', '3000 2999 252:0 %s /host-runners rw - xfs /dev/mapper/ocivolume-root rw\n' % g3.PATH)
+    other_ns(node, '9', '2990 2989 0:90 / / rw - overlay overlay rw\n3000 2990 252:0 %s /host-runners rw - xfs /dev/mapper/ocivolume-root rw\n' % g3.PATH)
     refuse(n)
 
 
@@ -541,3 +542,86 @@ def test_next_is_one_runnable_command(target):
     assert step == 'STEP: upper, mount 7' and shlex.split(command) == ['umount', '--', target]
     if shutil.which('bash'):
         assert subprocess.run(['bash', '-n', '-c', command]).returncode == 0
+
+
+# --- #130 review r3: a full view per namespace, and the copies in the approved table -----------------------------
+
+def chroot_view(full_text, keep):
+    """What a process chrooted below '/' shows: only the rows it reaches, targets re-rooted, no row at '/'."""
+    out = []
+    for line in full_text.splitlines():
+        f = line.split(' ')
+        if f[4].startswith(keep + '/'):
+            f[4] = f[4][len(keep):]
+            out.append(' '.join(f))
+    return '\n'.join(out) + ('\n' if out else '')
+
+
+@pytest.mark.parametrize('chroot_first', [True, False])
+def test_the_full_view_of_a_namespace_decides_whatever_pid_comes_first(node, chroot_first):
+    n = node()
+    target = n.devices[1]['target']
+    full = slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target])
+    narrow = chroot_view(full, os.path.dirname(g3.PATH))  # no row at '/'; its parent is out of reach
+    pids = ('11', '12') if chroot_first else ('12', '11')
+    other_ns(node, pids[0], narrow, ns='50')
+    other_ns(node, pids[1], full, ns='50')
+    refuse(n, match='would propagate to mount 2100')
+
+
+def test_a_namespace_seen_only_through_chroot_refuses(node):
+    n = node()
+    other_ns(node, '11', chroot_view(slave_copies(n, []), os.path.dirname(g3.PATH)), ns='50')
+    refuse(n, match='no process with a full view')
+
+
+def test_views_that_each_miss_a_mount_refuse(node):
+    n = node()
+    base = slave_copies(n, [])
+    other_ns(node, '11', base + '2200 2000 0:80 / /run/a rw - tmpfs tmpfs rw\n', ns='50')
+    other_ns(node, '12', base + '2201 2000 0:81 / /run/b rw - tmpfs tmpfs rw\n', ns='50')
+    refuse(n, match='no process with a full view')
+
+
+def test_this_namespace_must_be_a_full_view(node):
+    n = node()
+    n.add(1990, 7777, '0:91', '/', '/stray', 'tmpfs', 'tmpfs', None)  # a second row without a visible parent
+    refuse(n, match='not a full view')
+
+
+def test_copies_are_recorded_in_the_table_and_printed(node):
+    n = node()
+    rows = [d[side] for d in n.devices for side in ('upper', 'lower')]
+    other_ns(node, '9', slave_copies(n, rows))
+    table = table_of(n)
+    assert len(table['copies']) == 9 and {c['ns'] for c in table['copies']} == {'mnt:[9]'}
+    assert {c['row']['id'] for c in table['copies']} == set(range(2001, 2010))
+    lines = list(g3.table_lines(table))
+    assert lines[-1] == '9 copies in 1 other mount namespaces, taken along by the host umounts'
+    assert sum(line.startswith('copy in mnt:[9]: id ') for line in lines) == 9
+
+
+def test_a_copy_added_after_the_table_refuses(node):
+    n = node()
+    table = table_of(n)
+    assert table['copies'] == []
+    other_ns(node, '9', slave_copies(n, [n.devices[0]['upper'], n.devices[0]['lower']]))
+    check_refuses(n, table, match='not a copy the table recorded')
+
+
+def test_a_recorded_copy_that_changed_refuses(node):
+    n = node()
+    text = slave_copies(n, [n.devices[0]['upper'], n.devices[0]['lower']])
+    other_ns(node, '9', text)
+    table = table_of(n)
+    (node.proc / '9' / 'mountinfo').write_text(text.replace(' master:500 ', ' master:500 shared:900 ', 1))
+    check_refuses(n, table, match='not a copy the table recorded')
+
+
+def test_recorded_copies_may_go(node):
+    n = node()
+    other_ns(node, '9', slave_copies(n, [n.devices[0]['upper'], n.devices[0]['lower']]))
+    table = table_of(n)
+    (node.proc / '9' / 'mountinfo').write_text(slave_copies(n, []).replace(
+        '\n2001 ', '\n#').split('\n#')[0] + '\n')  # only the root copy is left
+    assert run(n, table)[2].startswith('NEXT: umount -- ')

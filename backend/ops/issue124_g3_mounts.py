@@ -36,7 +36,12 @@ table: refuses (rc 1) unless the tree is exactly that shape:
     every table row, each mount at such a place must be a copy of the row (same MAJ:MIN and root); anything else
     there, or a receiving mount of another filesystem (undecidable), refuses;
   - in another mount namespace, a mount of the tree only where an umount of a table row reaches it, so the host's
-    umounts take it along (a slave copy, such as a systemd service's private namespace);
+    umounts take it along (a slave copy, such as a systemd service's private namespace). Each such copy is recorded
+    in the table (namespace, mount ID, parent, target, device, root, tags) and so covered by the approved hash;
+  - every namespace is judged on a full view: /proc/<pid>/mountinfo shows only what that process's root reaches, so
+    every process is read, and a namespace needs one view that is rooted at '/' (one row without a visible parent)
+    and holds every mount any of its processes shows; otherwise it refuses (#130 review r3). Mounts that no process
+    in a namespace can reach cannot be read at all;
   - COUNT devices.
   It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
 check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
@@ -45,7 +50,8 @@ check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then
   - a lower entry is gone only after its upper; the self-bind is gone only after every upper;
   - a table device is attached with the same fields while any of its rows is present;
   - the loop, outside-the-path, propagation and other-namespace rules of table, for the rows still present: a copy in
-    another namespace that no present row's umount reaches refuses.
+    another namespace that no present row's umount reaches refuses, and so does one the table did not record or
+    one whose fields changed; a recorded copy that is gone is fine.
   The line to act on, in this order:
   - a device whose rows are all gone but which is still attached: `NEXT: losetup -d <device>` for AUTOCLEAR 0, or
     `WAIT: <device> …` for AUTOCLEAR 1 (the kernel detaches it; read again);
@@ -154,17 +160,27 @@ def backings(path):
     return found
 
 
+def full_view(rows):
+    """A view of a whole namespace: exactly one row whose parent is not in the view, mounted at '/'. A process with a
+    narrower root (chroot) sees only what that root reaches (fs/proc_namespace.c), which this tells apart."""
+    ids = {row['id'] for row in rows}
+    tops = [row for row in rows if row['parent'] not in ids]
+    return len(tops) == 1 and tops[0]['target'] == '/'
+
+
 def other_namespaces():
-    """[(namespace, rows)] of every mount namespace other than this one, all of its mounts."""
+    """[(namespace, rows)] of every mount namespace other than this one: the mountinfo of every process in it is read,
+    and the namespace's view is one that is full and holds every mount any of its processes sees (#130 review r3).
+    A namespace without such a view refuses: its propagation cannot be decided."""
     try:
         own = os.readlink(posixpath.join(PROC, 'self', 'ns', 'mnt'))
     except OSError:
         raise ReadFailed('the own mount namespace cannot be read') from None
-    seen, found = {own}, []
+    views = {}
     for pid in sorted((name for name in os.listdir(PROC) if name.isdigit()), key=int):
         try:
             ns = os.readlink(posixpath.join(PROC, pid, 'ns', 'mnt'))
-            if ns in seen:
+            if ns == own:
                 continue
             with open(posixpath.join(PROC, pid, 'mountinfo'), encoding='utf-8', errors='surrogateescape') as stream:
                 text = stream.read()
@@ -172,8 +188,15 @@ def other_namespaces():
             continue  # the process ended between the listing and the read
         except OSError:
             raise ReadFailed('a mount namespace cannot be read') from None
-        seen.add(ns)
-        found.append((ns, mountinfo(text)))
+        views.setdefault(ns, []).append(mountinfo(text))
+    found = []
+    for ns in sorted(views):
+        seen = set().union(*({row['id'] for row in rows} for rows in views[ns]))
+        full = [rows for rows in views[ns] if full_view(rows) and {row['id'] for row in rows} == seen]
+        if not full:
+            raise Refused('mount namespace %s has no process with a full view of it; propagation cannot be decided'
+                          % ns)
+        found.append((ns, full[0]))
     return found
 
 
@@ -221,7 +244,7 @@ def receivers(group, everything):
 
 
 def reached(row, own, everything, by_ns):
-    """[(ns, id)] of the mounts an umount of host `row` takes with it by propagation: in every mount that receives
+    """[(ns, row)] of the mounts an umount of host `row` takes with it by propagation: in every mount that receives
     from its parent's peer group, the mount at the same place (the parent's dentry), whatever its device. Each must
     be a copy of `row` (same MAJ:MIN and root); anything else there, or a relation that cannot be read, refuses
     before a step is printed (#130 review r2)."""
@@ -247,16 +270,21 @@ def reached(row, own, everything, by_ns):
             if (child['dev'], child['root']) != (row['dev'], row['root']):
                 raise Refused('an umount of mount %d would propagate to mount %d at %s (%s %s), which is not a copy '
                               'of it' % (row['id'], child['id'], child['target'], child['fstype'], child['dev']))
-            hits.append((ns, child['id']))
+            hits.append((ns, child))
     return hits
 
 
-def common(rows, loop_list, bind, devices, present=None):
-    """The rules table and check share:
+def common(rows, loop_list, bind, devices, present=None, approved=None):
+    """The rules table and check share; returns the copies in other namespaces (table records them):
+    - this namespace's view is full;
     - a mount of the tree outside the path, in this namespace, refuses;
     - a loop device attached to any file in the tree must be a table device with its fields (#130 review r2);
     - an umount of each present table row may propagate only to copies of it, and every mount of the tree in another
-      namespace must be such a copy of a present row, so the host's umounts take it along."""
+      namespace must be such a copy of a present row, so the host's umounts take it along;
+    - in check (approved given): every such copy is one the table recorded, with the same fields (#130 review r3).
+      A recorded copy that is gone is fine."""
+    if not full_view(rows):
+        raise Refused('the mountinfo of this namespace is not a full view; run as root with the host root')
     devs, names = {d['dev'] for d in devices}, {d['name'] for d in devices}
 
     def related(row):
@@ -277,15 +305,24 @@ def common(rows, loop_list, bind, devices, present=None):
     by_ns = {own: {row['id']: row for row in rows}}
     by_ns.update({ns: {row['id']: row for row in found} for ns, found in others})
     table_rows = [bind] + [d[side] for d in devices for side in ('upper', 'lower')]
-    covered = set()
+    covered = {}
     for row in table_rows:
         if present is None or row['id'] in present:
-            covered.update(reached(row, own, everything, by_ns))
+            covered.update({(ns, hit['id']): hit for ns, hit in reached(row, own, everything, by_ns)})
     for ns, found in others:
         for row in found:
             if related(row) and (ns, row['id']) not in covered:
                 raise Refused('the tree is mounted in another mount namespace (%s at %s), and no umount of a present '
                               'table row propagates to it' % (ns, row['target']))
+    copies = [{'ns': ns, 'row': hit} for (ns, _), hit in sorted(covered.items(), key=lambda item: item[0])
+              if ns != own]
+    if approved is not None:
+        recorded = {(copy['ns'], copy['row']['id']): copy['row'] for copy in approved}
+        for copy in copies:
+            if recorded.get((copy['ns'], copy['row']['id'])) != copy['row']:
+                raise Refused('mount %d in %s at %s is not a copy the table recorded'
+                              % (copy['row']['id'], copy['ns'], copy['row']['target']))
+    return copies
 
 
 def depth(row):
@@ -345,8 +382,8 @@ def build_table(count, mountinfo_text, losetup_text):
         raise Refused('two table devices share a backing file')
     if len(devices) != count:
         raise Refused('%d loop devices, not the %d approved' % (len(devices), count))
-    common(rows, loop_list, bind, devices)
-    return {'path': PATH, 'bind': bind, 'bind_parent': parent['id'], 'devices': devices}
+    copies = common(rows, loop_list, bind, devices)
+    return {'path': PATH, 'bind': bind, 'bind_parent': parent['id'], 'devices': devices, 'copies': copies}
 
 
 def table_lines(table):
@@ -358,8 +395,15 @@ def table_lines(table):
                % (d['name'], d['dev'], d['autoclear'], posixpath.relpath(d['backing'], table['path']), d['back_dev'],
                   d['back_ino'], posixpath.relpath(d['upper']['target'], table['path']), d['upper']['peer'],
                   d['upper']['id'], d['upper']['parent'], d['lower']['id'], d['lower']['parent']))
+    for copy in table['copies']:
+        row = copy['row']
+        yield ('copy in %s: id %d parent %d target %s dev %s root %s %s' % (
+            copy['ns'], row['id'], row['parent'], row['target'], row['dev'], row['root'],
+            ' '.join(tag for tag in (row['peer'], row['master']) if tag) or 'private'))
     yield '%d devices, %d mount entries under the path plus the self-bind' % (len(table['devices']),
                                                                              2 * len(table['devices']))
+    yield '%d copies in %d other mount namespaces, taken along by the host umounts' % (
+        len(table['copies']), len({copy['ns'] for copy in table['copies']}))
 
 
 def umount(row, what):
@@ -379,7 +423,7 @@ def next_step(table, mountinfo_text, losetup_text):
             if known.get(row['id']) != row:
                 raise Refused('mount %d at %s is not the table row of that ID' % (row['id'], row['target']))
             present.add(row['id'])
-    common(rows, loop_list, bind, devices, present)
+    common(rows, loop_list, bind, devices, present, table['copies'])
     expected = ('name', 'dev', 'back_dev', 'back_ino', 'autoclear')
     states, release = [], None
     for d in devices:

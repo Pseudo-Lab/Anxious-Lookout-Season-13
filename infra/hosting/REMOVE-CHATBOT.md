@@ -584,7 +584,8 @@ Run them in this order:
        - ④3 and ④4 have finished;
        - the `issue16-*` units are gone (④1);
        - the consumer check passes for the path.
-       - **If `$W/d4/g3/table/` already exists** (a resumed ④7): never make a new table. Go on at 4 with the table and the hash the user approved. With no approval recorded, stop and report.
+       - **If `$W/d4/g3/table/` already exists** (a resumed ④7): go on at 4 with the table and the hash the user approved. With no approval recorded, stop and report.
+         - A new table, for example after a service restart made new copies that `check` refuses, is made only into a new directory (`table-2/`, …), and used only after the user approves its hash. The rules of 2 and 3 apply as written.
      - **2. The table:** `mkdir -p $W/d4/g3`, then `… issue124_g3_mounts.py table 16 $W/d4/g3/table > $W/d4/g3/table.txt; echo "rc=$?"`, and read `table.txt` whole.
        - The tool makes `table/` and each `check-<NN>/` itself, and refuses one that exists.
        - It writes `table.json` and prints one line per device: device, MAJ:MIN, AUTOCLEAR, backing file (with `device ino`), target, peer group, and the upper and lower mount IDs with their parents.
@@ -608,10 +609,15 @@ Run them in this order:
            - A receiving mount of another filesystem refuses as undecidable.
          - **In another mount namespace,** a mount of the tree only where an umount of a table row reaches it, for example a systemd service's private namespace. The host's umounts then take it along.
            - A copy whose parent receives nothing refuses, whatever its own `master:` tag. It would outlive the host's mounts, hold the files, and keep an AUTOCLEAR device attached.
+           - **Every such copy is part of the table** (#130 review r3): namespace, mount ID, parent, target, device, root and tags. The approved hash covers it.
+         - **Each namespace is read whole** (#130 review r3):
+           - `/proc/<pid>/mountinfo` shows only what that process's root reaches, so the tool reads every process.
+           - A namespace counts only through a view that is rooted at `/` (exactly one row without a visible parent) and holds every mount any of its processes shows. A namespace without one refuses: its propagation cannot be decided.
+           - This namespace's own view must be full too.
          - **Exactly 16 devices**, G3's count.
        - **A refusal stops ④7 for this path.** That includes a tree with no mount left at all. Report it; deleting it then needs a new user decision.
      - **3. User confirmation, right before 4 (G5):**
-       - Show the user the printed table, including its last line, the sha256.
+       - Show the user the printed table, including the copies in other namespaces and its last line, the sha256.
        - G5 approved "delete after the fix is merged", but this table's shape differs from what G3 approved. Go on only on the user's answer to this table.
        - Record the hash the user approved, taken from the tool's output and never typed: `awk 'END {print $3}' $W/d4/g3/table.txt > $W/d4/g3/approved.sha256`. It must equal the first field of `sha256sum $W/d4/g3/table/table.json` and the value the user saw.
      - **4. One step at a time.** Before every step:
@@ -623,6 +629,7 @@ Run them in this order:
          - the self-bind is gone only after every upper;
          - a table device is attached, with the same fields, while any of its mounts is there;
          - the loop, outside-the-path, propagation and other-namespace rules of 2, for the rows still present. So the umount a `NEXT` line names reaches only copies of its row, and a copy in another namespace that no present row's umount reaches refuses.
+         - **The copies:** a copy the table did not record, or one whose fields changed, refuses. A recorded copy that is gone is fine, since the host's umounts take copies along.
        - It prints each device's state, then a `STEP:` line that says what comes next (for the record), and last one line to act on. Act only on that last line, then check again:
          - **`NEXT: <command>`:** everything after `NEXT: ` is one shell command. Run exactly it, and nothing else. In order:
            1. `umount -- <target>`: the upper mounts, deepest first.
@@ -643,7 +650,8 @@ Run them in this order:
        - the AUTOCLEAR release;
        - the timing of those;
        - which other mount namespaces exist on the node;
-       - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only.
+       - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only;
+       - mounts that no process in a namespace can reach. No `/proc` file shows them, so the tool cannot see them.
        - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
      - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
