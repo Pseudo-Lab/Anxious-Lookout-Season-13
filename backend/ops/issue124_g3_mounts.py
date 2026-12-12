@@ -6,8 +6,8 @@ Run as root on the node, standard library only:
     python3 -I -B backend/ops/issue124_g3_mounts.py check TABLE SHA256 OUTDIR      # right before every step
 
 Both read the live state themselves (/proc/self/mountinfo; `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,
-BACK-INO,AUTOCLEAR`; the mountinfo of every other mount namespace under /proc) and keep each raw read in OUTDIR, a
-new directory. They change nothing.
+BACK-INO,AUTOCLEAR`; the mountinfo of every other mount namespace, from that namespace's own root) and keep each
+raw read in OUTDIR, a new directory. They change nothing outside a forked child that only reads.
 
 The shape production showed (#124 comment 7644883209): the path is bound onto itself (`shared:1`), and under it
 each loop device is mounted twice. One entry hangs under the self-bind; the other is its propagated copy under the
@@ -38,10 +38,11 @@ table: refuses (rc 1) unless the tree is exactly that shape:
   - in another mount namespace, a mount of the tree only where an umount of a table row reaches it, so the host's
     umounts take it along (a slave copy, such as a systemd service's private namespace). Each such copy is recorded
     in the table (namespace, mount ID, parent, target, device, root, tags) and so covered by the approved hash;
-  - every namespace is judged on a full view: /proc/<pid>/mountinfo shows only what that process's root reaches, so
-    every process is read, and a namespace needs one view that is rooted at '/' (one row without a visible parent)
-    and holds every mount any of its processes shows; otherwise it refuses (#130 review r3). Mounts that no process
-    in a namespace can reach cannot be read at all;
+  - every namespace is judged on its view from its own root: /proc/<pid>/mountinfo shows only what that process's
+    root reaches (fs/proc_namespace.c), and a chroot to a mount's root looks whole. So a forked child enters each
+    other namespace with setns(CLONE_NEWNS), which sets its root to the namespace's root, and reads its own
+    mountinfo (#130 review r4). A namespace that cannot be entered or read refuses. Everything (this namespace, the
+    loop list, every other namespace) is read twice, and the two reads must be identical;
   - COUNT devices.
   It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
 check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
@@ -79,6 +80,7 @@ LOOP_NAME = re.compile(r'/dev/loop[0-9]+')
 DEV = re.compile(r'[0-9]+:[0-9]+')
 ESCAPE = re.compile(r'\\([0-7]{3})')
 SHA256 = re.compile(r'[0-9a-f]{64}')
+CLONE_NEWNS = 0x00020000
 
 
 class Refused(Exception):
@@ -161,43 +163,84 @@ def backings(path):
 
 
 def full_view(rows):
-    """A view of a whole namespace: exactly one row whose parent is not in the view, mounted at '/'. A process with a
-    narrower root (chroot) sees only what that root reaches (fs/proc_namespace.c), which this tells apart."""
+    """A view of a whole namespace: exactly one row whose parent is not in the view, mounted at '/'. A sanity check
+    only: a process chrooted to a mount's root passes it too (#130 review r4), so views are never taken from other
+    processes, only from a namespace's own root (namespace_text)."""
     ids = {row['id'] for row in rows}
     tops = [row for row in rows if row['parent'] not in ids]
     return len(tops) == 1 and tops[0]['target'] == '/'
 
 
+def namespace_text(pid):
+    """The mountinfo of the mount namespace of `pid`, seen from that namespace's own root (#130 review r4).
+
+    A forked child enters the namespace with setns(CLONE_NEWNS). That sets its root and cwd to the namespace's root
+    (man 2 setns), whatever root `pid` has, and the child reads its own mountinfo through the /proc it had before.
+    Nothing outside the child changes. None if `pid` has ended; Refused if the namespace cannot be entered or read."""
+    import ctypes  # only here: table and check need it, the tests replace this function
+    try:
+        ns_fd = os.open(posixpath.join(PROC, pid, 'ns', 'mnt'), os.O_RDONLY | os.O_CLOEXEC)
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    proc_fd = os.open(PROC, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    read_end, write_end = os.pipe()
+    child = os.fork()
+    if child == 0:  # pragma: no cover - runs only as root on the node
+        code = 4
+        try:
+            os.close(read_end)
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.setns(ns_fd, CLONE_NEWNS) != 0:
+                code = 3
+                raise OSError(ctypes.get_errno(), 'setns')
+            fd = os.open('self/mountinfo', os.O_RDONLY, dir_fd=proc_fd)
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                while chunk:
+                    chunk = chunk[os.write(write_end, chunk):]
+            code = 0
+        finally:
+            os._exit(code)
+    os.close(write_end)
+    data = b''
+    while True:
+        chunk = os.read(read_end, 65536)
+        if not chunk:
+            break
+        data += chunk
+    os.close(read_end)
+    os.close(proc_fd)
+    os.close(ns_fd)
+    _, status = os.waitpid(child, 0)
+    if status != 0:
+        raise Refused('the mount namespace of process %s cannot be entered or read (status %d); propagation cannot '
+                      'be decided' % (pid, status))
+    return data.decode('utf-8', 'surrogateescape')
+
+
 def other_namespaces():
-    """[(namespace, rows)] of every mount namespace other than this one: the mountinfo of every process in it is read,
-    and the namespace's view is one that is full and holds every mount any of its processes sees (#130 review r3).
-    A namespace without such a view refuses: its propagation cannot be decided."""
+    """[(namespace, mountinfo text)] of every mount namespace other than this one, one read per namespace from its own
+    root (namespace_text)."""
     try:
         own = os.readlink(posixpath.join(PROC, 'self', 'ns', 'mnt'))
     except OSError:
         raise ReadFailed('the own mount namespace cannot be read') from None
-    views = {}
+    found = {}
     for pid in sorted((name for name in os.listdir(PROC) if name.isdigit()), key=int):
         try:
             ns = os.readlink(posixpath.join(PROC, pid, 'ns', 'mnt'))
-            if ns == own:
-                continue
-            with open(posixpath.join(PROC, pid, 'mountinfo'), encoding='utf-8', errors='surrogateescape') as stream:
-                text = stream.read()
         except (FileNotFoundError, ProcessLookupError):
             continue  # the process ended between the listing and the read
         except OSError:
             raise ReadFailed('a mount namespace cannot be read') from None
-        views.setdefault(ns, []).append(mountinfo(text))
-    found = []
-    for ns in sorted(views):
-        seen = set().union(*({row['id'] for row in rows} for rows in views[ns]))
-        full = [rows for rows in views[ns] if full_view(rows) and {row['id'] for row in rows} == seen]
-        if not full:
-            raise Refused('mount namespace %s has no process with a full view of it; propagation cannot be decided'
-                          % ns)
-        found.append((ns, full[0]))
-    return found
+        if ns == own or ns in found:
+            continue
+        text = namespace_text(pid)
+        if text is not None:
+            found[ns] = text
+    return sorted(found.items())
 
 
 def tree_files(path):
@@ -274,7 +317,7 @@ def reached(row, own, everything, by_ns):
     return hits
 
 
-def common(rows, loop_list, bind, devices, present=None, approved=None):
+def common(rows, loop_list, bind, devices, present=None, approved=None, others=None):
     """The rules table and check share; returns the copies in other namespaces (table records them):
     - this namespace's view is full;
     - a mount of the tree outside the path, in this namespace, refuses;
@@ -300,7 +343,10 @@ def common(rows, loop_list, bind, devices, present=None, approved=None):
             if table is None or any(table[key] != loop[key] for key in ('dev', 'back_dev', 'back_ino')):
                 raise Refused('%s is attached to a file in the tree and is not that table device' % loop['name'])
     own = 'this namespace'
-    others = other_namespaces()
+    others = [(ns, mountinfo(text)) for ns, text in (other_namespaces() if others is None else others)]
+    for ns, found in others:
+        if not full_view(found):
+            raise Refused('the view of mount namespace %s from its own root is not a full view' % ns)
     everything = [(own, row) for row in rows] + [(ns, row) for ns, found in others for row in found]
     by_ns = {own: {row['id']: row for row in rows}}
     by_ns.update({ns: {row['id']: row for row in found} for ns, found in others})
@@ -329,7 +375,7 @@ def depth(row):
     return row['target'].count('/')
 
 
-def build_table(count, mountinfo_text, losetup_text):
+def build_table(count, mountinfo_text, losetup_text, others=None):
     rows, loop_list = mountinfo(mountinfo_text), loops(losetup_text)
     by_id = {row['id']: row for row in rows}
     tree = [row for row in rows if under(row['target'], PATH)]
@@ -382,7 +428,7 @@ def build_table(count, mountinfo_text, losetup_text):
         raise Refused('two table devices share a backing file')
     if len(devices) != count:
         raise Refused('%d loop devices, not the %d approved' % (len(devices), count))
-    copies = common(rows, loop_list, bind, devices)
+    copies = common(rows, loop_list, bind, devices, others=others)
     return {'path': PATH, 'bind': bind, 'bind_parent': parent['id'], 'devices': devices, 'copies': copies}
 
 
@@ -410,7 +456,7 @@ def umount(row, what):
     return 'STEP: %s, mount %d' % (what, row['id']), 'NEXT: umount -- %s' % shlex.quote(row['target'])
 
 
-def next_step(table, mountinfo_text, losetup_text):
+def next_step(table, mountinfo_text, losetup_text, others=None):
     """(state lines, STEP line, line to act on) for the live state against the table, or Refused."""
     rows, loop_list = mountinfo(mountinfo_text), loops(losetup_text)
     bind, devices = table['bind'], table['devices']
@@ -423,7 +469,7 @@ def next_step(table, mountinfo_text, losetup_text):
             if known.get(row['id']) != row:
                 raise Refused('mount %d at %s is not the table row of that ID' % (row['id'], row['target']))
             present.add(row['id'])
-    common(rows, loop_list, bind, devices, present, table['copies'])
+    common(rows, loop_list, bind, devices, present, table['copies'], others)
     expected = ('name', 'dev', 'back_dev', 'back_ino', 'autoclear')
     states, release = [], None
     for d in devices:
@@ -460,8 +506,8 @@ def next_step(table, mountinfo_text, losetup_text):
     return states, 'STEP: none left', 'DONE: nothing of the tree is mounted anywhere, no table device attached'
 
 
-def read_live(outdir):
-    """Read mountinfo and the loop list, keep both in a new OUTDIR, and return their texts."""
+def snapshot():
+    """One read of everything: this namespace's mountinfo, the loop list, every other namespace's mountinfo."""
     try:
         with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as stream:
             mount_text = stream.read()
@@ -470,23 +516,38 @@ def read_live(outdir):
         raise ReadFailed('mountinfo or the loop list could not be read') from None
     if done.returncode != 0:
         raise ReadFailed('losetup rc %d' % done.returncode)
-    loop_text = done.stdout.decode('utf-8', 'surrogateescape')
+    return mount_text, done.stdout.decode('utf-8', 'surrogateescape'), other_namespaces()
+
+
+def stable(read):
+    """Two reads one after the other must be identical; a table changing meanwhile is not judged (#130 review r4)."""
+    first, second = read(), read()
+    if first != second:
+        raise Refused('the mount tables or the loop list changed between two reads; read again later')
+    return first
+
+
+def read_live(outdir):
+    """Read everything twice (stable), keep it in a new OUTDIR, and return it."""
+    mount_text, loop_text, others = stable(snapshot)
     try:
         os.mkdir(outdir, 0o700)
     except OSError:
         raise ReadFailed('OUTDIR must be a new directory') from None
-    for name, text in (('mountinfo.txt', mount_text), ('losetup.txt', loop_text)):
+    files = [('mountinfo.txt', mount_text), ('losetup.txt', loop_text)]
+    files += [('ns-%s.txt' % re.sub(r'[^0-9A-Za-z]+', '-', ns).strip('-'), text) for ns, text in others]
+    for name, text in files:
         with open(os.path.join(outdir, name), 'x', encoding='utf-8', errors='surrogateescape') as stream:
             stream.write(text)
-    return mount_text, loop_text
+    return mount_text, loop_text, others
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
         if len(argv) == 3 and argv[0] == 'table' and argv[1].isdigit() and int(argv[1]) > 0:
-            mount_text, loop_text = read_live(argv[2])
-            table = build_table(int(argv[1]), mount_text, loop_text)
+            mount_text, loop_text, others = read_live(argv[2])
+            table = build_table(int(argv[1]), mount_text, loop_text, others)
             data = (json.dumps(table, indent=1, sort_keys=True) + '\n').encode()
             with open(os.path.join(argv[2], 'table.json'), 'xb') as stream:
                 stream.write(data)
@@ -502,8 +563,8 @@ def main(argv=None):
             table = json.loads(data)
             if table.get('path') != PATH:
                 raise Refused('the table is for another path')
-            mount_text, loop_text = read_live(argv[3])
-            states, step, action = next_step(table, mount_text, loop_text)
+            mount_text, loop_text, others = read_live(argv[3])
+            states, step, action = next_step(table, mount_text, loop_text, others)
             for line in states:
                 print(line)
             print(step)

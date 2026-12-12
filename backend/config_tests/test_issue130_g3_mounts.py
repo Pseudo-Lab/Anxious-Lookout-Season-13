@@ -68,10 +68,21 @@ def node(tmp_path, monkeypatch):
         (proc / pid / 'ns').mkdir(parents=True)
         (proc / pid / 'ns' / 'mnt').symlink_to(ns)
     monkeypatch.setattr(g3, 'PROC', str(proc))
+    entered = []
+
+    def namespace_text(pid):
+        """The view from the namespace's own root: `entered` where a test sets one apart from the process's own
+        view, else its mountinfo."""
+        entered.append(pid)
+        for name in ('entered', 'mountinfo'):
+            if (proc / pid / name).exists():
+                return (proc / pid / name).read_text()
+        return None
+    monkeypatch.setattr(g3, 'namespace_text', namespace_text)
 
     def make(**kwargs):
         return Node(path, **kwargs)
-    make.proc = proc
+    make.proc, make.entered = proc, entered
     return make
 
 
@@ -99,7 +110,7 @@ def test_cli_table_writes_the_reads_and_the_table(node, tmp_path, monkeypatch, c
 
     def live(outdir):
         os.mkdir(outdir)
-        return n.mountinfo(), n.losetup()
+        return n.mountinfo(), n.losetup(), None  # None: the other namespaces from the fake /proc
     monkeypatch.setattr(g3, 'read_live', live)
     out = str(tmp_path / 'g3')
     assert g3.main(['table', '4', out]) == 0
@@ -357,7 +368,7 @@ def test_cli_check_prints_states_and_next(node, tmp_path, monkeypatch, capsys):
 
     def live(outdir):
         os.mkdir(outdir)
-        return n.mountinfo(), n.losetup()
+        return n.mountinfo(), n.losetup(), None  # None: the other namespaces from the fake /proc
     monkeypatch.setattr(g3, 'read_live', live)
     assert g3.main(['check', str(path), digest, str(tmp_path / 'c1')]) == 0
     out = capsys.readouterr().out.splitlines()
@@ -558,35 +569,63 @@ def chroot_view(full_text, keep):
 
 
 @pytest.mark.parametrize('chroot_first', [True, False])
-def test_the_full_view_of_a_namespace_decides_whatever_pid_comes_first(node, chroot_first):
+def test_a_process_chrooted_to_a_mount_root_does_not_hide_the_namespace(node, chroot_first):
+    """#130 review r4: a process chrooted to a mount's root shows one row at '/', which looks whole. The tool never
+    uses a process's own view: it enters the namespace, whose root view holds the tmpfs the umount would reach."""
     n = node()
     target = n.devices[1]['target']
     full = slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target])
-    narrow = chroot_view(full, os.path.dirname(g3.PATH))  # no row at '/'; its parent is out of reach
+    one_row = '2001 2000 252:0 %s / rw master:1 - xfs /dev/mapper/ocivolume-root rw\n' % g3.PATH
+    assert g3.full_view(g3.mountinfo(one_row))  # why a process's own view cannot be trusted
     pids = ('11', '12') if chroot_first else ('12', '11')
-    other_ns(node, pids[0], narrow, ns='50')
+    other_ns(node, pids[0], one_row, ns='50')
     other_ns(node, pids[1], full, ns='50')
+    for pid in pids:
+        (node.proc / pid / 'entered').write_text(full)  # setns gives the same view whichever process it came from
+    refuse(n, match='would propagate to mount 2100')
+    assert len([pid for pid in node.entered if pid in pids]) == 1  # one entry per namespace, whichever pid
+
+
+def test_an_ended_process_is_skipped_for_the_next_one_of_its_namespace(node):
+    n = node()
+    target = n.devices[1]['target']
+    other_ns(node, '11', '', ns='50')
+    os.unlink(node.proc / '11' / 'mountinfo')  # namespace_text gives None: the process ended
+    other_ns(node, '12', slave_copies(n, [], extra=['2100 2000 0:77 / %s rw - tmpfs tmpfs rw' % target]), ns='50')
     refuse(n, match='would propagate to mount 2100')
 
 
-def test_a_namespace_seen_only_through_chroot_refuses(node):
+def test_a_namespace_root_view_that_is_not_whole_refuses(node):
     n = node()
-    other_ns(node, '11', chroot_view(slave_copies(n, []), os.path.dirname(g3.PATH)), ns='50')
-    refuse(n, match='no process with a full view')
-
-
-def test_views_that_each_miss_a_mount_refuse(node):
-    n = node()
-    base = slave_copies(n, [])
-    other_ns(node, '11', base + '2200 2000 0:80 / /run/a rw - tmpfs tmpfs rw\n', ns='50')
-    other_ns(node, '12', base + '2201 2000 0:81 / /run/b rw - tmpfs tmpfs rw\n', ns='50')
-    refuse(n, match='no process with a full view')
+    other_ns(node, '11', '2001 2000 252:0 %s /x rw master:1 - xfs /dev/mapper/ocivolume-root rw\n' % g3.PATH)
+    refuse(n, match='from its own root is not a full view')
 
 
 def test_this_namespace_must_be_a_full_view(node):
     n = node()
     n.add(1990, 7777, '0:91', '/', '/stray', 'tmpfs', 'tmpfs', None)  # a second row without a visible parent
     refuse(n, match='not a full view')
+
+
+def test_two_reads_must_agree():
+    """#130 review r4: a snapshot that changes between two reads (two views of one mount disagreeing included) is
+    not judged."""
+    answers = iter([('a', 'l', [('mnt:[1]', 'x')]), ('a', 'l', [('mnt:[1]', 'y')])])
+    with pytest.raises(g3.Refused, match='changed between two reads'):
+        g3.stable(lambda: next(answers))
+    same = ('a', 'l', [('mnt:[1]', 'x')])
+    assert g3.stable(lambda: same) == same
+
+
+def test_the_real_namespace_entry_reads_or_refuses():
+    """The real fork/setns path, on this process's own namespace. Without CAP_SYS_ADMIN (the unit container) setns
+    is refused and so is the read; with it, the view must parse as a whole namespace."""
+    try:
+        text = g3.namespace_text(str(os.getpid()))
+    except g3.Refused as refused:
+        assert 'cannot be entered or read' in str(refused)
+    else:
+        assert g3.full_view(g3.mountinfo(text))
 
 
 def test_copies_are_recorded_in_the_table_and_printed(node):

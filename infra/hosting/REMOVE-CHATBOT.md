@@ -585,7 +585,9 @@ Run them in this order:
        - the `issue16-*` units are gone (④1);
        - the consumer check passes for the path.
        - **If `$W/d4/g3/table/` already exists** (a resumed ④7): go on at 4 with the table and the hash the user approved. With no approval recorded, stop and report.
-         - A new table, for example after a service restart made new copies that `check` refuses, is made only into a new directory (`table-2/`, …), and used only after the user approves its hash. The rules of 2 and 3 apply as written.
+       - **When `check` refuses copies it did not record** (for example a service restarted and made new ones):
+         - **Before any `NEXT` line of 4 has been run:** make a new table into a new directory (`table-2/`, …) and show it to the user as in 3. On approval, record its hash in `approved-2.sha256`, and from then on use `table-2/table.json` with that hash, the pair together, in every `check` and in 5. The old pair is no longer used.
+         - **After any `NEXT` line of 4 has been run:** a new table cannot be made, because `table` refuses a tree that is partly gone. Stop. Report the last `check` output: what is still mounted and attached, and the copies it refused. Wait for the user's decision.
      - **2. The table:** `mkdir -p $W/d4/g3`, then `… issue124_g3_mounts.py table 16 $W/d4/g3/table > $W/d4/g3/table.txt; echo "rc=$?"`, and read `table.txt` whole.
        - The tool makes `table/` and each `check-<NN>/` itself, and refuses one that exists.
        - It writes `table.json` and prints one line per device: device, MAJ:MIN, AUTOCLEAR, backing file (with `device ino`), target, peer group, and the upper and lower mount IDs with their parents.
@@ -610,10 +612,12 @@ Run them in this order:
          - **In another mount namespace,** a mount of the tree only where an umount of a table row reaches it, for example a systemd service's private namespace. The host's umounts then take it along.
            - A copy whose parent receives nothing refuses, whatever its own `master:` tag. It would outlive the host's mounts, hold the files, and keep an AUTOCLEAR device attached.
            - **Every such copy is part of the table** (#130 review r3): namespace, mount ID, parent, target, device, root and tags. The approved hash covers it.
-         - **Each namespace is read whole** (#130 review r3):
-           - `/proc/<pid>/mountinfo` shows only what that process's root reaches, so the tool reads every process.
-           - A namespace counts only through a view that is rooted at `/` (exactly one row without a visible parent) and holds every mount any of its processes shows. A namespace without one refuses: its propagation cannot be decided.
-           - This namespace's own view must be full too.
+         - **Each namespace is read from its own root** (#130 review r3, r4):
+           - `/proc/<pid>/mountinfo` shows only what that process's root reaches. A process chrooted to a mount's root shows one row at `/`, which looks whole. So the tool never uses another process's view.
+           - For each other namespace, a forked child of the tool enters it with `setns(CLONE_NEWNS)`. That sets the child's root to the namespace's root. The child then reads its own mountinfo and exits; nothing else changes.
+           - A namespace that cannot be entered or read, or whose view is not whole (one row without a visible parent, at `/`), refuses: its propagation cannot be decided.
+           - This namespace's own view must be whole too.
+           - **Everything is read twice:** this namespace, the loop list, and every other namespace. The two reads must be identical; a change in between refuses, and `check` is simply run again.
          - **Exactly 16 devices**, G3's count.
        - **A refusal stops ④7 for this path.** That includes a tree with no mount left at all. Report it; deleting it then needs a new user decision.
      - **3. User confirmation, right before 4 (G5):**
@@ -651,7 +655,7 @@ Run them in this order:
        - the timing of those;
        - which other mount namespaces exist on the node;
        - whether the kernel's propagation matches the rule in 2. The tool's rule follows the kernel documentation and `fs/pnode.c`, and is tested with fixtures only;
-       - mounts that no process in a namespace can reach. No `/proc` file shows them, so the tool cannot see them.
+       - entering each namespace with `setns` as root. The unit tests run that path only where it is refused (no `CAP_SYS_ADMIN`); the views themselves come from fixtures.
        - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
      - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
