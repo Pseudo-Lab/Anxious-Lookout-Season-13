@@ -6,8 +6,12 @@ The backing files are real files in tmp_path, so their device and inode come fro
 kernel's umount propagation itself is production-only: both outcomes (the lower entry gone with its upper, or left
 until the bind is gone) are fed in here.
 """
+import hashlib
 import json
 import os
+import shlex
+import shutil
+import subprocess
 
 import pytest
 
@@ -99,7 +103,10 @@ def test_cli_table_writes_the_reads_and_the_table(node, tmp_path, monkeypatch, c
     out = str(tmp_path / 'g3')
     assert g3.main(['table', '4', out]) == 0
     assert json.load(open(os.path.join(out, 'table.json')))['devices'][3]['name'] == '/dev/loop3'
-    assert capsys.readouterr().out.splitlines()[-1] == '4 devices, 8 mount entries under the path plus the self-bind'
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2] == '4 devices, 8 mount entries under the path plus the self-bind'
+    digest = hashlib.sha256(open(os.path.join(out, 'table.json'), 'rb').read()).hexdigest()
+    assert printed[-1] == 'table.json sha256 ' + digest
     assert g3.main(['table', '4', out]) == 2  # OUTDIR must be new: the fake mkdir fails
     assert g3.main(['table', '0', str(tmp_path / 'g4')]) == 2 and g3.main(['bogus']) == 2
 
@@ -229,11 +236,12 @@ def run(n, table):
     return g3.next_step(table, n.mountinfo(), n.losetup())
 
 
-def umount(n, line):
-    """Apply a NEXT umount line to the fake node: the top mount at that target goes."""
-    target = line.split('umount -- ', 1)[1].split('   (')[0].strip("'")
-    mid = int(line.rsplit('mount ', 1)[1].rstrip(')'))
-    assert n.rows[mid].split(' ')[4] == target
+def umount(n, step, action):
+    """Apply a NEXT umount line to the fake node: the mount the STEP line names, at that target, goes."""
+    words = shlex.split(action[len('NEXT: '):])
+    assert action.startswith('NEXT: ') and words[:2] == ['umount', '--'] and len(words) == 3
+    mid = int(step.rsplit('mount ', 1)[1])
+    assert n.rows[mid].split(' ')[4] == words[2]
     del n.rows[mid]
     return mid
 
@@ -251,19 +259,18 @@ def test_the_steps_reach_done_with_either_umount_propagation(node, propagates):
     table = table_of(n)
     steps = []
     for _ in range(20):
-        step, states = run(n, table)
+        states, step, action = run(n, table)
         steps.append(step)
-        if step.startswith('DONE'):
+        if action.startswith('DONE'):
             break
-        assert step.startswith('NEXT: umount -- ')
-        mid = umount(n, step)
+        mid = umount(n, step, action)
         if propagates:  # the propagated copy goes with the upper entry
             for d in n.devices:
                 if d['upper'] == mid:
                     del n.rows[d['lower']]
         detach_if_free(n)
-    assert steps[-1].startswith('DONE')
-    kinds = [step.split('(')[1].split(' mount')[0].rstrip(',') for step in steps[:-1]]
+    assert steps[-1] == 'STEP: none left'
+    kinds = [step[len('STEP: '):].split(',')[0] for step in steps[:-1]]
     if propagates:
         assert kinds == ['upper'] * 4 + ['self-bind']
     else:
@@ -276,8 +283,8 @@ def test_autoclear_1_still_attached_says_wait(node):
     table = table_of(n)
     d = n.devices[0]
     del n.rows[d['upper']], n.rows[d['lower']]
-    step, _ = run(n, table)
-    assert step.startswith('NEXT: wait for /dev/loop0 (AUTOCLEAR 1')
+    _, step, action = run(n, table)
+    assert action.startswith('WAIT: /dev/loop0 is still attached') and 'AUTOCLEAR 1' in step
 
 
 def test_autoclear_0_gets_losetup_d_after_its_last_mount(node):
@@ -285,9 +292,9 @@ def test_autoclear_0_gets_losetup_d_after_its_last_mount(node):
     table = table_of(n)
     d = n.devices[0]
     del n.rows[d['upper']]
-    assert run(n, table)[0].startswith('NEXT: umount -- ')  # the lower is still mounted: no detach yet
+    assert run(n, table)[2].startswith('NEXT: umount -- ')  # the lower is still mounted: no detach yet
     del n.rows[d['lower']]
-    assert run(n, table)[0] == 'NEXT: losetup -d /dev/loop0'
+    assert run(n, table)[2] == 'NEXT: losetup -d /dev/loop0'
 
 
 def check_refuses(n, table):
@@ -345,16 +352,104 @@ def test_cli_check_prints_states_and_next(node, tmp_path, monkeypatch, capsys):
     n = node()
     path = tmp_path / 'table.json'
     path.write_text(json.dumps(table_of(n)))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
 
     def live(outdir):
         os.mkdir(outdir)
         return n.mountinfo(), n.losetup()
     monkeypatch.setattr(g3, 'read_live', live)
-    assert g3.main(['check', str(path), str(tmp_path / 'c1')]) == 0
+    assert g3.main(['check', str(path), digest, str(tmp_path / 'c1')]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == '/dev/loop0 upper mounted lower mounted attached' and out[-2] == 'self-bind mounted'
-    assert out[-1] == 'NEXT: umount -- %s   (upper mount 1001)' % os.path.join(g3.PATH, 'u0', 'control')
+    assert out[0] == '/dev/loop0 upper mounted lower mounted attached' and out[-3] == 'self-bind mounted'
+    assert out[-2:] == ['STEP: upper, mount 1001', 'NEXT: umount -- %s' % os.path.join(g3.PATH, 'u0', 'control')]
+    assert g3.main(['check', str(path), '0' * 64, str(tmp_path / 'c2')]) == 1  # not the approved table
+    assert 'not the approved one' in capsys.readouterr().out
+    assert g3.main(['check', str(path), digest[:63], str(tmp_path / 'c3')]) == 2
     other = json.loads(path.read_text())
     other['path'] = '/elsewhere'
     path.write_text(json.dumps(other))
-    assert g3.main(['check', str(path), str(tmp_path / 'c2')]) == 1
+    assert g3.main(['check', str(path), hashlib.sha256(path.read_bytes()).hexdigest(), str(tmp_path / 'c4')]) == 1
+
+
+# --- #130 review: other views of the tree, hard links, a runnable NEXT line ---------------------------------------
+
+def other_ns(node, pid, text):
+    (node.proc / pid / 'ns').mkdir(parents=True)
+    (node.proc / pid / 'ns' / 'mnt').symlink_to('mnt:[%s]' % pid)
+    (node.proc / pid / 'mountinfo').write_text(text)
+
+
+@pytest.mark.parametrize('root', ['', '/u0', '/u0/native'])
+def test_an_alias_of_the_tree_refuses_the_table(node, root):
+    n = node()
+    n.add(1800, ROOT_ID, '252:0', g3.PATH + root, '/mnt/alias', 'xfs', '/dev/mapper/ocivolume-root', 'shared:40')
+    refuse(n)
+
+
+@pytest.mark.parametrize('root', ['/', '/srv/data', '/var/lib/anxious-lookout', '/var/lib/anxious-lookout/user-runners2'])
+def test_other_views_of_the_same_filesystem_outside_the_tree_are_fine(node, root):
+    n = node()
+    n.add(1800, ROOT_ID, '252:0', root, '/srv', 'xfs', '/dev/mapper/ocivolume-root', 'shared:41')
+    n.add(1801, ROOT_ID, '253:1', g3.PATH, '/data', 'xfs', '/dev/mapper/other', None)  # another filesystem
+    assert len(table_of(n)['devices']) == 4
+
+
+def test_an_alias_left_when_the_rest_is_gone_refuses_instead_of_done(node):
+    n = node()
+    table = table_of(n)
+    for d in n.devices:
+        del n.rows[d['upper']], n.rows[d['lower']]
+        del n.loops[d['name']]
+    del n.rows[BIND_ID]
+    assert run(n, table)[2].startswith('DONE')
+    n.add(1800, ROOT_ID, '252:0', g3.PATH + '/u1', '/mnt/alias', 'xfs', '/dev/mapper/ocivolume-root', None)
+    check_refuses(n, table)
+
+
+def test_an_alias_in_another_namespace_refuses(node):
+    n = node()
+    other_ns(node, '9', '3000 2999 252:0 %s /host-runners rw - xfs /dev/mapper/ocivolume-root rw\n' % g3.PATH)
+    refuse(n)
+
+
+def slave_copies(n, rows):
+    """Another namespace's propagation copies (master:N) of the given host rows, as a systemd private namespace."""
+    lines = ['2000 1999 252:0 / / rw master:1 - xfs /dev/mapper/ocivolume-root rw']
+    for i, mid in enumerate(rows):
+        f = n.rows[mid].split(' ')
+        peer = [t for t in f[6:f.index('-')] if t.startswith('shared:')][0]
+        lines.append(' '.join([str(2001 + i), '2000'] + f[2:6] + ['master:' + peer.split(':')[1], '-'] + f[f.index('-') + 1:]))
+    return '\n'.join(lines) + '\n'
+
+
+def test_propagation_copies_in_another_namespace_are_fine_until_their_row_goes(node):
+    n = node()
+    copies = [BIND_ID] + [d[side] for d in n.devices for side in ('upper', 'lower')]
+    other_ns(node, '9', slave_copies(n, copies))
+    table = table_of(n)
+    assert run(n, table)[2].startswith('NEXT: umount -- ')
+    del n.rows[n.devices[0]['upper']], n.rows[n.devices[0]['lower']]  # the host's umount went, the copy stayed
+    check_refuses(n, table)
+
+
+def test_a_copy_without_the_right_master_refuses(node):
+    n = node()
+    text = slave_copies(n, [n.devices[0]['upper']]).replace('master:500', 'master:501')
+    other_ns(node, '9', text)
+    refuse(n)
+
+
+def test_hard_linked_backing_files_refuse(node):
+    n = node()
+    os.mkdir(os.path.join(g3.PATH, 'u9'))  # a second name for loop0's backing; every device still has its file
+    os.link(os.path.join(g3.PATH, 'u0', 'control.ext4'), os.path.join(g3.PATH, 'u9', 'control.ext4'))
+    refuse(n)
+
+
+@pytest.mark.parametrize('target', ['/var/lib/anxious-lookout/user-runners/u 1/native', "/x/it's/(a)", '/x/$(id)/;'])
+def test_next_is_one_runnable_command(target):
+    step, action = g3.umount({'id': 7, 'target': target}, 'upper')
+    command = action[len('NEXT: '):]
+    assert step == 'STEP: upper, mount 7' and shlex.split(command) == ['umount', '--', target]
+    if shutil.which('bash'):
+        assert subprocess.run(['bash', '-n', '-c', command]).returncode == 0

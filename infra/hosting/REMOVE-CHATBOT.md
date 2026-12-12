@@ -562,10 +562,10 @@ Run them in this order:
      - **the consumer check**, as ⓪3's overlap check:
        - no PV's `hostPath`/`local` path and no Pod's direct `hostPath`, in any namespace, equals the path, lies inside it or contains it;
        - compared on literal and on canonical paths, both ways.
-   - **A path with no mount at or under it** (the mount table filtered to it is empty):
+   - **A path with no mount at or under it** (the mount table filtered to it is empty), **except `/var/lib/anxious-lookout/user-runners`**:
      - `realpath -e` equals the literal path, and the consumer check passes;
      - then `rm -rf --one-file-system -- <path>`, as root.
-   - **A path with a mount** is removed only by the G3 procedure below. Any other mounted path stops.
+   - **`/var/lib/anxious-lookout/user-runners` always goes by G5 below, whatever the mount table shows now** (#130 review). Its loop devices can be attached with no mount, and `findmnt` would not show them. Any other mounted path stops.
    - **`/var/lib/anxious-lookout/user-runners` (production decisions G3**, 2026-12-11, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7610208867)**, and G5**, 2026-12-12, [#124 comment](https://github.com/Pseudo-Lab/Anxious-Lookout-Season-13/issues/124#issuecomment-7644883209)**; procedure #130):**
      - **The production shape:**
        - The path is bind-mounted onto itself (`shared:1`).
@@ -579,50 +579,68 @@ Run them in this order:
        - `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR`;
        - the mountinfo of every other mount namespace.
        - rc 0 is a pass, rc 1 a refusal with its reason, rc 2 a failed read. Anything but 0 stops.
+       - **"Of the tree"** means a mount of a table loop device, or a mount of the self-bind's filesystem (same MAJ:MIN) whose root is the self-bind's root or lies under it: another view of the same files.
      - **1. Preconditions, read now:**
        - ④3 and ④4 have finished;
        - the `issue16-*` units are gone (④1);
        - the consumer check passes for the path.
-     - **2. The table:** `mkdir -p $W/d4/g3`, then `… issue124_g3_mounts.py table 16 $W/d4/g3/table` (the tool makes `table/` and each `check-<NN>/` itself and refuses one that exists). It writes `table.json` and prints one line per device: device, MAJ:MIN, AUTOCLEAR, backing file (with `device ino`), target, peer group, and the upper and lower mount IDs with their parents. It refuses unless all of these hold:
-       - **The self-bind:** exactly one mount at the path, a bind of its parent's own filesystem onto the same place.
-       - **Each device:**
-         - exactly one upper and one lower mount, with the same target and one peer group;
-         - ext4, mounted whole (root `/`);
-         - nothing mounted under them.
-       - **Nothing else at or under the path.**
-       - **Backing:** each device is in the loop list, and its backing is exactly one regular file `<path>/<id>/{control,native}.ext4` by device and inode. No other loop device has one of those backings.
-       - **No mount of those devices** outside the path, or in any other mount namespace. A mount in another namespace would keep an AUTOCLEAR device attached.
-       - **Exactly 16 devices**, G3's count.
+       - **If `$W/d4/g3/table/` already exists** (a resumed ④7): never make a new table. Go on at 4 with the table and the hash the user approved. With no approval recorded, stop and report.
+     - **2. The table:** `mkdir -p $W/d4/g3`, then `… issue124_g3_mounts.py table 16 $W/d4/g3/table > $W/d4/g3/table.txt; echo "rc=$?"`, and read `table.txt` whole.
+       - The tool makes `table/` and each `check-<NN>/` itself, and refuses one that exists.
+       - It writes `table.json` and prints one line per device: device, MAJ:MIN, AUTOCLEAR, backing file (with `device ino`), target, peer group, and the upper and lower mount IDs with their parents.
+       - Its last line is `table.json sha256 <hash>`.
+       - It refuses unless all of these hold:
+         - **The self-bind:** exactly one mount at the path, a bind of its parent's own filesystem onto the same place.
+         - **Each device:**
+           - exactly one upper and one lower mount, with the same target and one peer group;
+           - ext4, mounted whole (root `/`);
+           - nothing mounted under them.
+         - **Nothing else at or under the path.**
+         - **Backing:**
+           - each device is in the loop list, and its backing is exactly one regular file `<path>/<id>/{control,native}.ext4`, matched by device and inode;
+           - no two candidate files are the same file (a hard link);
+           - no other loop device has one of those backings.
+         - **Nothing of the tree outside the path** in this namespace. A bind of the tree or a subdirectory elsewhere would still show the files `rm` removes. Other views of the same filesystem whose root lies outside the tree are fine.
+         - **In another mount namespace, only propagation copies:**
+           - a copy of a table row with the same target, MAJ:MIN and root, marked `master:N` where the row is `shared:N`;
+           - for example a systemd service's private namespace;
+           - the host's umount takes such a copy with it. Anything else of the tree there refuses, since it would hold the files, or keep an AUTOCLEAR device attached.
+         - **Exactly 16 devices**, G3's count.
+       - **A refusal stops ④7 for this path.** That includes a tree with no mount left at all. Report it; deleting it then needs a new user decision.
      - **3. User confirmation, right before 4 (G5):**
-       - Show the user the printed table and `sha256sum $W/d4/g3/table/table.json`.
+       - Show the user the printed table, including its last line, the sha256.
        - G5 approved "delete after the fix is merged", but this table's shape differs from what G3 approved. Go on only on the user's answer to this table.
-     - **4. One step at a time.** Before every step, `… issue124_g3_mounts.py check $W/d4/g3/table/table.json $W/d4/g3/check-<NN>` with `NN` = 01, 02, …. It compares the live state with the table:
-       - every mount at or under the path is a table row with the same fields;
-       - a lower mount is gone only after its upper;
-       - the self-bind is gone only after every upper;
-       - a table device is attached, with the same fields, while any of its mounts is there;
-       - the outside-the-path and other-namespace rules of 2.
-       - It prints each device's state and exactly one `NEXT:` line. Run exactly that line, and nothing else, then check again:
-         - `NEXT: umount -- <target>   (upper mount <id>)`: the uppers go first, deepest first.
-         - `NEXT: umount -- <path>   (self-bind, mount <id>)`: once no upper is left.
-           - A lower mount cannot be named while the bind covers it, so the bind goes before the lowers. This is not the order "upper, lower, bind" the issue first suggested.
-         - `NEXT: umount -- <target>   (lower mount <id>)`: the lowers, now reachable.
-         - `NEXT: losetup -d <device>`: an AUTOCLEAR 0 device, once all its mounts are gone. This is G3's rule; production has no AUTOCLEAR 0 device.
-         - `NEXT: wait for <device> (AUTOCLEAR 1 …)`: all its mounts are gone but it is still attached. Check again after 5 s. If it says the same 3 times in a row for the same device, stop and report: something else holds it.
-         - `DONE`: nothing is mounted at or under the path, and no table device is attached.
+       - Record the hash the user approved, taken from the tool's output and never typed: `awk 'END {print $3}' $W/d4/g3/table.txt > $W/d4/g3/approved.sha256`. It must equal the first field of `sha256sum $W/d4/g3/table/table.json` and the value the user saw.
+     - **4. One step at a time.** Before every step:
+       - run `H=$(cat $W/d4/g3/approved.sha256)`, then `… issue124_g3_mounts.py check $W/d4/g3/table/table.json "$H" $W/d4/g3/check-<NN> > $W/d4/g3/check-<NN>.txt` with `NN` = 01, 02, …;
+       - the tool refuses a table whose sha256 is not `H`.
+       - It compares the live state with the table:
+         - every mount at or under the path is a table row with the same fields;
+         - a lower mount is gone only after its upper;
+         - the self-bind is gone only after every upper;
+         - a table device is attached, with the same fields, while any of its mounts is there;
+         - the outside-the-path and other-namespace rules of 2. A copy in another namespace must be gone once its host row is gone.
+       - It prints each device's state, then a `STEP:` line that says what comes next (for the record), and last one line to act on. Act only on that last line, then check again:
+         - **`NEXT: <command>`:** everything after `NEXT: ` is one shell command. Run exactly it, and nothing else. In order:
+           1. `umount -- <target>`: the upper mounts, deepest first.
+           2. `umount -- <path>`: the self-bind, once no upper is left. A lower mount cannot be named while the bind covers it, so the bind goes before the lowers. This is not the order "upper, lower, bind" the issue first suggested.
+           3. `umount -- <target>`: the lower mounts, now reachable.
+           4. `losetup -d <device>`: an AUTOCLEAR 0 device, once all its mounts are gone. This is G3's rule; production has no AUTOCLEAR 0 device.
+         - **`WAIT: <device> …`:** all its mounts are gone but it is still attached (AUTOCLEAR 1). Run nothing; check again after 5 s. If it says the same 3 times in a row for the same device, stop and report: something else holds it.
+         - **`DONE: …`:** nothing of the tree is mounted anywhere, and no table device is attached.
        - **The kernel decides one thing here.** Umount propagation may take a lower mount away together with its upper (the two are peers). Then `check` shows it gone, and no lower step follows. If not, the lowers are unmounted after the bind. Both are allowed; any other change stops.
        - At most 16 × 2 + 1 umounts, plus the waits. More `NEXT` lines than that stop.
-     - **5. Remove:** only after `DONE`, read again:
-       - the mount table filtered to the path is empty;
-       - the consumer check passes;
-       - `realpath -e` equals the literal path.
-       - Then `rm -rf --one-file-system -- /var/lib/anxious-lookout/user-runners`. The backing files lie inside the path and go with it.
+     - **5. Remove**, after the consumer check has passed once more:
+       - one command, so nothing runs in between: the final `check` and its rc, its last line starting with `DONE: `, `realpath -e` equal to the literal path, then `rm -rf --one-file-system -- /var/lib/anxious-lookout/user-runners`.
+       - For example (NN the next number): `P=/var/lib/anxious-lookout/user-runners; H=$(cat $W/d4/g3/approved.sha256); python3 -I -B backend/ops/issue124_g3_mounts.py check $W/d4/g3/table/table.json "$H" $W/d4/g3/check-NN > $W/d4/g3/check-NN.txt && tail -n 1 $W/d4/g3/check-NN.txt | grep -q '^DONE: ' && [ "$(realpath -e -- "$P")" = "$P" ] && rm -rf --one-file-system -- "$P"; echo "rc=$?"`
+       - The backing files lie inside the path and go with it.
      - **Production only:**
        - the real propagation;
        - what an umount takes with it;
        - the AUTOCLEAR release;
-       - the timing of those.
-       - The unit tests feed the tool production's shape and both propagation outcomes; they do not mount anything.
+       - the timing of those;
+       - which other mount namespaces exist on the node.
+       - The unit tests feed the tool production's shape, both propagation outcomes, aliases and copies in another namespace; they do not mount anything.
      - Nothing is copied (D6). Any step that fails or reads differently stops. Report what is still mounted or attached; do not adapt the step on the node.
 8. Chatbot keys left in ConfigMap `hosting-config` (names from ⓪): remove the keys. The api no longer reads them; the values are recorded in `$W/live`.
 9. ✗ A storage driver installed for the runner (OpenEBS LVM: namespace `openebs`, its StorageClasses and CRDs), **only if**, read again after items 3–4:

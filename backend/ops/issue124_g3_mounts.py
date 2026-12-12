@@ -2,8 +2,8 @@
 /var/lib/anxious-lookout/user-runners, read from mountinfo, and the next single step that removes them.
 Run as root on the node, standard library only:
 
-    python3 -I -B backend/ops/issue124_g3_mounts.py table COUNT OUTDIR     # the table, for the user's approval
-    python3 -I -B backend/ops/issue124_g3_mounts.py check TABLE OUTDIR     # right before every step
+    python3 -I -B backend/ops/issue124_g3_mounts.py table COUNT OUTDIR             # the table, for the user
+    python3 -I -B backend/ops/issue124_g3_mounts.py check TABLE SHA256 OUTDIR      # right before every step
 
 Both read the live state themselves (/proc/self/mountinfo; `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,
 BACK-INO,AUTOCLEAR`; the mountinfo of every other mount namespace under /proc) and keep each raw read in OUTDIR, a
@@ -15,6 +15,9 @@ self-bind's parent, hidden by the bind, in the same peer group. `losetup` prints
 that attached the device, so a backing file is matched by BACK-MAJ:MIN and BACK-INO against
 <path>/<id>/{control,native}.ext4 on the host, never by name.
 
+A mount "of the tree" is a mount of a table loop device, or a mount of the self-bind's filesystem (same MAJ:MIN)
+whose root is the self-bind's root or lies under it: another view of the same files (#130 review).
+
 table: refuses (rc 1) unless the tree is exactly that shape:
   - one mount at the path itself: a bind of the parent mount's own filesystem at the same place (same MAJ:MIN,
     root = the parent's root joined with the path);
@@ -22,21 +25,31 @@ table: refuses (rc 1) unless the tree is exactly that shape:
     under the self-bind's parent ("lower"); each device has exactly one upper and one lower at the same target, both
     in one peer group (shared:N); no mount under a loop mount;
   - each of those devices is in the loop list with its MAJ:MIN, and its backing (BACK-MAJ:MIN, BACK-INO) is exactly
-    one regular file <path>/<id>/{control,native}.ext4; no other loop device has one of those backings;
-  - no mount of those devices outside the path, and none in any other mount namespace;
+    one regular file <path>/<id>/{control,native}.ext4, and no two candidate files share a device and inode (a hard
+    link would make the backing ambiguous); no other loop device has one of those backings;
+  - outside the path, no mount of the tree in this namespace;
+  - in another mount namespace, a mount of the tree only as a propagation copy of a table row: same target, MAJ:MIN
+    and root, and `master:N` where the row is `shared:N` (a slave copy, such as a systemd service's private
+    namespace, that the host's umount takes with it);
   - COUNT devices.
-  It writes OUTDIR/table.json and prints the table.
-check: compares the live state with table.json and prints one NEXT line, or refuses (rc 1):
+  It writes OUTDIR/table.json, prints the table, and last its sha256: the value the user approves.
+check: refuses (rc 1) unless TABLE's sha256 is SHA256, the approved one. It then compares the live state with the
+  table, and prints each device's state, one STEP line (what the step is) and one line to act on, or refuses:
   - every mount at or under the path is a table row with the same fields (mount IDs are never reused silently);
   - a lower entry is gone only after its upper; the self-bind is gone only after every upper;
   - a table device is attached with the same fields while any of its rows is present;
-  - the same outside-the-path and other-namespace rules as table.
-  NEXT, in this order: a device whose rows are all gone but which is still attached (AUTOCLEAR 0: `losetup -d`;
-  AUTOCLEAR 1: wait, the kernel detaches it), an upper entry (deepest first), the self-bind, a lower entry (only
-  reachable once the bind is gone), else DONE: nothing is mounted at or under the path and no table device is
-  attached. Whether the kernel's umount propagation takes a lower entry with its upper is seen here, not assumed.
+  - the outside-the-path and other-namespace rules of table, and a copy in another namespace is gone with its row.
+  The line to act on, in this order:
+  - a device whose rows are all gone but which is still attached: `NEXT: losetup -d <device>` for AUTOCLEAR 0, or
+    `WAIT: <device> …` for AUTOCLEAR 1 (the kernel detaches it; read again);
+  - `NEXT: umount -- <target>` for an upper entry (deepest first), the self-bind, then a lower entry (only reachable
+    once the bind is gone);
+  - else `DONE: …`: nothing of the tree is mounted anywhere and no table device is attached.
+  Everything after `NEXT: ` is one shell command, run as printed. Whether the kernel's umount propagation takes a
+  lower entry with its upper is seen here, not assumed.
 rc: 0 table made / state as allowed; 1 refused (the reason is printed); 2 usage or a failed read.
 """
+import hashlib
 import json
 import os
 import posixpath
@@ -52,6 +65,7 @@ LOSETUP = ['losetup', '-l', '-n', '-r', '-O', 'NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-IN
 LOOP_NAME = re.compile(r'/dev/loop[0-9]+')
 DEV = re.compile(r'[0-9]+:[0-9]+')
 ESCAPE = re.compile(r'\\([0-7]{3})')
+SHA256 = re.compile(r'[0-9a-f]{64}')
 
 
 class Refused(Exception):
@@ -67,7 +81,7 @@ def unescape(field):
 
 
 def mountinfo(text):
-    """Rows of a mountinfo text: id, parent, dev, root, target, peer, fstype, source."""
+    """Rows of a mountinfo text: id, parent, dev, root, target, peer, master, fstype, source."""
     rows = []
     for line in text.splitlines():
         fields = line.split(' ')
@@ -76,9 +90,12 @@ def mountinfo(text):
         cut = fields.index('-', 6)
         if len(fields) < cut + 3 or not fields[0].isdigit() or not fields[1].isdigit() or not DEV.fullmatch(fields[2]):
             raise ReadFailed('a mountinfo line is malformed')
-        shared = [tag for tag in fields[6:cut] if tag.startswith('shared:')]
+        tags = fields[6:cut]
+        shared = [tag for tag in tags if tag.startswith('shared:')]
+        master = [tag for tag in tags if tag.startswith('master:')]
         rows.append({'id': int(fields[0]), 'parent': int(fields[1]), 'dev': fields[2], 'root': unescape(fields[3]),
                      'target': unescape(fields[4]), 'peer': shared[0] if len(shared) == 1 else None,
+                     'master': master[0] if len(master) == 1 else None,
                      'fstype': fields[cut + 1], 'source': unescape(fields[cut + 2])})
     if len({row['id'] for row in rows}) != len(rows):
         raise ReadFailed('mountinfo repeats a mount ID')
@@ -100,7 +117,7 @@ def loops(text):
 
 
 def under(target, path, strict=False):
-    return (not strict and target == path) or target.startswith(path + '/')
+    return (not strict and target == path) or target.startswith(path.rstrip('/') + '/')
 
 
 def backings(path):
@@ -123,12 +140,15 @@ def backings(path):
                 raise ReadFailed('a backing file cannot be read') from None
             if (st.st_mode & 0o170000) != 0o100000:
                 raise Refused('%s is not a regular file' % file)
-            found[('%d:%d' % (os.major(st.st_dev), os.minor(st.st_dev)), st.st_ino)] = file
+            key = ('%d:%d' % (os.major(st.st_dev), os.minor(st.st_dev)), st.st_ino)
+            if key in found:  # #130 review: a hard link would make the backing path ambiguous
+                raise Refused('%s and %s are the same file (device and inode)' % (found[key], file))
+            found[key] = file
     return found
 
 
-def other_namespaces(devs):
-    """[(namespace, target, dev)] of mounts of these devices in any mount namespace other than this one."""
+def other_namespaces(related):
+    """[(namespace, row)] of the mounts in any mount namespace other than this one for which related(row) holds."""
     try:
         own = os.readlink(posixpath.join(PROC, 'self', 'ns', 'mnt'))
     except OSError:
@@ -146,21 +166,32 @@ def other_namespaces(devs):
         except OSError:
             raise ReadFailed('a mount namespace cannot be read') from None
         seen.add(ns)
-        hits += [(ns, row['target'], row['dev']) for row in mountinfo(text) if row['dev'] in devs]
+        hits += [(ns, row) for row in mountinfo(text) if related(row)]
     return hits
 
 
-def common(rows, loop_list, devs, names, backs):
-    """The rules table and check share: no mount of a table device outside the path, none in another namespace,
-    and no other loop device on one of the table's backing files."""
-    outside = [row['target'] for row in rows if (row['dev'] in devs or row['source'] in names)
-               and not under(row['target'], PATH)]
+def common(rows, loop_list, bind, devices, present=None):
+    """The rules table and check share. A mount of the tree outside the path, in this namespace, refuses. In another
+    namespace it may only be a propagation copy of a table row, and (in check) only while that row is present. No
+    other loop device may sit on one of the table's backing files."""
+    devs, names = {d['dev'] for d in devices}, {d['name'] for d in devices}
+
+    def related(row):
+        return row['dev'] in devs or row['source'] in names \
+            or (row['dev'] == bind['dev'] and under(row['root'], bind['root']))
+    outside = sorted(row['target'] for row in rows if related(row) and not under(row['target'], PATH))
     if outside:
-        raise Refused('a table device is also mounted outside the path: %s' % ', '.join(sorted(outside)))
-    elsewhere = other_namespaces(devs)
-    if elsewhere:
-        raise Refused('a table device is mounted in another mount namespace: %d mounts in %d namespaces'
-                      % (len(elsewhere), len({hit[0] for hit in elsewhere})))
+        raise Refused('the tree is also mounted outside the path: %s' % ', '.join(outside))
+    table_rows = [bind] + [d[side] for d in devices for side in ('upper', 'lower')]
+    for ns, row in other_namespaces(related):
+        copies = [t for t in table_rows if (t['target'], t['dev'], t['root']) == (row['target'], row['dev'], row['root'])
+                  and t['peer'] and row['master'] == 'master:' + t['peer'].split(':', 1)[1]]
+        if not copies:
+            raise Refused('the tree is mounted in another mount namespace (%s at %s), not as a propagation copy'
+                          % (ns, row['target']))
+        if present is not None and not any(t['id'] in present for t in copies):
+            raise Refused('a copy in another mount namespace (%s at %s) outlived its row' % (ns, row['target']))
+    backs = {(d['back_dev'], d['back_ino']) for d in devices}
     again = [loop['name'] for loop in loop_list.values()
              if loop['name'] not in names and (loop['back_dev'], loop['back_ino']) in backs]
     if again:
@@ -224,7 +255,7 @@ def build_table(count, mountinfo_text, losetup_text):
         raise Refused('two table devices share a backing file')
     if len(devices) != count:
         raise Refused('%d loop devices, not the %d approved' % (len(devices), count))
-    common(rows, loop_list, {d['dev'] for d in devices}, {d['name'] for d in devices}, set(used))
+    common(rows, loop_list, bind, devices)
     return {'path': PATH, 'bind': bind, 'bind_parent': parent['id'], 'devices': devices}
 
 
@@ -241,8 +272,12 @@ def table_lines(table):
                                                                              2 * len(table['devices']))
 
 
+def umount(row, what):
+    return 'STEP: %s, mount %d' % (what, row['id']), 'NEXT: umount -- %s' % shlex.quote(row['target'])
+
+
 def next_step(table, mountinfo_text, losetup_text):
-    """(NEXT line, state lines) for the live state against the table, or Refused."""
+    """(state lines, STEP line, line to act on) for the live state against the table, or Refused."""
     rows, loop_list = mountinfo(mountinfo_text), loops(losetup_text)
     bind, devices = table['bind'], table['devices']
     known = {bind['id']: bind}
@@ -254,8 +289,7 @@ def next_step(table, mountinfo_text, losetup_text):
             if known.get(row['id']) != row:
                 raise Refused('mount %d at %s is not the table row of that ID' % (row['id'], row['target']))
             present.add(row['id'])
-    common(rows, loop_list, {d['dev'] for d in devices}, {d['name'] for d in devices},
-           {(d['back_dev'], d['back_ino']) for d in devices})
+    common(rows, loop_list, bind, devices, present)
     expected = ('name', 'dev', 'back_dev', 'back_ino', 'autoclear')
     states, release = [], None
     for d in devices:
@@ -263,9 +297,7 @@ def next_step(table, mountinfo_text, losetup_text):
         attached = loop_list.get(d['name'])
         if attached is not None and any(attached[key] != d[key] for key in expected):
             raise Refused('%s is attached with other fields than the table' % d['name'])
-        if low and not up:
-            pass  # the upper went first and umount did not propagate to the lower
-        elif up and not low:
+        if up and not low:
             raise Refused('the lower mount of %s is gone while its upper is still there' % d['name'])
         if (up or low) and attached is None:
             raise Refused('%s is detached while still mounted' % d['name'])
@@ -274,18 +306,22 @@ def next_step(table, mountinfo_text, losetup_text):
         states.append('%s upper %s lower %s %s' % (d['name'], 'mounted' if up else 'gone', 'mounted' if low else 'gone',
                                                   'attached' if attached else 'detached'))
         if not up and not low and attached is not None and release is None:
-            release = ('NEXT: losetup -d %s' % d['name'] if d['autoclear'] == 0 else
-                       'NEXT: wait for %s (AUTOCLEAR 1, every mount gone, the kernel detaches it)' % d['name'])
+            release = (('STEP: release %s (AUTOCLEAR 0, every mount gone)' % d['name'],
+                        'NEXT: losetup -d %s' % d['name']) if d['autoclear'] == 0 else
+                       ('STEP: %s has every mount gone and AUTOCLEAR 1' % d['name'],
+                        'WAIT: %s is still attached; the kernel detaches it. Read again' % d['name']))
     states.append('self-bind %s' % ('mounted' if bind['id'] in present else 'gone'))
     if release:
-        return release, states
-    for side in ('upper', 'lower'):
-        if side == 'lower' and bind['id'] in present:
-            return 'NEXT: umount -- %s   (self-bind, mount %d)' % (shlex.quote(PATH), bind['id']), states
-        left = sorted((d[side] for d in devices if d[side]['id'] in present), key=lambda r: (-depth(r), r['target']))
-        if left:
-            return 'NEXT: umount -- %s   (%s mount %d)' % (shlex.quote(left[0]['target']), side, left[0]['id']), states
-    return 'DONE: nothing mounted at or under %s, no table device attached' % PATH, states
+        return (states,) + release
+    uppers = sorted((d['upper'] for d in devices if d['upper']['id'] in present), key=lambda r: (-depth(r), r['target']))
+    if uppers:
+        return (states,) + umount(uppers[0], 'upper')
+    if bind['id'] in present:
+        return (states,) + umount(bind, 'self-bind')
+    lowers = sorted((d['lower'] for d in devices if d['lower']['id'] in present), key=lambda r: (-depth(r), r['target']))
+    if lowers:
+        return (states,) + umount(lowers[0], 'lower')
+    return states, 'STEP: none left', 'DONE: nothing of the tree is mounted anywhere, no table device attached'
 
 
 def read_live(outdir):
@@ -315,22 +351,27 @@ def main(argv=None):
         if len(argv) == 3 and argv[0] == 'table' and argv[1].isdigit() and int(argv[1]) > 0:
             mount_text, loop_text = read_live(argv[2])
             table = build_table(int(argv[1]), mount_text, loop_text)
-            with open(os.path.join(argv[2], 'table.json'), 'x', encoding='utf-8') as stream:
-                json.dump(table, stream, indent=1, sort_keys=True)
-                stream.write('\n')
+            data = (json.dumps(table, indent=1, sort_keys=True) + '\n').encode()
+            with open(os.path.join(argv[2], 'table.json'), 'xb') as stream:
+                stream.write(data)
             for line in table_lines(table):
                 print(line)
+            print('table.json sha256 %s' % hashlib.sha256(data).hexdigest())
             return 0
-        if len(argv) == 3 and argv[0] == 'check':
-            with open(argv[1], encoding='utf-8') as stream:
-                table = json.load(stream)
+        if len(argv) == 4 and argv[0] == 'check' and SHA256.fullmatch(argv[2]):
+            with open(argv[1], 'rb') as stream:
+                data = stream.read()
+            if hashlib.sha256(data).hexdigest() != argv[2]:
+                raise Refused('the table is not the approved one (sha256 differs)')
+            table = json.loads(data)
             if table.get('path') != PATH:
                 raise Refused('the table is for another path')
-            mount_text, loop_text = read_live(argv[2])
-            step, states = next_step(table, mount_text, loop_text)
+            mount_text, loop_text = read_live(argv[3])
+            states, step, action = next_step(table, mount_text, loop_text)
             for line in states:
                 print(line)
             print(step)
+            print(action)
             return 0
     except Refused as refused:
         print('REFUSED: %s' % refused)
@@ -338,7 +379,7 @@ def main(argv=None):
     except (ReadFailed, OSError, ValueError, KeyError, TypeError) as failed:
         print('FAILED: %s' % (failed if isinstance(failed, ReadFailed) else 'a read failed or the table is malformed'))
         return 2
-    print('usage: table COUNT OUTDIR | check TABLE OUTDIR')
+    print('usage: table COUNT OUTDIR | check TABLE SHA256 OUTDIR')
     return 2
 
 
