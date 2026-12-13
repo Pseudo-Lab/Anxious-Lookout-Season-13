@@ -6,7 +6,7 @@ Run as root on the node, standard library only:
     python3 -I -B backend/ops/issue124_g3_mounts.py check TABLE SHA256 OUTDIR      # right before every step
     python3 -I -B backend/ops/issue124_g3_mounts.py namespaces                     # can G5 run here at all?
 
-Both read the live state themselves (/proc/self/mountinfo; `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,
+Both read the live state themselves (/proc/self/mountinfo; `losetup -l -n --raw -O NAME,MAJ:MIN,BACK-MAJ:MIN,
 BACK-INO,AUTOCLEAR`; the mountinfo of every other mount namespace, from that namespace's own root) and keep each
 raw read in OUTDIR, a new directory. They change nothing outside a forked child that only reads.
 
@@ -100,7 +100,8 @@ INIT_PID_NS = 'pid:[%d]' % 0xEFFFFFFC
 CAP_SYS_ADMIN = 21
 NSFS_MNT = re.compile(r'mnt:\[[0-9]+\]')
 BACKING_NAMES = ('control.ext4', 'native.ext4')
-LOSETUP = ['losetup', '-l', '-n', '-r', '-O', 'NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR']
+# --raw has no short form: -r is --read-only, which list mode refuses (util-linux 2.37 and 2.38, #134).
+LOSETUP = ['losetup', '-l', '-n', '--raw', '-O', 'NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR']
 LOOP_NAME = re.compile(r'/dev/loop[0-9]+')
 DEV = re.compile(r'[0-9]+:[0-9]+')
 ESCAPE = re.compile(r'\\([0-7]{3})')

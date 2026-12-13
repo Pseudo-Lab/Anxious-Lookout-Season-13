@@ -855,3 +855,18 @@ def test_the_real_scope_check_refuses_in_the_unit_container():
 
 def test_the_initial_namespace_numbers_are_the_kernels():
     assert (g3.INIT_USER_NS, g3.INIT_PID_NS) == ('user:[4026531837]', 'pid:[4026531836]')
+
+
+# --- #134: the loop list command itself -------------------------------------------------------------------------
+
+def test_the_loop_list_uses_raw_output_not_read_only():
+    """util-linux's -r is --read-only, refused in list mode (production's 2.37.4 refused G5 step 1); --raw is the
+    raw list format."""
+    assert '--raw' in g3.LOSETUP and '-r' not in g3.LOSETUP
+
+
+@pytest.mark.skipif(shutil.which('losetup') is None, reason='no util-linux losetup in this image')
+def test_the_real_losetup_accepts_the_loop_list_command():
+    done = subprocess.run(g3.LOSETUP, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    g3.loops(done.stdout.decode())  # whatever this container has attached, it parses
