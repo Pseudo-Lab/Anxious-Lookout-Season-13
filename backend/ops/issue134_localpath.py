@@ -4,8 +4,9 @@
     python3 -I -B backend/ops/issue134_localpath.py patch CONFIGMAP_JSON OUT_JSON   # the fix, as a JSON patch
     python3 -I -B backend/ops/issue134_localpath.py verify CONFIGMAP_JSON           # is the fix live?
     python3 -I -B backend/ops/issue134_localpath.py rollback CONFIGMAP_JSON OUT_JSON
-    python3 -I -B backend/ops/issue134_localpath.py cause POD LOG AVC DIR_CONTEXT VOLID
-    python3 -I -B backend/ops/issue134_localpath.py gate PVS PVCS PODS [ALLOWED_PV ...]  # nothing else pending
+    python3 -I -B backend/ops/issue134_localpath.py cause POD LOG AVC DIR_CONTEXT VOLID INSPECT
+    python3 -I -B backend/ops/issue134_localpath.py gate PVS PVCS PODS [NAME=UID ...]  # nothing else pending
+    python3 -I -B backend/ops/issue134_localpath.py plain CONFIGMAP_JSON            # rolled back?
     python3 -I -B backend/ops/issue134_localpath.py manual PV PVS PVCS PODS ROOT     # the manual path's checks
     python3 -I -B backend/ops/issue134_localpath.py probe RUN NAME OUTDIR            # disposable check objects
 
@@ -52,7 +53,7 @@ AVC_DEV = re.compile(r'\bdev="([^"]*)"')
 AVC_INO = re.compile(r'\bino=([0-9]+)\b')
 SLACK = 2  # seconds around the helper container's run: kubelet times are whole seconds
 AVC = re.compile(r'avc:\s+denied\s+\{[^}]*\}\s+for\s.*?\bcomm="([^"]*)".*?\bscontext=(\S+)\s+tcontext=(\S+)\s+'
-                 r'tclass=(\S+)(?:\s+permissive=([01]))?')
+                 r'tclass=(\S+)\s+permissive=([01])\b')
 
 
 class Refused(Exception):
@@ -166,6 +167,15 @@ def cmd_verify(cm_path):
     return 0
 
 
+def cmd_plain(cm_path):
+    data, root = configmap(load(cm_path))
+    print('local-path root: %s' % root)
+    if state(data) != 'plain':
+        raise Refused('helperPod.yaml still has the #134 fix')
+    print('PLAIN: helperPod.yaml is the k3s default; setup and teardown are the k3s defaults')
+    return 0
+
+
 def local_path_pv(pv):
     annotations = (pv.get('metadata') or {}).get('annotations') or {}
     return annotations.get('pv.kubernetes.io/provisioned-by') == PROVISIONER
@@ -211,14 +221,34 @@ def rfc3339(value):
         return None
 
 
-def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path):
+def helper_label(pod, inspect):
+    """The SELinux label containerd gave the helper's container (#134 review r2), from `k3s crictl inspect
+    <container ID>` (INSPECT), which must be that Pod's one container: the same container ID and Pod UID."""
+    statuses = (pod.get('status') or {}).get('containerStatuses') or []
+    container_id = statuses[0].get('containerID') if len(statuses) == 1 else None
+    if not isinstance(container_id, str) or not container_id.startswith('containerd://'):
+        raise Refused('the helper Pod has no containerd container ID')
+    status, info = inspect.get('status') or {}, inspect.get('info') or {}
+    if status.get('id') != container_id[len('containerd://'):]:
+        raise Refused('INSPECT is not the helper container %s' % container_id)
+    if (status.get('labels') or {}).get('io.kubernetes.pod.uid') != (pod.get('metadata') or {}).get('uid'):
+        raise Refused('INSPECT does not belong to the helper Pod UID')
+    label = ((info.get('runtimeSpec') or {}).get('process') or {}).get('selinuxLabel')
+    if not isinstance(label, str) or not CONTEXT.fullmatch(label):
+        raise Refused('INSPECT has no SELinux process label for the container')
+    return label
+
+
+def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path, inspect_path):
     """CAUSE only when this helper run is tied to denials of this volume (#134 review r1):
     - the helper Pod failed, and its container's start and finish times are known;
     - its log has "rm: ... Permission denied" on VOL_DIR;
     - the directory is container_file_t with two categories (DIR_CONTEXT);
-    - the audit log has enforced AVC denials of `rm` from container_t at one other level, on exactly that level,
-      timed within the container's run (+-SLACK s), on the volume's filesystem (VOLID `dev <name>`, the name the
-      audit record gives) and on an inode of the volume or below it (VOLID `ino <n>` lines).
+    - the audit log has AVC denials of `rm` that say permissive=0 (a record without it is not counted), whose
+      source context is exactly the label containerd gave this helper container (INSPECT, #134 review r2), a
+      container_t level other than the volume's, on exactly the volume's level, timed within the container's run
+      (+-SLACK s), on the volume's filesystem (VOLID `dev <name>`, the name the audit record gives) and on an
+      inode of the volume or below it (VOLID `ino <n>` lines).
     Anything less is NOT SHOWN: stop and tell PM (#134)."""
     pod = load(pod_path)
     meta, spec = pod.get('metadata') or {}, pod.get('spec') or {}
@@ -237,6 +267,9 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path):
                                      for item in volid[1:]):
         raise Refused('VOLID is not one "dev <name>" line followed by "ino <n>" lines')
     dev_name, inodes = volid[0][1], {int(item[1]) for item in volid[1:]}
+    label = helper_label(pod, load(inspect_path))
+    if level_of(label)[0] != 'container_t':
+        raise Refused('the helper container label %s is not container_t' % label)
     status = pod.get('status') or {}
     statuses = status.get('containerStatuses') or []
     terminated = ((statuses[0].get('state') or {}).get('terminated') or {}) if len(statuses) == 1 else {}
@@ -261,7 +294,9 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path):
         for line in stream:
             match, when = AVC.search(line), AUDIT_TIME.search(line)
             dev, ino = AVC_DEV.search(line), AVC_INO.search(line)
-            if not match or not when or not dev or not ino or match.group(1) != 'rm' or match.group(5) == '1':
+            if not match or not when or not dev or not ino or match.group(1) != 'rm' or match.group(5) != '0':
+                continue
+            if match.group(2) != label:
                 continue
             if started is None or finished is None \
                     or not started - SLACK <= int(when.group(1)) <= finished + SLACK:
@@ -287,31 +322,57 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path):
     return 0
 
 
+def approvals(allowed):
+    """ALLOWED as NAME=UID pairs: an approval holds only for that PV name with that UID (#134 review r2)."""
+    pairs = {}
+    for item in allowed:
+        name, sep, uid = item.partition('=')
+        if not sep or not name or not uid or name in pairs:
+            raise Refused('an approved PV must be given once as NAME=UID')
+        pairs[name] = uid
+    return pairs
+
+
 def cmd_gate(pvs_path, pvcs_path, pods_path, *allowed):
-    """Right before the fix goes live (C3, C5; #134 review r1): a restarted or reloaded provisioner queues every PV
-    again and acts on each Released Delete one. So nothing may be pending outside the approved probe PVs (ALLOWED):
-    no local-path PV that is Released, Failed or being deleted with policy Delete, no PVC being deleted on a
-    local-path PV, and no delete helper Pod for another PV."""
+    """Right before the fix goes live or is taken back (C3, C5, rollback; #134 review r1, r2): a restarted or
+    reloaded provisioner queues every PV again and acts on each Released Delete one. So nothing may be pending
+    outside the approved probe PVs (ALLOWED, NAME=UID):
+    - every other local-path Delete PV must be Bound, and its claimRef (UID, namespace, name) must match a PVC in
+      the PVC list that is bound to it (volumeName) and not being deleted. Lists read at different moments that
+      do not agree (a PVC gone while the PV still looked Bound) therefore refuse;
+    - no PVC being deleted on a local-path PV outside the approvals;
+    - no delete helper Pod except for an approved PV.
+    An approved name whose PV has another UID counts as not approved."""
+    approved = approvals(allowed)
     pvs = items(pvs_path, 'PersistentVolume')
     local = {pv['metadata']['name']: pv for pv in pvs if local_path_pv(pv)}
+    pvcs = items(pvcs_path, 'PersistentVolumeClaim')
+    by_uid = {(pvc.get('metadata') or {}).get('uid'): pvc for pvc in pvcs}
+    ok = {name for name, pv in local.items() if approved.get(name) == pv['metadata'].get('uid')}
     found = []
     for name, pv in sorted(local.items()):
         spec, phase = pv.get('spec') or {}, (pv.get('status') or {}).get('phase')
-        pending = phase in ('Released', 'Failed') or pv['metadata'].get('deletionTimestamp')
-        if pending and spec.get('persistentVolumeReclaimPolicy') == 'Delete' and name not in allowed:
-            found.append('PV %s (%s)' % (name, phase))
-    for pvc in items(pvcs_path, 'PersistentVolumeClaim'):
+        if spec.get('persistentVolumeReclaimPolicy') != 'Delete' or name in ok:
+            continue
+        claim = spec.get('claimRef') or {}
+        pvc = by_uid.get(claim.get('uid'))
+        meta = (pvc or {}).get('metadata') or {}
+        if phase != 'Bound' or pv['metadata'].get('deletionTimestamp') or pvc is None \
+                or meta.get('namespace') != claim.get('namespace') or meta.get('name') != claim.get('name') \
+                or (pvc.get('spec') or {}).get('volumeName') != name or meta.get('deletionTimestamp'):
+            found.append('PV %s (%s, its claim not Bound to it now)' % (name, phase))
+    for pvc in pvcs:
         volume = (pvc.get('spec') or {}).get('volumeName')
-        if pvc['metadata'].get('deletionTimestamp') and volume in local and volume not in allowed:
+        if pvc['metadata'].get('deletionTimestamp') and volume in local and volume not in ok:
             found.append('PVC %s/%s being deleted' % (pvc['metadata'].get('namespace'), pvc['metadata'].get('name')))
     for pod in items(pods_path, 'Pod'):
         name = str(pod['metadata'].get('name', ''))
         if pod['metadata'].get('namespace') == NAMESPACE and name.startswith('helper-pod-delete-') \
-                and name[len('helper-pod-delete-'):] not in allowed:
+                and name[len('helper-pod-delete-'):] not in ok:
             found.append('helper Pod %s' % name)
     if found:
         raise Refused('deletes outside the approved probes are pending: %s' % ', '.join(found[:10]))
-    print('GATE: no local-path delete is pending outside %s' % (', '.join(allowed) or 'nothing'))
+    print('GATE: no local-path delete is pending outside %s' % (', '.join(sorted(ok)) or 'nothing'))
     return 0
 
 
@@ -327,6 +388,17 @@ def items(path, kind):
     if any(item.get('kind') not in (None, kind) for item in doc['items']):
         raise Refused('%s holds objects other than %s' % (path, kind))
     return doc['items']
+
+
+def identical(a, b):
+    """Two reads of one PV agree on what the manual path relies on (#134 review r2)."""
+    def key(pv):
+        spec = pv.get('spec') or {}
+        claim = spec.get('claimRef') or {}
+        return (pv['metadata'].get('name'), pv['metadata'].get('uid'), pv_path(spec),
+                spec.get('persistentVolumeReclaimPolicy'), (pv.get('status') or {}).get('phase'),
+                claim.get('uid'), claim.get('namespace'), claim.get('name'))
+    return key(a) == key(b)
 
 
 def cmd_manual(pv_path_arg, pvs_path, pvcs_path, pods_path, root):
@@ -360,9 +432,13 @@ def cmd_manual(pv_path_arg, pvs_path, pvcs_path, pods_path, root):
     if any(item['metadata'].get('uid') == claim['uid'] or (item.get('spec') or {}).get('volumeName') == name
            for item in items(pvcs_path, 'PersistentVolumeClaim')):
         raise Refused('a PVC still has the claim UID or is bound to the PV')
-    for other in items(pvs_path, 'PersistentVolume'):
+    listed = items(pvs_path, 'PersistentVolume')
+    same = [other for other in listed if other['metadata'].get('name') == name]
+    if len(same) != 1 or not identical(same[0], pv):
+        raise Refused('the PV list does not hold this PV unchanged (UID, claimRef, path, phase, policy); read again')
+    for other in listed:
         other_path = pv_path(other.get('spec') or {})
-        if other['metadata'].get('name') != name and other_path \
+        if other is not same[0] and other_path \
                 and (overlaps(other_path, path) or overlaps(os.path.realpath(other_path), path)):
             raise Refused('PV %s uses a path overlapping the directory' % other['metadata'].get('name'))
     for pod in items(pods_path, 'Pod'):
@@ -436,14 +512,15 @@ def cmd_probe(run, name, outdir):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     commands = {('inventory', 1): cmd_inventory, ('patch', 2): cmd_patch, ('rollback', 2): cmd_rollback,
-                ('verify', 1): cmd_verify, ('cause', 5): cmd_cause, ('manual', 5): cmd_manual,
-                ('probe', 3): cmd_probe}
+                ('verify', 1): cmd_verify, ('cause', 6): cmd_cause, ('manual', 5): cmd_manual,
+                ('probe', 3): cmd_probe, ('plain', 1): cmd_plain}
     command = commands.get((argv[0], len(argv) - 1)) if argv else None
     if argv and argv[0] == 'gate' and len(argv) >= 4:
         command = cmd_gate
     if command is None:
-        print('usage: inventory PVS | patch CM OUT | verify CM | rollback CM OUT | cause POD LOG AVC DIRCTX VOLID | '
-              'manual PV PVS PVCS PODS ROOT | probe RUN NAME OUTDIR | gate PVS PVCS PODS [PV...]')
+        print('usage: inventory PVS | patch CM OUT | verify CM | plain CM | rollback CM OUT | '
+              'cause POD LOG AVC DIRCTX VOLID INSPECT | '
+              'manual PV PVS PVCS PODS ROOT | probe RUN NAME OUTDIR | gate PVS PVCS PODS [NAME=UID...]')
         return 2
     try:
         return command(*argv[1:])

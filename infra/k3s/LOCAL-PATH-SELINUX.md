@@ -78,9 +78,11 @@ This page gives:
 ## C. The fix (production change, approved; into `$W/c/`)
 
 **Why a gate.** A reloaded or restarted provisioner queues every PV again and runs the delete helper for each `Released` `Delete` local-path PV (sig-storage-lib-external-provisioner). With the fix, such a helper now succeeds. So right before the fix goes live (3) and right before the restart (5), `$T gate` must show that **no delete is pending except the PVs approved for this run**: in E, only E1's `probe-a` PV; when C runs alone, none. It refuses on:
-- a local-path `Delete` PV that is `Released`, `Failed` or being deleted;
+- a local-path `Delete` PV that is not `Bound` to a claim that the PVC list read with it shows as live and bound to it, with the same UID, namespace and name. So `Released`, `Failed`, `Available` and being-deleted PVs refuse, and so do PV and PVC lists read moments apart that disagree;
 - a PVC being deleted on a local-path PV;
-- a delete helper Pod for another PV.
+- a delete helper Pod for a PV that is not approved.
+
+Approvals are given as `<PV name>=<PV UID>`. The same name with another UID is not approved.
 
 A refusal stops C. Such a PV is reported to the user, who decides about it before C runs again.
 
@@ -90,7 +92,7 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
 2. **Keep k3s from rewriting it.** `M=/var/lib/rancher/k3s/server/manifests; test -f $M/local-storage.yaml && touch $M/local-storage.yaml.skip && test -f $M/local-storage.yaml.skip && ! test -L $M/local-storage.yaml.skip; echo "rc=$?"`, then `ls -l $M > $W/c/manifests.txt`.
    - k3s checks only that `local-storage.yaml.skip` exists next to the manifest; its content does not matter. So that is what is checked.
    - See D for what this changes.
-3. **Gate, then the patch, one chained command** (`<approved PVs>`: E1's `probe-a` PV in E, nothing otherwise):
+3. **Gate, then the patch, one chained command.** `<approved PVs>` is `<probe-a PV>=<its UID>` from E1's `pv.json` in E, and nothing otherwise:
 
    ```sh
    $K get pv -o json > $W/c/pvs-3.json && $K get pvc -A -o json > $W/c/pvcs-3.json \
@@ -110,8 +112,14 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
 **Rollback** (same approval as C, into `$W/r/`):
 1. `$K -n kube-system get configmap local-path-config -o json > $W/r/cm.json`, then `$T rollback $W/r/cm.json $W/r/patch.json`. The patch tests UID, `resourceVersion` and `data` the same way.
 2. The patch, chained after the reads and `gate` as in C3, with `--patch-file=$W/r/patch.json`.
-3. The gate and restart of C5.
+   - In E, the approved PVs are `<PV-a>=<UID-a> <PV-b>=<UID-b>`: whichever of the probe PVs still exist.
+   - When C ran alone, there are none.
+3. The gate and restart of C5, with the same approvals.
 4. `rm -f /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip`. From the next k3s start, k3s manages the add-on again.
+5. **Check that it is plain:**
+   - `$T plain` on a fresh ConfigMap read must print `PLAIN:` with rc 0;
+   - `test -e /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip` must fail;
+   - the provisioner is `1/1` available.
 
 ## D. Persistence across k3s restarts and upgrades
 
@@ -158,15 +166,18 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    - then `$K -n kube-system logs helper-pod-delete-$PV > helper.log`;
    - `$K -n kube-system get events --field-selector involvedObject.name=helper-pod-delete-$PV -o json > events.json` and `$K -n kube-system logs deployment/local-path-provisioner --since=15m > provisioner.log`. These are kept as the record; the classifier does not read them;
    - `ausearch -m AVC -ts today --input-logs > avc.txt 2> avc.err </dev/null` (rc 0, or rc 1 with `<no matches>`);
-   - `stat -c %C "$DIR" > dirctx.txt` again.
-6. `$T cause helper.json helper.log avc.txt dirctx.txt volid.txt`. It ties the denials to this helper run and this volume; denials of other files, other times or other filesystems do not count. It prints `CAUSE` only when all of these hold:
-   - the helper failed, with known start and finish times;
-   - its log has `rm: … Permission denied` on the volume;
-   - the audit log has enforced denials of `rm`:
-     - from `container_t` at exactly one level, other than the volume's;
-     - on the volume's level;
-     - within the helper container's run (±2 s);
-     - on the volume's filesystem (`dev`), on an inode of the volume or below it.
+   - `stat -c %C "$DIR" > dirctx.txt` again;
+   - **the helper container's own label**, while the Pod still exists: `CID=` the `.status.containerStatuses[0].containerID` of `helper.json` without `containerd://`, then `/usr/local/bin/k3s crictl inspect "$CID" > inspect.json; echo "rc=$?"`.
+6. `$T cause helper.json helper.log avc.txt dirctx.txt volid.txt inspect.json`. It ties the denials to this helper container and this volume; denials of other processes, files, times or filesystems do not count.
+   - It first checks that `inspect.json` is that Pod's one container: the same container ID and the same Pod UID. The SELinux label containerd gave the container is in `info.runtimeSpec.process.selinuxLabel`.
+   - It prints `CAUSE` only when all of these hold:
+     - the helper failed, with known start and finish times;
+     - its log has `rm: … Permission denied` on the volume;
+     - the audit log has denials of `rm` that say `permissive=0` (a record without that field is not counted):
+       - whose source context is exactly the helper container's label, a `container_t` level other than the volume's;
+       - on the volume's level;
+       - within the helper container's run (±2 s);
+       - on the volume's filesystem (`dev`), on an inode of the volume or below it.
 
    Its answers:
    - **`CAUSE: SELinux MCS …`, rc 0:** report the two levels and the count, and go on with C, with `probe-a`'s PV as the one approved PV of its gate. Then E2.
@@ -181,7 +192,13 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
   2. Delete both as in E1 4.
   3. `$K wait --for=delete pv/<PV-b> --timeout=300s`, then `stat "<DIR-b>"` on the node must fail with "No such file".
   - **Pass:** E3 removed both the PV and the directory.
-  - **Fail:** capture the helper as in E1 5–6, run the C rollback, and remove what is left with F.
+  - **Fail:**
+    1. Capture the helper as in E1 5–6.
+    2. Run the C rollback, with both probe PVs (`<name>=<UID>`) approved, through its check 5.
+    3. Wait until no `helper-pod-delete-<probe PV>` has existed for 5 minutes, so the provisioner has given up.
+    4. Remove each probe PV still present with F.
+    5. Delete the namespace.
+    6. A final `gate` with no approvals must pass.
 - **E4, the end.**
   - `$K delete namespace issue134-check-<run-id>` (no PVC is left in it).
   - `$T inventory` on a fresh `get pv` must equal B3, except for the probe PVs, which must be gone.
@@ -201,6 +218,7 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    It refuses unless all of these hold:
    - the PV is a `Released` local-path `Delete` PV of type `local`;
    - its directory is `pvc-<claim UID>_<namespace>_<claim>` directly under the root, and its path resolves to itself on the node;
+   - the PV list read with it holds exactly one PV of that name, with the same UID, claim, path, phase and policy. So a single read and a list read moments apart that disagree refuse;
    - no PVC has the claim's UID or is bound to the PV;
    - no other PV's path overlaps the directory, either way, compared as written and as resolved on the node, so a symlink counts;
    - no Pod uses the claim;
@@ -239,5 +257,5 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
 
 | File | What it is |
 | --- | --- |
-| `backend/ops/issue134_localpath.py` | `inventory`, `patch`, `verify`, `rollback`, `gate`, `cause`, `manual`, `probe`. It reads and writes files only; it never accesses the cluster. Standard library, Python 3.9. |
+| `backend/ops/issue134_localpath.py` | `inventory`, `patch`, `verify`, `plain`, `rollback`, `gate`, `cause`, `manual`, `probe`. It reads and writes files only; it never accesses the cluster. Standard library, Python 3.9. |
 | `backend/config_tests/test_issue134_localpath.py` | Its unit tests: shapes only. |

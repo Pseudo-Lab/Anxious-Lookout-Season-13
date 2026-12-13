@@ -280,15 +280,25 @@ def helper_pod(phase='Failed', name='helper-pod-delete-pvc-d7e80ee8', exit_code=
                started='2026-12-13T05:00:00Z', finished='2026-12-13T05:00:02Z'):
     terminated = {'exitCode': exit_code}
     terminated.update({key: value for key, value in (('startedAt', started), ('finishedAt', finished)) if value})
-    return {'kind': 'Pod', 'metadata': {'name': name, 'namespace': 'kube-system'},
+    return {'kind': 'Pod', 'metadata': {'name': name, 'namespace': 'kube-system', 'uid': 'helper-uid'},
             'spec': {'containers': [{'name': 'helper-pod', 'env': [{'name': 'VOL_DIR', 'value': vol}]}]},
-            'status': {'phase': phase, 'containerStatuses': [{'state': {'terminated': terminated}}]}}
+            'status': {'phase': phase, 'containerStatuses': [{'containerID': 'containerd://c0ffee',
+                                                              'state': {'terminated': terminated}}]}}
 
 
-def cause(tmp_path, pod=None, log=LOG, avc_text=None, dirctx=DIR_CTX, volid=VOLID):
+LABEL = 'system_u:system_r:container_t:s0:c12,c345'
+
+
+def inspect(label=LABEL, cid='c0ffee', pod_uid='helper-uid'):
+    """`k3s crictl inspect <id>` of the helper container: its ID, Pod UID label and the OCI process label."""
+    return {'status': {'id': cid, 'labels': {'io.kubernetes.pod.uid': pod_uid}},
+            'info': {'runtimeSpec': {'process': {'selinuxLabel': label}}}}
+
+
+def cause(tmp_path, pod=None, log=LOG, avc_text=None, dirctx=DIR_CTX, volid=VOLID, crictl=None):
     return run('cause', dump(tmp_path, 'pod.json', pod or helper_pod()), dump(tmp_path, 'log.txt', log),
                dump(tmp_path, 'avc.txt', avc() if avc_text is None else avc_text), dump(tmp_path, 'dir.txt', dirctx),
-               dump(tmp_path, 'volid.txt', volid))
+               dump(tmp_path, 'volid.txt', volid), dump(tmp_path, 'inspect.json', crictl or inspect()))
 
 
 def test_cause_selinux_when_everything_agrees(tmp_path, capsys):
@@ -315,7 +325,10 @@ def test_cause_selinux_when_everything_agrees(tmp_path, capsys):
     (dict(avc_text=avc(dev='dm-1')), 'no enforced AVC denial'),
     (dict(avc_text=avc(when=START - 60)), 'no enforced AVC denial'),
     (dict(avc_text=avc(when=START + 600)), 'no enforced AVC denial'),
-    (dict(avc_text=avc() + avc(level='s0:c7,c8')), 'from 2 levels'),
+    # #134 review r2: the denial must come from this helper container's own label, and say permissive=0
+    (dict(avc_text=avc(level='s0:c7,c8')), 'no enforced AVC denial'),
+    (dict(avc_text=avc().replace(' permissive=0', '')), 'no enforced AVC denial'),
+    (dict(avc_text=avc(), crictl=inspect(label='system_u:system_r:container_t:s0:c7,c8')), 'no enforced AVC'),
 ])
 def test_cause_not_shown_stops(tmp_path, capsys, kwargs, reason):
     assert cause(tmp_path, **kwargs) == 1
@@ -332,17 +345,34 @@ def test_cause_not_shown_stops(tmp_path, capsys, kwargs, reason):
     (dict(volid='ino 1\n'), 'VOLID'),
     (dict(volid='dev dm-0\n'), 'VOLID'),
     (dict(volid='dev dm-0\nino x\n'), 'VOLID'),
+    (dict(crictl=inspect(cid='other')), 'not the helper container'),
+    (dict(crictl=inspect(pod_uid='other')), 'helper Pod UID'),
+    (dict(crictl={'status': {'id': 'c0ffee', 'labels': {'io.kubernetes.pod.uid': 'helper-uid'}}, 'info': {}}),
+     'no SELinux process label'),
+    (dict(crictl=inspect(label='system_u:system_r:spc_t:s0')), 'not container_t'),
 ])
 def test_cause_refuses_inputs_of_another_shape(tmp_path, capsys, kwargs, match):
     assert cause(tmp_path, **kwargs) == 1
     assert match in capsys.readouterr().out
 
 
-def test_cause_reads_ranges_in_the_audit_log(tmp_path):
-    assert cause(tmp_path, avc_text='noise line\n' + avc(level='s0-s0:c12,c345')) == 0
+def test_cause_only_counts_the_helper_label(tmp_path, capsys):
+    """Denials of other containers, even on this volume and in this time, are left out; only the helper's count."""
+    text = avc(level='s0:c7,c8') + avc(ino=358479064) + avc(level='s0:c9,c10', ino=358479064)
+    assert cause(tmp_path, avc_text='noise line\n' + text) == 0
+    assert '1 denials of rm' in capsys.readouterr().out
+    ranged = 'system_u:system_r:container_t:s0-s0:c12,c345'
+    assert cause(tmp_path, avc_text=avc(level='s0-s0:c12,c345'), crictl=inspect(label=ranged)) == 0
 
 
 # --- gate --------------------------------------------------------------------------------------------------------
+
+def bound_pvc(volume, uid='claim-uid', ns='m2-hosting', name='c', deleting=False):
+    meta = {'uid': uid, 'namespace': ns, 'name': name}
+    if deleting:
+        meta['deletionTimestamp'] = 't'
+    return {'kind': 'PersistentVolumeClaim', 'metadata': meta, 'spec': {'volumeName': volume}}
+
 
 def gate(tmp_path, pvs=(), pvcs=(), pods=(), allowed=()):
     lists = [dump(tmp_path, name, {'kind': 'List', 'items': list(found)})
@@ -350,34 +380,77 @@ def gate(tmp_path, pvs=(), pvcs=(), pods=(), allowed=()):
     return run('gate', *lists, *allowed)
 
 
-def test_gate_passes_with_only_bound_or_retain_and_approved_probes(tmp_path, capsys):
-    pvs = [pv('pvc-svc'), pv('pvc-ret', 'Retain', 'Released'), pv('pvc-probe', phase='Released'),
+def test_gate_passes_with_bound_claims_retain_and_approved_probes(tmp_path, capsys):
+    pvs = [pv('pvc-svc'), pv('pvc-ret', 'Retain', 'Released', claim='r', uid='u-r'),
+           pv('pvc-probe', phase='Released', claim='p', uid='u-p'),
            pv('other', phase='Released', provisioner='ebs.csi')]
     pods = [pod(ns='kube-system', name='helper-pod-delete-pvc-probe')]
-    assert gate(tmp_path, pvs=pvs, pods=pods, allowed=['pvc-probe']) == 0
+    assert gate(tmp_path, pvs=pvs, pvcs=[bound_pvc('pvc-svc')], pods=pods,
+                allowed=['pvc-probe=pv-uid-pvc-probe', 'gone=x']) == 0
     assert capsys.readouterr().out.strip() == 'GATE: no local-path delete is pending outside pvc-probe'
 
 
 @pytest.mark.parametrize('kwargs, match', [
-    (dict(pvs=[pv('pvc-x', phase='Released')]), 'PV pvc-x (Released)'),
-    (dict(pvs=[pv('pvc-x', phase='Failed')]), 'PV pvc-x (Failed)'),
-    (dict(pvs=[dict(pv('pvc-x'), metadata=dict(pv('pvc-x')['metadata'], deletionTimestamp='t'))]), 'PV pvc-x'),
-    (dict(pvs=[pv('pvc-x')], pvcs=[{'kind': 'PersistentVolumeClaim', 'metadata': {
-        'namespace': 'n', 'name': 'c', 'deletionTimestamp': 't'}, 'spec': {'volumeName': 'pvc-x'}}]),
-     'PVC n/c being deleted'),
-    (dict(pods=[pod(ns='kube-system', name='helper-pod-delete-pvc-x')]), 'helper Pod helper-pod-delete-pvc-x'),
+    (dict(pvs=[pv('pvc-x', phase='Released')]), 'PV pvc-x (Released'),
+    (dict(pvs=[pv('pvc-x', phase='Failed')]), 'PV pvc-x (Failed'),
+    (dict(pvs=[dict(pv('pvc-x'), metadata=dict(pv('pvc-x')['metadata'], deletionTimestamp='t'))],
+          pvcs=[bound_pvc('pvc-x')]), 'PV pvc-x'),
+    (dict(pvs=[pv('pvc-x')], pvcs=[bound_pvc('pvc-x', deleting=True)]), 'PVC m2-hosting/c being deleted'),
+    (dict(pvs=[pv('pvc-x')], pvcs=[bound_pvc('pvc-x')], pods=[pod(ns='kube-system', name='helper-pod-delete-pvc-x')]),
+     'helper Pod helper-pod-delete-pvc-x'),
+    # #134 review r2: the lists read at different moments must agree
+    (dict(pvs=[pv('pvc-x')]), 'its claim not Bound to it now'),
+    (dict(pvs=[pv('pvc-x')], pvcs=[bound_pvc('pvc-x', name='other')]), 'its claim not Bound'),
+    (dict(pvs=[pv('pvc-x')], pvcs=[bound_pvc('pvc-y')]), 'its claim not Bound'),
+    (dict(pvs=[pv('pvc-x', phase='Available')], pvcs=[bound_pvc('pvc-x')]), 'PV pvc-x (Available'),
+    # an approval is for one name with one UID
+    (dict(pvs=[pv('pvc-probe', phase='Released')]), 'PV pvc-probe (Released'),
 ])
-def test_gate_refuses_any_other_pending_delete(tmp_path, capsys, kwargs, match):
-    assert gate(tmp_path, allowed=['pvc-probe'], **kwargs) == 1
+def test_gate_refuses_any_other_pending_or_unmatched_delete(tmp_path, capsys, kwargs, match):
+    assert gate(tmp_path, allowed=['pvc-probe=another-uid'], **kwargs) == 1
     out = capsys.readouterr().out
     assert 'deletes outside the approved probes are pending' in out and match in out
+
+
+@pytest.mark.parametrize('allowed', [['pvc-probe'], ['=u'], ['pvc-probe='], ['a=1', 'a=2']])
+def test_gate_refuses_malformed_approvals(tmp_path, capsys, allowed):
+    assert gate(tmp_path, allowed=allowed) == 1
+    assert 'NAME=UID' in capsys.readouterr().out
 
 
 def test_gate_needs_its_three_lists(tmp_path):
     assert run('gate', str(tmp_path / 'a')) == 2
 
 
+# --- plain (rollback check) --------------------------------------------------------------------------------------
+
+def test_plain_passes_only_without_the_fix(tmp_path, capsys):
+    assert run('plain', dump(tmp_path, 'a.json', cm())) == 0
+    assert 'PLAIN:' in capsys.readouterr().out
+    run('patch', dump(tmp_path, 'b.json', cm()), str(tmp_path / 'p.json'))
+    fixed = apply(cm(), json.loads((tmp_path / 'p.json').read_text()))
+    assert run('plain', dump(tmp_path, 'c.json', fixed)) == 1
+    assert 'still has the #134 fix' in capsys.readouterr().out
+
+
 # --- manual: paths resolved on the node (#134 review r1) ---------------------------------------------------------
+
+@pytest.mark.parametrize('fresh, match', [
+    ([], 'does not hold this PV unchanged'),
+    ([dict(pv('pvc-x', 'Retain', 'Bound'))], 'does not hold this PV unchanged'),
+    ([dict(pv('pvc-x', phase='Released'), metadata=dict(pv('pvc-x')['metadata'], uid='recreated'))],
+     'does not hold this PV unchanged'),
+    ([pv('pvc-x', phase='Released'), pv('pvc-x', phase='Released')], 'does not hold this PV unchanged'),
+])
+def test_manual_needs_the_fresh_list_to_hold_the_same_pv(tmp_path, capsys, fresh, match):
+    """#134 review r2: the single read said Released/Delete, the list read after it must say the same of the same
+    UID, claim, path, phase and policy; else F3 stops before rm."""
+    target = pv('pvc-x', phase='Released')
+    lists = [dump(tmp_path, name, {'kind': 'List', 'items': found})
+             for name, found in (('pvs.json', fresh), ('pvcs.json', []), ('pods.json', []))]
+    assert run('manual', dump(tmp_path, 'pv.json', target), *lists, ROOT) == 1
+    assert match in capsys.readouterr().out
+
 
 def test_manual_compares_resolved_paths(tmp_path, capsys):
     root = tmp_path / 'storage'
