@@ -548,9 +548,49 @@ def mounts(tmp_path, extra='', directory=DIR, st_dev=ST_DEV, base=ROOT_MOUNTS):
 
 
 def test_mounts_pass_without_anything_of_the_directory(tmp_path, capsys):
-    # a bind of an ancestor elsewhere only shows the same tree
-    assert mounts(tmp_path, '70 1 252:0 /var/lib /mnt/varlib rw - xfs /dev/mapper/ocivolume-root rw\n') == 0
+    # kubelet's bind of another local-path PV on the same filesystem is a separate tree
+    other = '70 1 252:0 %s/pvc-other_ns_d /var/lib/kubelet/pods/u/volumes/v rw - xfs /dev/x rw\n' % ROOT
+    assert mounts(tmp_path, other) == 0
     assert capsys.readouterr().out.strip() == 'MOUNTS: nothing at, under or of %s' % DIR
+
+
+@pytest.mark.parametrize('extra', [
+    # review r4 (1): ROOT bound elsewhere, a Pod hostPath could use /mnt/fixture-view/<PV dir>
+    '70 1 252:0 %s /mnt/fixture-view rw - xfs /dev/mapper/ocivolume-root rw\n' % ROOT,
+    # an ancestor bound elsewhere (accepted in r3, refused now: PM 12-13, stop when unsure)
+    '70 1 252:0 /var/lib /mnt/varlib rw - xfs /dev/mapper/ocivolume-root rw\n',
+    # the whole filesystem mounted a second time
+    '70 1 252:0 / /mnt/again rw - xfs /dev/mapper/ocivolume-root rw\n',
+])
+def test_mounts_refuse_a_directory_holding_it_shown_elsewhere(tmp_path, capsys, extra):
+    assert mounts(tmp_path, extra) == 1
+    assert 'a directory holding it is mounted elsewhere' in capsys.readouterr().out
+
+
+def test_mounts_refuse_hidden_or_stacked_mounts(tmp_path, capsys):
+    """review r4 (2): a deeper mount covered by a later mount above it is not what serves DIR any more."""
+    var = '80 1 253:3 / /var rw - xfs /dev/mapper/var rw\n'
+    deep = '85 80 253:3 /lib/rancher /var/lib/rancher rw - xfs /dev/mapper/var rw\n'
+    st_dev = str((253 << 8) | 3)
+    assert mounts(tmp_path, var + deep, st_dev=st_dev) == 1  # /lib/rancher bound over itself shows it twice
+    capsys.readouterr()
+    cover = '95 80 252:0 / /var rw - xfs /dev/x rw\n'
+    bind = '96 1 253:3 /lib/rancher/k3s/storage/pvc-claim-uid_m2-hosting_c /mnt/v rw - xfs /dev/mapper/var rw\n'
+    assert mounts(tmp_path, var + deep.replace('/lib/rancher /var', '/z /var') + cover + bind, st_dev=st_dev) == 1
+    assert 'is stacked on or hidden by /var' in capsys.readouterr().out
+    stacked = '81 80 253:3 / /var rw - xfs /dev/mapper/var rw\n'
+    assert mounts(tmp_path, var + stacked, st_dev=st_dev) == 1
+    assert 'stacked on or hidden by /var' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('extra, match', [
+    ('1 0 8:1 / /boot rw - xfs /dev/sda1 rw\n', 'repeats a mount ID'),
+    ('x 1 8:1 / /boot rw - xfs /dev/sda1 rw\n', 'malformed'),
+    ('70 1 8-1 / /boot rw - xfs /dev/sda1 rw\n', 'malformed'),
+])
+def test_mounts_refuse_malformed_ids(tmp_path, capsys, extra, match):
+    assert mounts(tmp_path, extra) == 1
+    assert match in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('extra, match', [

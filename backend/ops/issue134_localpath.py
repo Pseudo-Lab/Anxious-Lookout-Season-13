@@ -430,11 +430,15 @@ def mountinfo_rows(text):
     rows = []
     for line in text.splitlines():
         fields = line.split(' ')
-        if '-' not in fields[6:] or len(fields) < 10:
+        if len(fields) < 10 or '-' not in fields[6:] or not fields[0].isdigit() or not fields[1].isdigit() \
+                or not re.fullmatch(r'[0-9]+:[0-9]+', fields[2]):
             raise Refused('a mountinfo line is malformed')
-        rows.append({'dev': fields[2], 'root': unescape(fields[3]), 'target': unescape(fields[4])})
+        rows.append({'id': fields[0], 'parent': fields[1], 'dev': fields[2], 'root': unescape(fields[3]),
+                     'target': unescape(fields[4])})
     if not rows:
         raise Refused('the mountinfo is empty')
+    if len({row['id'] for row in rows}) != len(rows):
+        raise Refused('the mountinfo repeats a mount ID')
     return rows
 
 
@@ -442,34 +446,60 @@ def under(path, base):
     return path == base or path.startswith(base.rstrip('/') + '/')
 
 
+def ancestors(row, by_id):
+    seen, found = set(), set()
+    while row['parent'] in by_id and row['parent'] not in seen:
+        seen.add(row['parent'])
+        row = by_id[row['parent']]
+        found.add(row['id'])
+    return found
+
+
 def cmd_mounts(mountinfo_path, directory, st_dev):
-    """F2 and F3 on the node (#134 review r3): refuse when anything is mounted at or under DIR, or when DIR or
-    anything below it is mounted anywhere else (a bind mount: the same device, a filesystem root at or under
-    DIR's own place in that filesystem; kubelet's view of a local volume is such a bind). DIR's place is taken
-    from the mount that holds it (the last, deepest target above it), whose device must be DIR's st_dev
-    (`stat -c %d`). Mounts of an ancestor elsewhere only show the same tree and are not refused."""
+    """F2 and F3 on the node. MOUNTS only when it is clear that the directory is reached by one path alone and
+    nothing is mounted on it; anything unclear refuses (PM 12-13: F stops when it cannot prove this).
+    - Nothing mounted at or under DIR.
+    - No hidden mounts on the way (#134 review r4): for every mount at, above or on the device of DIR, each
+      other mount whose target is at or above its own must be one of its parents (mount and parent IDs). A
+      stacked or covering mount refuses, so the holder below is the mount that really serves DIR.
+    - The holder (the deepest mount above DIR) is on DIR's device (`stat -c %d`), and DIR's place in that
+      filesystem is the holder's root plus the rest of the path.
+    - No other mount of that device has a root at, above or below that place (#134 review r3/r4): DIR, a part
+      of it, or a directory holding it (ROOT bound elsewhere, a second mount of the whole filesystem) shown at
+      another path refuses."""
     if not directory.startswith('/') or posixpath.normpath(directory) != directory or directory == '/':
         raise Refused('DIR is not a normalized absolute path')
     if not st_dev.isdigit():
         raise Refused('ST_DEV is not a decimal device number')
     dev = int(st_dev)
     major, minor = ((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfff), (dev & 0xff) | ((dev >> 12) & ~0xff)
+    device = '%d:%d' % (major, minor)
     with open(mountinfo_path, encoding='utf-8', errors='surrogateescape') as stream:
         rows = mountinfo_rows(stream.read())
+    by_id = {row['id']: row for row in rows}
     found = sorted(row['target'] for row in rows if under(row['target'], directory))
     if found:
         raise Refused('mounted at or under the directory: %s' % ', '.join(found[:5]))
+    relevant = [row for row in rows if under(directory, row['target']) or row['dev'] == device]
+    for row in relevant:
+        parents = ancestors(row, by_id)
+        covers = sorted(other['target'] for other in rows if other is not row and under(row['target'], other['target'])
+                        and other['id'] not in parents)
+        if covers:
+            raise Refused('the mount at %s is stacked on or hidden by %s' % (row['target'], ', '.join(covers[:5])))
     holders = [row for row in rows if under(directory, row['target'])]
-    depth = max(len(row['target'].rstrip('/')) for row in holders) if holders else None
-    holder = [row for row in holders if len(row['target'].rstrip('/')) == depth][-1:] if holders else []
-    if not holder or holder[0]['dev'] != '%d:%d' % (major, minor):
-        raise Refused('the mount holding the directory is not on its device %d:%d' % (major, minor))
-    holder = holder[0]
+    if not holders:
+        raise Refused('no mount holds the directory')
+    holder = max(holders, key=lambda row: len(row['target'].rstrip('/')))
+    if holder['dev'] != device:
+        raise Refused('the mount holding the directory is not on its device %s' % device)
     rest = directory[len(holder['target'].rstrip('/')):]
     inside = posixpath.normpath(holder['root'].rstrip('/') + rest) if rest else holder['root']
-    binds = sorted(row['target'] for row in rows if row['dev'] == holder['dev'] and under(row['root'], inside))
-    if binds:
-        raise Refused('the directory or a part of it is mounted elsewhere: %s' % ', '.join(binds[:5]))
+    views = sorted(row['target'] for row in rows if row is not holder and row['dev'] == device
+                   and (under(row['root'], inside) or under(inside, row['root'])))
+    if views:
+        raise Refused('the directory, a part of it or a directory holding it is mounted elsewhere: %s'
+                      % ', '.join(views[:5]))
     print('MOUNTS: nothing at, under or of %s' % directory)
     return 0
 

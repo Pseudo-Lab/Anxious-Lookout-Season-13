@@ -75,7 +75,7 @@ This page gives:
    - Report `grep -c 'tcontext=[^ ]*:container_file_t:s0:c' $W/b/avc-past.txt`.
    - The two incidents' directories are gone and the audit log may have rotated, so a count of 0 proves nothing. The deciding read is E1.
 
-## C. The fix (production change, approved; into `$W/c/`)
+## C. The fix (production change, approved; into `$W/c/<n>/`)
 
 **Why a gate.** A reloaded or restarted provisioner queues every PV again and runs the delete helper for each `Released` `Delete` local-path PV (sig-storage-lib-external-provisioner). With the fix, such a helper now succeeds. So right before the fix goes live (3) and right before the restart (5), `$T gate` must show that **no delete is pending except the PVs approved for this run**: in E, only E1's `probe-a` PV; when C runs alone, none. It refuses on:
 - a local-path `Delete` PV that is not `Bound` to a claim that the PVC list read with it shows as live and bound to it, with the same UID, namespace and name. So `Released`, `Failed`, `Available` and being-deleted PVs refuse, and so do PV and PVC lists read moments apart that disagree;
@@ -86,40 +86,64 @@ Approvals are given as `<PV name>=<PV UID>`. The same name with another UID is n
 
 A refusal stops C. Such a PV is reported to the user, who decides about it before C runs again.
 
-1. **Fresh read and patch file.** `$K -n kube-system get configmap local-path-config -o json > $W/c/cm-before.json`, then `$T patch $W/c/cm-before.json $W/c/patch.json`.
+**Attempts.** Each pass through 1–5 is attempt `n` (1, 2, …) in its own new directory: `n=<n>; A=$W/c/$n; mkdir -m 0700 -- "$A"`. `mkdir` fails on a directory that exists, so no attempt reads or applies a file of an earlier one; `patch` also refuses to overwrite a file (rc 2) (#134 review r4).
+
+**If C does not finish.** Once 2 has run, a stop anywhere in C is followed by the rollback below, which ends in the plain state from any state C can leave (including a `.skip` file with a plain ConfigMap). In E, "After C, any failure" says the same with its diagnostics.
+
+1. **Fresh read and patch file.** `$K -n kube-system get configmap local-path-config -o json > $A/cm-before.json`, then `$T patch $A/cm-before.json $A/patch.json`.
    - `PATCH WRITTEN`, rc 0: go on with 2–5.
    - `ALREADY FIXED`, rc 0: do 2 (the `.skip` file must exist even then, or the next k3s start undoes the fix), skip 3, and do 4 and 5.
-2. **Keep k3s from rewriting it.** `M=/var/lib/rancher/k3s/server/manifests; test -f $M/local-storage.yaml && touch $M/local-storage.yaml.skip && test -f $M/local-storage.yaml.skip && ! test -L $M/local-storage.yaml.skip; echo "rc=$?"`, then `ls -l $M > $W/c/manifests.txt`.
+2. **Keep k3s from rewriting it.** `M=/var/lib/rancher/k3s/server/manifests; test -f $M/local-storage.yaml && touch $M/local-storage.yaml.skip && test -f $M/local-storage.yaml.skip && ! test -L $M/local-storage.yaml.skip; echo "rc=$?"`, then `ls -l $M > $A/c/manifests.txt`.
    - k3s checks only that `local-storage.yaml.skip` exists next to the manifest; its content does not matter. So that is what is checked.
    - See D for what this changes.
 3. **Gate, then the patch, one chained command.** `<approved PVs>` is `<probe-a PV>=<its UID>` from E1's `pv.json` in E, and nothing otherwise:
 
    ```sh
-   $K get pv -o json > $W/c/pvs-3.json && $K get pvc -A -o json > $W/c/pvcs-3.json \
-     && $K get pods -A -o json > $W/c/pods-3.json \
-     && $T gate $W/c/pvs-3.json $W/c/pvcs-3.json $W/c/pods-3.json <approved PVs> > $W/c/gate-3.txt \
-     && $K -n kube-system patch configmap local-path-config --type=json --patch-file=$W/c/patch.json; echo "rc=$?"
+   $K get pv -o json > $A/pvs-3.json && $K get pvc -A -o json > $A/pvcs-3.json \
+     && $K get pods -A -o json > $A/pods-3.json \
+     && $T gate $A/pvs-3.json $A/pvcs-3.json $A/pods-3.json <approved PVs> > $A/gate-3.txt \
+     && $K -n kube-system patch configmap local-path-config --type=json --patch-file=$A/patch.json; echo "rc=$?"
    ```
 
    - The patch first tests the ConfigMap's UID, its `resourceVersion` and its whole `data` as read in 1. Any change since 1 (a script, `config.json`, the template, anything) makes the API server refuse it.
-   - On a refusal start again at 1; never patch by hand.
-4. **Check.** `$K -n kube-system get configmap local-path-config -o json > $W/c/cm-after.json`, then `$T verify $W/c/cm-after.json` must print `FIXED:` with rc 0.
-5. **Gate again, then load it now:** the reads and `gate` of 3 into `$W/c/*-5.json` and `gate-5.txt`, chained with `&& $K -n kube-system rollout restart deployment/local-path-provisioner && $K -n kube-system rollout status deployment/local-path-provisioner --timeout=180s; echo "rc=$?"`.
+   - On a refusal of the patch, start again at 1 as attempt `n+1`, at most 3 attempts; never patch by hand. A gate refusal, or a third patch refusal, stops C: then the rollback.
+4. **Check.** `$K -n kube-system get configmap local-path-config -o json > $A/cm-after.json`, then `$T verify $A/cm-after.json` must print `FIXED:` with rc 0.
+5. **Gate again, then load it now:** the reads and `gate` of 3 into `$A/*-5.json` and `$A/gate-5.txt`, chained with `&& $K -n kube-system rollout restart deployment/local-path-provisioner && $K -n kube-system rollout status deployment/local-path-provisioner --timeout=180s; echo "rc=$?"`.
    - Without the restart, the provisioner rereads the mounted file within about two minutes. The restart makes the moment certain.
    - It pauses provisioning for a few seconds.
    - The gate of 3 covers the time in between: the reload can come at any moment after 3.
 
-**Rollback** (same approval as C, into `$W/r/`):
-1. `$K -n kube-system get configmap local-path-config -o json > $W/r/cm.json`, then `$T rollback $W/r/cm.json $W/r/patch.json`. The patch tests UID, `resourceVersion` and `data` the same way.
-2. The patch, chained after the reads and `gate` as in C3, with `--patch-file=$W/r/patch.json`.
-   - In E, the approved PVs are `<PV-a>=<UID-a> <PV-b>=<UID-b>`: whichever of the probe PVs still exist.
-   - When C ran alone, there are none.
-3. The gate and restart of C5, with the same approvals.
-4. `rm -f /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip`. From the next k3s start, k3s manages the add-on again.
-5. **Check that it is plain:**
+**Rollback** (same approval as C, into `$W/r/<n>/`). **It always goes through to 5** (#134 review r4, PM 12-13). It ends in the plain state from every state C can leave: the fix live, the patch refused with the `.skip` file made, or C never past 2.
+- **A gate here records; it does not stop.** The rollback only takes the level out again. The plain template can delete no more than the fixed one, so going on is never worse than stopping with the fix live.
+- **A refusal is reported with its output.** The PVs it names are the ones a helper could have deleted while the fix was live.
+- **The approvals stay as in C:** in E, `<PV-a>=<UID-a> <PV-b>=<UID-b>`, whichever probe PVs exist on a fresh `get pv`; none when C ran alone. With them, the gate output tells the probes apart from anything else.
+
+1. **Attempt `n`** (1, 2, 3): `n=<n>; R=$W/r/$n; mkdir -m 0700 -- "$R"`. Then `$K -n kube-system get configmap local-path-config -o json > $R/cm.json` and `$T rollback $R/cm.json $R/patch.json`.
+   - **`PATCH WRITTEN`, rc 0:** go on with 2.
+   - **`ALREADY PLAIN`, rc 0, no patch file:** the ConfigMap is plain. C3 was refused or never ran, or an earlier attempt landed. Skip 2 and go on with 3.
+   - **Any other result** (a failed read, rc 1, rc 2): attempt `n+1`.
+   - **After the third attempt, stop and report.** This is the only stop in the rollback. The ConfigMap is then neither the k3s default nor the fix as this tool writes it, so someone else changed it, and only the user can decide what to restore.
+2. **The patch,** after a recorded gate:
+
+   ```sh
+   $K get pv -o json > $R/pvs-2.json; $K get pvc -A -o json > $R/pvcs-2.json; $K get pods -A -o json > $R/pods-2.json
+   $T gate $R/pvs-2.json $R/pvcs-2.json $R/pods-2.json <approved PVs> > $R/gate-2.txt; echo "gate rc=$?"
+   $K -n kube-system patch configmap local-path-config --type=json --patch-file=$R/patch.json; echo "rc=$?"
+   ```
+
+   - The patch tests UID, `resourceVersion` and `data` as read in 1. A refusal (rc ≠ 0) goes back to 1 as attempt `n+1`.
+3. **Load it now.** The reads and `gate` of 2 into `$R/*-3.json` and `$R/gate-3.txt`, recorded the same way. Then:
+   `$K -n kube-system rollout restart deployment/local-path-provisioner; $K -n kube-system rollout status deployment/local-path-provisioner --timeout=180s; echo "rc=$?"`.
+   - If this fails, `$K -n kube-system get pods -o wide > $R/provisioner.txt` and go on. The provisioner rereads the plain ConfigMap within about two minutes by itself; 5 checks it.
+4. **Hand the add-on back to k3s.** `M=/var/lib/rancher/k3s/server/manifests; rm -f -- $M/local-storage.yaml.skip; ! test -e $M/local-storage.yaml.skip; echo "rc=$?"`.
+   - B2 found no `.skip` file before C, so any that exists now is this run's.
+   - From the next k3s start, k3s manages the add-on again.
+5. **Check that it is plain.** All of these are run and reported, each with its own rc:
    - `$T plain` on a fresh ConfigMap read must print `PLAIN:` with rc 0;
    - `test -e /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip` must fail;
    - the provisioner is `1/1` available.
+
+   A check that does not pass is reported to the user with its output. It is not retried by changing anything.
 
 ## D. Persistence across k3s restarts and upgrades
 
@@ -204,7 +228,7 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
   - `cause` may be run on whatever is complete. Its answer is reported, and does not change what follows.
 - **Then, in this order:**
   1. **Rollback,** through its check 5. Its gates approve the probe PVs that exist now, each `<name>=<UID>` from a fresh `get pv`. A probe PV still `Bound` to its live PVC needs no approval: `gate` accepts it as it is.
-     - A gate refusal for any other PV still stops, and is reported with its output: that PV is outside this check.
+     - The rollback's gates record and do not stop. A refusal naming any other PV is reported with its output: that PV is outside this check.
   2. **Remove the probe objects.**
      - `writer-a`/`writer-b`, if they exist, deleted by name.
      - Each probe PVC that still exists, deleted with its UID as precondition.
@@ -243,12 +267,18 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    - no Pod's `hostPath` overlaps it, compared the same way. A delete helper mounts the root, so a helper still running refuses: wait until the provisioner stops, then read again.
 2. **Node side, read 1:**
    - `[ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] && stat -c '%d:%i %F' -- "$DIR" > $F/id-1.txt`; `id-1.txt` must say `directory`;
-   - `cat /proc/self/mountinfo > $F/mountinfo-1.txt && $T mounts $F/mountinfo-1.txt "$DIR" "$(stat -c %d -- "$DIR")" > $F/mounts-1.txt` must print `MOUNTS: nothing at, under or of <DIR>` with rc 0 (#134 review r3). It refuses on any of these:
+   - `cat /proc/self/mountinfo > $F/mountinfo-1.txt && $T mounts $F/mountinfo-1.txt "$DIR" "$(stat -c %d -- "$DIR")" > $F/mounts-1.txt` must print `MOUNTS: nothing at, under or of <DIR>` with rc 0 (#134 review r3, r4). It passes only when it is clear that `$DIR` is reached by one path alone. It refuses on any of these:
      - a mount at or under `$DIR`;
-     - `$DIR` or a part of it mounted anywhere else: a bind, recognised by the same device (MAJ:MIN) and a filesystem root at or under `$DIR`'s own place in that filesystem. Kubelet's view of a local volume for a Pod is such a bind;
-     - a mount holding `$DIR` that is not on `$DIR`'s device.
+     - **a hidden or stacked mount** on the way to `$DIR` or on its device: another mount at or above a mount's target that is not one of its parents (mount and parent IDs). Then the mount that really serves `$DIR` is not certain;
+     - a mount holding `$DIR` that is not on `$DIR`'s device;
+     - **`$DIR` shown at another path.** Any other mount of `$DIR`'s device (same MAJ:MIN) whose filesystem root is at, under or above `$DIR`'s own place in that filesystem. This covers:
+       - `$DIR` or a part of it bound elsewhere (kubelet's view of a local volume for a Pod);
+       - a directory holding it bound elsewhere, such as `$ROOT` at `/mnt/fixture-view`, where a Pod could use `/mnt/fixture-view/<PV dir>` as hostPath;
+       - a second mount of the whole filesystem.
 
-     It reads the node's own mount namespace, where kubelet's binds are. A bind of an ancestor such as `/var/lib` elsewhere only shows the same tree, and is accepted.
+     **It reads the node's own mount namespace,** where kubelet's binds are.
+
+     **F stops when this cannot be shown (PM 12-13).** Some setups that are in fact safe also refuse, such as a directory bound over itself. Then the user decides about the PV.
 3. **Right before `rm`, one chained command.**
    - It reads the cluster again and runs `manual` on the fresh lists. Its output must equal read 1's, so a PV, PVC or Pod that started using the path since then stops it.
    - It repeats the node checks, and only then removes:
