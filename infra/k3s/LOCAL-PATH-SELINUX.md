@@ -156,9 +156,8 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    - **The volume's identity, for `cause`,** before anything can remove it. This is the filesystem name the audit log uses, and the inode of the directory and of every entry under it:
 
      ```sh
-     MM=$(findmnt -n -o MAJ:MIN --target "$DIR") && D=$(readlink -e "/sys/dev/block/$MM")        && { printf 'dev %s
-' "${D##*/}"; find "$DIR" -xdev -printf 'ino %i
-'; } > volid.txt; echo "rc=$?"
+     MM=$(findmnt -n -o MAJ:MIN --target "$DIR") && D=$(readlink -e "/sys/dev/block/$MM") \
+       && { printf 'dev %s\n' "${D##*/}"; find "$DIR" -xdev -printf 'ino %i\n'; } > volid.txt; echo "rc=$?"
      ```
 4. Delete `writer-a`. Then delete `probe-a` with its UID as precondition: `$K delete --raw /api/v1/namespaces/<ns>/persistentvolumeclaims/probe-a -f -` with `{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"<uid>"}}` on stdin.
 5. Within 100 s, while the helper Pod exists:
@@ -189,16 +188,35 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
 - **E3, a new volume end to end** (into `$W/e/b/`):
   1. **The namespace from E1 is reused; it is not created again.** `$T probe <run-id> b $W/e/b`, then `$K create -f` only `$W/e/b/pvc.json` and `$W/e/b/pod.json`. Then E1 2–3 for `writer-b` and `probe-b`.
      - This also shows that the **create** helper works with the new template: the PVC binds and the writer succeeds.
+     - A failure here is not E1's "stop": C is live, so it goes to **"After C, any failure"** below.
   2. Delete both as in E1 4.
   3. `$K wait --for=delete pv/<PV-b> --timeout=300s`, then `stat "<DIR-b>"` on the node must fail with "No such file".
   - **Pass:** E3 removed both the PV and the directory.
-  - **Fail:**
-    1. Capture the helper as in E1 5–6.
-    2. Run the C rollback, with both probe PVs (`<name>=<UID>`) approved, through its check 5.
-    3. Wait until no `helper-pod-delete-<probe PV>` has existed for 5 minutes, so the provisioner has given up.
-    4. Remove each probe PV still present with F.
-    5. Delete the namespace.
-    6. A final `gate` with no approvals must pass.
+  - **Any other result:** "After C, any failure" below.
+
+**After C, any failure** (#134 review r3). This covers every failed or unclear step from C3 on: E2, E3 1–3 (create, writer, deletes, waits), and a failing read among them.
+- **This path is the exception to the rule that a failed read stops the step:** C is live, so stopping would leave it live.
+- **Diagnostics come first, but never block the rollback.**
+  - Into `$W/e/fail/`, take what is still there, each with its rc recorded:
+    - `helper.json`, `helper.log`, `events.json`, `inspect.json`, `avc.txt` as in E1 5, for the probe PV whose delete failed;
+    - the probe PVCs, PVs and Pods (`get -o json`).
+  - A read that fails or finds nothing, such as `NotFound` because the helper was never made or was already removed at its timeout, is written down as missing and **does not stop this path**.
+  - `cause` may be run on whatever is complete. Its answer is reported, and does not change what follows.
+- **Then, in this order:**
+  1. **Rollback,** through its check 5. Its gates approve the probe PVs that exist now, each `<name>=<UID>` from a fresh `get pv`. A probe PV still `Bound` to its live PVC needs no approval: `gate` accepts it as it is.
+     - A gate refusal for any other PV still stops, and is reported with its output: that PV is outside this check.
+  2. **Remove the probe objects.**
+     - `writer-a`/`writer-b`, if they exist, deleted by name.
+     - Each probe PVC that still exists, deleted with its UID as precondition.
+     - A PVC without a PV (`Pending`) leaves nothing behind.
+  3. **Wait for the provisioner to give up:** no `helper-pod-delete-<probe PV>` for 5 minutes. With the template back to plain, such a helper fails again as before C.
+  4. **F for each probe PV still present.**
+  5. **Delete the namespace.** A final `gate` with no approvals must pass, and so must `$T plain` on a fresh read.
+- **Report:**
+  - which step failed;
+  - the diagnostics taken and missing;
+  - the rollback result;
+  - what F removed.
 - **E4, the end.**
   - `$K delete namespace issue134-check-<run-id>` (no PVC is left in it).
   - `$T inventory` on a fresh `get pv` must equal B3, except for the probe PVs, which must be gone.
@@ -212,7 +230,7 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
 1. **Cluster side, read 1:**
    - `$K get pv <pv> -o json > $F/pv-1.json`;
    - `$K get pv -o json > $F/pvs-1.json`, `$K get pvc -A -o json > $F/pvcs-1.json`, `$K get pods -A -o json > $F/pods-1.json`, each with rc 0;
-   - `ROOT=` the `local-path root:` that `$T verify` prints on a fresh ConfigMap read;
+   - `$K -n kube-system get configmap local-path-config -o json > $F/cm.json`, then `$T root $F/cm.json` with rc 0. It checks the ConfigMap in full and accepts it plain (before C or after a rollback) or fixed, and prints `local-path root: <path> (helperPod.yaml plain|fixed)`. `ROOT=` that path;
    - `$T manual $F/pv-1.json $F/pvs-1.json $F/pvcs-1.json $F/pods-1.json "$ROOT" > $F/manual-1.txt` must print the `PV`, `claim` and `DIR` lines with rc 0; `DIR=` its `DIR` line.
 
    It refuses unless all of these hold:
@@ -225,7 +243,12 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    - no Pod's `hostPath` overlaps it, compared the same way. A delete helper mounts the root, so a helper still running refuses: wait until the provisioner stops, then read again.
 2. **Node side, read 1:**
    - `[ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] && stat -c '%d:%i %F' -- "$DIR" > $F/id-1.txt`; `id-1.txt` must say `directory`;
-   - `findmnt -rn -o TARGET > $F/mounts-1.txt` with rc 0. No line may be `$DIR` or start with `$DIR/`.
+   - `cat /proc/self/mountinfo > $F/mountinfo-1.txt && $T mounts $F/mountinfo-1.txt "$DIR" "$(stat -c %d -- "$DIR")" > $F/mounts-1.txt` must print `MOUNTS: nothing at, under or of <DIR>` with rc 0 (#134 review r3). It refuses on any of these:
+     - a mount at or under `$DIR`;
+     - `$DIR` or a part of it mounted anywhere else: a bind, recognised by the same device (MAJ:MIN) and a filesystem root at or under `$DIR`'s own place in that filesystem. Kubelet's view of a local volume for a Pod is such a bind;
+     - a mount holding `$DIR` that is not on `$DIR`'s device.
+
+     It reads the node's own mount namespace, where kubelet's binds are. A bind of an ancestor such as `/var/lib` elsewhere only shows the same tree, and is accepted.
 3. **Right before `rm`, one chained command.**
    - It reads the cluster again and runs `manual` on the fresh lists. Its output must equal read 1's, so a PV, PVC or Pod that started using the path since then stops it.
    - It repeats the node checks, and only then removes:
@@ -237,8 +260,8 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
      && cmp -s $F/manual-1.txt $F/manual-2.txt \
      && [ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] \
      && [ "$(stat -c '%d:%i %F' -- "$DIR")" = "$(cat $F/id-1.txt)" ] \
-     && findmnt -rn -o TARGET > $F/mounts-2.txt \
-     && ! grep -qxF -- "$DIR" $F/mounts-2.txt && ! grep -qF -- "$DIR/" $F/mounts-2.txt \
+     && cat /proc/self/mountinfo > $F/mountinfo-2.txt \
+     && $T mounts $F/mountinfo-2.txt "$DIR" "$(stat -c %d -- "$DIR")" > $F/mounts-2.txt \
      && rm -rf --one-file-system -- "$DIR"; echo "rc=$?"
    ```
 
@@ -257,5 +280,5 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
 
 | File | What it is |
 | --- | --- |
-| `backend/ops/issue134_localpath.py` | `inventory`, `patch`, `verify`, `plain`, `rollback`, `gate`, `cause`, `manual`, `probe`. It reads and writes files only; it never accesses the cluster. Standard library, Python 3.9. |
+| `backend/ops/issue134_localpath.py` | `inventory`, `patch`, `verify`, `plain`, `root`, `rollback`, `gate`, `cause`, `manual`, `mounts`, `probe`. It reads and writes files only; it never accesses the cluster. Standard library, Python 3.9. |
 | `backend/config_tests/test_issue134_localpath.py` | Its unit tests: shapes only. |

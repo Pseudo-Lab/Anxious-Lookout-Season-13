@@ -501,3 +501,91 @@ def test_probe_writes_restricted_disposable_objects(tmp_path, capsys):
                                           ('r202612131200', 'A'), ('r202612131200', '-')])
 def test_probe_refuses_other_names(tmp_path, run_id, name):
     assert run('probe', run_id, name, str(tmp_path / 'x')) == 1
+
+
+# --- #134 review r3 ----------------------------------------------------------------------------------------------
+
+def test_cause_not_shown_when_the_helper_level_already_dominates(tmp_path, capsys):
+    """A helper at s0:c0.c1023 (what C gives) already holds both volume categories: MCS cannot have denied it."""
+    wide = 'system_u:system_r:container_t:s0:c0.c1023'
+    assert cause(tmp_path, avc_text=avc(level='s0:c0.c1023'), crictl=inspect(label=wide)) == 1
+    assert 'already dominates the volume level' in capsys.readouterr().out
+    both = 'system_u:system_r:container_t:s0:c235,c1007,c9'
+    assert cause(tmp_path, avc_text=avc(level='s0:c235,c1007,c9'), crictl=inspect(label=both)) == 1
+
+
+@pytest.mark.parametrize('level, cats', [('s0', set()), ('s0:c1,c5', {1, 5}), ('s0:c0.c3', {0, 1, 2, 3}),
+                                         ('s0-s0:c3,c4', {3, 4}), ('s0:c1,c3.c4', {1, 3, 4})])
+def test_categories(level, cats):
+    assert lp.categories(level) == cats
+
+
+@pytest.mark.parametrize('level', ['s1:c1', 's0:c5.c1', 's0:c1024', 's0:x1'])
+def test_categories_refuse_malformed(level):
+    with pytest.raises(lp.Refused):
+        lp.categories(level)
+
+
+def test_root_reads_plain_and_fixed(tmp_path, capsys):
+    assert run('root', dump(tmp_path, 'a.json', cm())) == 0
+    assert capsys.readouterr().out.strip() == 'local-path root: %s (helperPod.yaml plain)' % ROOT
+    run('patch', dump(tmp_path, 'b.json', cm()), str(tmp_path / 'p.json'))
+    fixed = apply(cm(), json.loads((tmp_path / 'p.json').read_text()))
+    assert run('root', dump(tmp_path, 'c.json', fixed)) == 0
+    assert capsys.readouterr().out.strip().endswith('(helperPod.yaml fixed)')
+    assert run('root', dump(tmp_path, 'd.json', cm(teardown='rm -rf /'))) == 1
+
+
+DIR = ROOT + '/pvc-claim-uid_m2-hosting_c'
+ROOT_MOUNTS = ('1 0 252:0 / / rw shared:1 - xfs /dev/mapper/ocivolume-root rw\n'
+               '40 1 8:1 / /boot rw shared:5 - xfs /dev/sda1 rw\n'
+               '60 1 0:50 / /run/user/0 rw - tmpfs tmpfs rw\n')
+ST_DEV = str((252 << 8) | 0)  # makedev(252, 0)
+
+
+def mounts(tmp_path, extra='', directory=DIR, st_dev=ST_DEV, base=ROOT_MOUNTS):
+    return run('mounts', dump(tmp_path, 'mountinfo.txt', base + extra), directory, st_dev)
+
+
+def test_mounts_pass_without_anything_of_the_directory(tmp_path, capsys):
+    # a bind of an ancestor elsewhere only shows the same tree
+    assert mounts(tmp_path, '70 1 252:0 /var/lib /mnt/varlib rw - xfs /dev/mapper/ocivolume-root rw\n') == 0
+    assert capsys.readouterr().out.strip() == 'MOUNTS: nothing at, under or of %s' % DIR
+
+
+@pytest.mark.parametrize('extra, match', [
+    ('70 1 252:0 / %s rw - xfs /dev/x rw\n' % DIR, 'mounted at or under'),
+    ('70 1 0:60 / %s/sub rw - tmpfs tmpfs rw\n' % DIR, 'mounted at or under'),
+    # review r3: the directory bound to another place (kubelet's view of a local volume is such a bind)
+    ('70 1 252:0 %s /mnt/fixture-view rw - xfs /dev/mapper/ocivolume-root rw\n' % DIR, 'mounted elsewhere'),
+    ('70 1 252:0 %s/data /var/lib/kubelet/pods/u/volumes/v rw - xfs /dev/mapper/ocivolume-root rw\n' % DIR,
+     'mounted elsewhere'),
+    ('70 1 252:0 %s /mnt/with\\040space rw - xfs /dev/mapper/ocivolume-root rw\n' % DIR, 'mnt/with space'),
+])
+def test_mounts_refuse_mounts_at_under_or_of_the_directory(tmp_path, capsys, extra, match):
+    assert mounts(tmp_path, extra) == 1
+    assert match in capsys.readouterr().out
+
+
+def test_mounts_find_the_place_inside_a_separate_filesystem(tmp_path, capsys):
+    """/var on its own device: DIR sits at /lib/rancher/... inside it; a bind of that place is found."""
+    var = '80 1 253:3 / /var rw - xfs /dev/mapper/var rw\n'
+    st_dev = str((253 << 8) | 3)
+    assert mounts(tmp_path, var, st_dev=st_dev) == 0
+    capsys.readouterr()
+    bind = '81 1 253:3 /lib/rancher/k3s/storage/pvc-claim-uid_m2-hosting_c /mnt/v rw - xfs /dev/mapper/var rw\n'
+    assert mounts(tmp_path, var + bind, st_dev=st_dev) == 1
+    assert 'mounted elsewhere: /mnt/v' in capsys.readouterr().out
+    other_dev = '82 1 252:0 /lib/rancher/k3s/storage/pvc-claim-uid_m2-hosting_c /mnt/w rw - xfs /dev/x rw\n'
+    assert mounts(tmp_path, var + other_dev, st_dev=st_dev) == 0  # the same path on another device is another tree
+
+
+@pytest.mark.parametrize('kwargs, match', [
+    (dict(st_dev=str((253 << 8) | 3)), 'not on its device 253:3'),
+    (dict(st_dev='x'), 'decimal device'),
+    (dict(directory='relative'), 'normalized absolute'),
+    (dict(base='garbage\n'), 'malformed'),
+])
+def test_mounts_refuse_unclear_inputs(tmp_path, capsys, kwargs, match):
+    assert mounts(tmp_path, **kwargs) == 1
+    assert match in capsys.readouterr().out

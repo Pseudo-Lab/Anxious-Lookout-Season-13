@@ -7,6 +7,8 @@
     python3 -I -B backend/ops/issue134_localpath.py cause POD LOG AVC DIR_CONTEXT VOLID INSPECT
     python3 -I -B backend/ops/issue134_localpath.py gate PVS PVCS PODS [NAME=UID ...]  # nothing else pending
     python3 -I -B backend/ops/issue134_localpath.py plain CONFIGMAP_JSON            # rolled back?
+    python3 -I -B backend/ops/issue134_localpath.py root CONFIGMAP_JSON             # F's root, plain or fixed
+    python3 -I -B backend/ops/issue134_localpath.py mounts MOUNTINFO DIR ST_DEV     # F: no mount at/under/of DIR
     python3 -I -B backend/ops/issue134_localpath.py manual PV PVS PVCS PODS ROOT     # the manual path's checks
     python3 -I -B backend/ops/issue134_localpath.py probe RUN NAME OUTDIR            # disposable check objects
 
@@ -167,6 +169,14 @@ def cmd_verify(cm_path):
     return 0
 
 
+def cmd_root(cm_path):
+    """The local-path root for F, from a ConfigMap checked in full and found either plain or fixed (#134 review r3):
+    F runs with or without C."""
+    data, root = configmap(load(cm_path))
+    print('local-path root: %s (helperPod.yaml %s)' % (root, state(data)))
+    return 0
+
+
 def cmd_plain(cm_path):
     data, root = configmap(load(cm_path))
     print('local-path root: %s' % root)
@@ -210,6 +220,24 @@ def level_of(context):
     if not match:
         raise Refused('%r is not an SELinux context' % context.strip())
     return match.group(3), match.group(4)
+
+
+def categories(level):
+    """The category set of an MCS level's high part: s0:c1,c5 / s0:c0.c1023 / s0-s0:c3,c4."""
+    high = level.split('-')[-1]
+    sensitivity, _, cats = high.partition(':')
+    if sensitivity != 's0':
+        raise Refused('level %r is not at sensitivity s0' % level)
+    found = set()
+    for part in cats.split(',') if cats else []:
+        low, _, top = part.partition('.')
+        if not re.fullmatch(r'c[0-9]+', low) or (top and not re.fullmatch(r'c[0-9]+', top)):
+            raise Refused('level %r has malformed categories' % level)
+        first, last = int(low[1:]), int(top[1:]) if top else int(low[1:])
+        if last < first or last > 1023:
+            raise Refused('level %r has malformed categories' % level)
+        found.update(range(first, last + 1))
+    return found
 
 
 def rfc3339(value):
@@ -270,6 +298,7 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path, inspect_path):
     label = helper_label(pod, load(inspect_path))
     if level_of(label)[0] != 'container_t':
         raise Refused('the helper container label %s is not container_t' % label)
+    helper_cats = categories(level_of(label)[1])
     status = pod.get('status') or {}
     statuses = status.get('containerStatuses') or []
     terminated = ((statuses[0].get('state') or {}).get('terminated') or {}) if len(statuses) == 1 else {}
@@ -308,6 +337,9 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path, inspect_path):
                     and s_level != dir_level:
                 helper_levels.add(s_level)
                 tied += 1
+    if categories(dir_level) <= helper_cats:
+        reasons.append('the helper level %s already dominates the volume level %s, so MCS cannot be what denied it'
+                       % (level_of(label)[1], dir_level))
     if not helper_levels:
         reasons.append('no enforced AVC denial of rm from container_t on level %s, in the helper run, on the '
                        'volume' % dir_level)
@@ -388,6 +420,58 @@ def items(path, kind):
     if any(item.get('kind') not in (None, kind) for item in doc['items']):
         raise Refused('%s holds objects other than %s' % (path, kind))
     return doc['items']
+
+
+def unescape(field):
+    return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), field)
+
+
+def mountinfo_rows(text):
+    rows = []
+    for line in text.splitlines():
+        fields = line.split(' ')
+        if '-' not in fields[6:] or len(fields) < 10:
+            raise Refused('a mountinfo line is malformed')
+        rows.append({'dev': fields[2], 'root': unescape(fields[3]), 'target': unescape(fields[4])})
+    if not rows:
+        raise Refused('the mountinfo is empty')
+    return rows
+
+
+def under(path, base):
+    return path == base or path.startswith(base.rstrip('/') + '/')
+
+
+def cmd_mounts(mountinfo_path, directory, st_dev):
+    """F2 and F3 on the node (#134 review r3): refuse when anything is mounted at or under DIR, or when DIR or
+    anything below it is mounted anywhere else (a bind mount: the same device, a filesystem root at or under
+    DIR's own place in that filesystem; kubelet's view of a local volume is such a bind). DIR's place is taken
+    from the mount that holds it (the last, deepest target above it), whose device must be DIR's st_dev
+    (`stat -c %d`). Mounts of an ancestor elsewhere only show the same tree and are not refused."""
+    if not directory.startswith('/') or posixpath.normpath(directory) != directory or directory == '/':
+        raise Refused('DIR is not a normalized absolute path')
+    if not st_dev.isdigit():
+        raise Refused('ST_DEV is not a decimal device number')
+    dev = int(st_dev)
+    major, minor = ((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfff), (dev & 0xff) | ((dev >> 12) & ~0xff)
+    with open(mountinfo_path, encoding='utf-8', errors='surrogateescape') as stream:
+        rows = mountinfo_rows(stream.read())
+    found = sorted(row['target'] for row in rows if under(row['target'], directory))
+    if found:
+        raise Refused('mounted at or under the directory: %s' % ', '.join(found[:5]))
+    holders = [row for row in rows if under(directory, row['target'])]
+    depth = max(len(row['target'].rstrip('/')) for row in holders) if holders else None
+    holder = [row for row in holders if len(row['target'].rstrip('/')) == depth][-1:] if holders else []
+    if not holder or holder[0]['dev'] != '%d:%d' % (major, minor):
+        raise Refused('the mount holding the directory is not on its device %d:%d' % (major, minor))
+    holder = holder[0]
+    rest = directory[len(holder['target'].rstrip('/')):]
+    inside = posixpath.normpath(holder['root'].rstrip('/') + rest) if rest else holder['root']
+    binds = sorted(row['target'] for row in rows if row['dev'] == holder['dev'] and under(row['root'], inside))
+    if binds:
+        raise Refused('the directory or a part of it is mounted elsewhere: %s' % ', '.join(binds[:5]))
+    print('MOUNTS: nothing at, under or of %s' % directory)
+    return 0
 
 
 def identical(a, b):
@@ -513,12 +597,14 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     commands = {('inventory', 1): cmd_inventory, ('patch', 2): cmd_patch, ('rollback', 2): cmd_rollback,
                 ('verify', 1): cmd_verify, ('cause', 6): cmd_cause, ('manual', 5): cmd_manual,
-                ('probe', 3): cmd_probe, ('plain', 1): cmd_plain}
+                ('probe', 3): cmd_probe, ('plain', 1): cmd_plain, ('root', 1): cmd_root,
+                ('mounts', 3): cmd_mounts}
     command = commands.get((argv[0], len(argv) - 1)) if argv else None
     if argv and argv[0] == 'gate' and len(argv) >= 4:
         command = cmd_gate
     if command is None:
-        print('usage: inventory PVS | patch CM OUT | verify CM | plain CM | rollback CM OUT | '
+        print('usage: inventory PVS | patch CM OUT | verify CM | plain CM | root CM | rollback CM OUT | '
+              'mounts MOUNTINFO DIR ST_DEV | '
               'cause POD LOG AVC DIRCTX VOLID INSPECT | '
               'manual PV PVS PVCS PODS ROOT | probe RUN NAME OUTDIR | gate PVS PVCS PODS [NAME=UID...]')
         return 2
