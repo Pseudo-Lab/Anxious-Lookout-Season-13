@@ -576,7 +576,7 @@ Run them in this order:
        - G3's table (one mount per device) does not fit this, so G5 held the path back until this procedure.
      - **The tool**, as root on the node: `python3 -I -B backend/ops/issue124_g3_mounts.py`. It changes nothing. Each run reads the live state itself and keeps its raw reads in a new directory:
        - `/proc/self/mountinfo`;
-       - `losetup -l -n -r -O NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR`;
+       - `losetup -l -n --raw -O NAME,MAJ:MIN,BACK-MAJ:MIN,BACK-INO,AUTOCLEAR` (`-r` would be `--read-only`, refused in list mode: #134);
        - the mountinfo of every other mount namespace.
        - rc 0 is a pass, rc 1 a refusal with its reason, rc 2 a failed read. Anything but 0 stops.
        - **"Of the tree"** means a mount of a table loop device, or a mount of the self-bind's filesystem (same MAJ:MIN) whose root is the self-bind's root or lies under it: another view of the same files.

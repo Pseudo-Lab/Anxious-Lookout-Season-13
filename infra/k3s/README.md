@@ -10,6 +10,7 @@ The active network baseline is [issue #13 decision C](https://github.com/Pseudo-
 - Host VCN: `10.0.0.0/24`; Pods: `10.42.0.0/16`; Services: `10.43.0.0/16`.
 - Cilium replaces Flannel and kube-router policy; kube-proxy remains enabled. IPv4 only.
 - One node has no high availability; local-path PVCs depend on its disk.
+- **local-path on the SELinux-enforcing node (#134):** the packaged provisioner's delete helper cannot remove a used volume (MCS), so a `Delete` PV stays `Released` with its directory. The fix (the helper Pod's level `s0:c0.c1023`, kept by `local-storage.yaml.skip`), its checks, its effect on k3s upgrades and the manual cleanup are in [LOCAL-PATH-SELINUX.md](LOCAL-PATH-SELINUX.md).
 - **There is no development cluster.** The x86_64 development VM `anxious-dev` (#48) was deleted on 2026-12-11 with the user's approval (#125). Development and verification run in Docker. No place rehearses these procedures before production, so a procedure's first run on production is its first run on k3s from current source. The VM's build guide `DEV-VM.md` was removed in #125; its last version is in commit c88e9d3. Its node-generic steps are in "New node" and "Site checks" below.
 - [PARITY.md](PARITY.md) keeps the production records and recorded decisions, with the development VM's last recorded state as history.
 
