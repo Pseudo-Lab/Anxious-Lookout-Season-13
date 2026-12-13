@@ -4,7 +4,8 @@
     python3 -I -B backend/ops/issue134_localpath.py patch CONFIGMAP_JSON OUT_JSON   # the fix, as a JSON patch
     python3 -I -B backend/ops/issue134_localpath.py verify CONFIGMAP_JSON           # is the fix live?
     python3 -I -B backend/ops/issue134_localpath.py rollback CONFIGMAP_JSON OUT_JSON
-    python3 -I -B backend/ops/issue134_localpath.py cause POD_JSON LOG_TXT AVC_TXT DIR_CONTEXT_TXT
+    python3 -I -B backend/ops/issue134_localpath.py cause POD LOG AVC DIR_CONTEXT VOLID
+    python3 -I -B backend/ops/issue134_localpath.py gate PVS PVCS PODS [ALLOWED_PV ...]  # nothing else pending
     python3 -I -B backend/ops/issue134_localpath.py manual PV PVS PVCS PODS ROOT     # the manual path's checks
     python3 -I -B backend/ops/issue134_localpath.py probe RUN NAME OUTDIR            # disposable check objects
 
@@ -23,11 +24,13 @@ the ConfigMap's UID and the key's current text, so a concurrent change makes kub
 Every input must have exactly the shape written below, else rc 1 with REFUSED: the step stops and is reported.
 rc 0 = pass, 1 = refused (or cause not shown), 2 = usage or unreadable input. Standard library only, Python 3.9.
 """
+import calendar
 import json
 import os
 import posixpath
 import re
 import sys
+import time
 
 NAMESPACE, NAME = 'kube-system', 'local-path-config'
 LEVEL = 's0:c0.c1023'
@@ -44,6 +47,10 @@ PROVISIONER = 'rancher.io/local-path'
 CONTEXT = re.compile(r'([a-z][a-z0-9_]*_u):([a-z][a-z0-9_]*_r):([a-z][a-z0-9_]*_t):'
                      r'(s0(?::c[0-9]+(?:[.,]c[0-9]+)*)?(?:-s0(?::c[0-9]+(?:[.,]c[0-9]+)*)?)?)')
 VOLUME_LEVEL = re.compile(r's0:c(0|[1-9][0-9]{0,3}),c(0|[1-9][0-9]{0,3})')
+AUDIT_TIME = re.compile(r'msg=audit\(([0-9]+)(?:\.[0-9]+)?:[0-9]+\)')
+AVC_DEV = re.compile(r'\bdev="([^"]*)"')
+AVC_INO = re.compile(r'\bino=([0-9]+)\b')
+SLACK = 2  # seconds around the helper container's run: kubelet times are whole seconds
 AVC = re.compile(r'avc:\s+denied\s+\{[^}]*\}\s+for\s.*?\bcomm="([^"]*)".*?\bscontext=(\S+)\s+tcontext=(\S+)\s+'
                  r'tclass=(\S+)(?:\s+permissive=([01]))?')
 
@@ -67,8 +74,8 @@ def configmap(doc):
     meta = doc.get('metadata') or {}
     if doc.get('kind') != 'ConfigMap' or meta.get('namespace') != NAMESPACE or meta.get('name') != NAME:
         raise Refused('not ConfigMap %s/%s' % (NAMESPACE, NAME))
-    if not isinstance(meta.get('uid'), str) or not meta['uid']:
-        raise Refused('the ConfigMap has no UID')
+    if not all(isinstance(meta.get(key), str) and meta[key] for key in ('uid', 'resourceVersion')):
+        raise Refused('the ConfigMap has no UID or resourceVersion')
     data = doc.get('data')
     if not isinstance(data, dict) or set(data) != {'config.json', 'setup', 'teardown', 'helperPod.yaml'}:
         raise Refused('the ConfigMap keys are not exactly config.json, setup, teardown, helperPod.yaml')
@@ -102,8 +109,11 @@ def state(data):
 
 
 def json_patch(doc, data, old, new):
+    """Applies only to the ConfigMap exactly as read and checked (#134 review r1): same UID, same resourceVersion
+    and the same data, every key, so a changed setup, teardown or config.json makes the API server refuse."""
     return [{'op': 'test', 'path': '/metadata/uid', 'value': doc['metadata']['uid']},
-            {'op': 'test', 'path': '/data/helperPod.yaml', 'value': data['helperPod.yaml']},
+            {'op': 'test', 'path': '/metadata/resourceVersion', 'value': doc['metadata']['resourceVersion']},
+            {'op': 'test', 'path': '/data', 'value': data},
             {'op': 'replace', 'path': '/data/helperPod.yaml', 'value': data['helperPod.yaml'].replace(old, new, 1)}]
 
 
@@ -123,7 +133,7 @@ def cmd_patch(cm_path, out):
     if data['helperPod.yaml'].count('\nspec:\n') != 1:
         raise Refused('helperPod.yaml has not exactly one spec line')
     patch = json_patch(doc, data, '\nspec:\n', '\nspec:\n' + SECURITY)
-    if not FIXED.fullmatch(norm(patch[2]['value'])):
+    if not FIXED.fullmatch(norm(patch[-1]['value'])):
         raise Refused('the patched helperPod.yaml would not be the #134 fix')
     write(out, patch)
     print('PATCH WRITTEN: helperPod.yaml gets pod securityContext.seLinuxOptions.level %s' % LEVEL)
@@ -140,7 +150,7 @@ def cmd_rollback(cm_path, out):
     if data['helperPod.yaml'].count('\nspec:\n' + SECURITY) != 1:
         raise Refused('the #134 block is not in helperPod.yaml exactly as written')
     patch = json_patch(doc, data, '\nspec:\n' + SECURITY, '\nspec:\n')
-    if not PLAIN.fullmatch(norm(patch[2]['value'])):
+    if not PLAIN.fullmatch(norm(patch[-1]['value'])):
         raise Refused('the rolled-back helperPod.yaml would not be the k3s default')
     write(out, patch)
     print('PATCH WRITTEN: helperPod.yaml back to the k3s default')
@@ -192,10 +202,24 @@ def level_of(context):
     return match.group(3), match.group(4)
 
 
-def cmd_cause(pod_path, log_path, avc_path, dir_path):
-    """CAUSE only when the helper Pod failed, its log shows rm denied on VOL_DIR, the directory carries a two-category
-    container_file_t level, and the audit log has an enforced denial of `rm` from container_t at another level
-    on that level. Anything less is NOT SHOWN: stop and tell PM (#134)."""
+def rfc3339(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return calendar.timegm(time.strptime(value, '%Y-%m-%dT%H:%M:%SZ'))
+    except ValueError:
+        return None
+
+
+def cmd_cause(pod_path, log_path, avc_path, dir_path, volid_path):
+    """CAUSE only when this helper run is tied to denials of this volume (#134 review r1):
+    - the helper Pod failed, and its container's start and finish times are known;
+    - its log has "rm: ... Permission denied" on VOL_DIR;
+    - the directory is container_file_t with two categories (DIR_CONTEXT);
+    - the audit log has enforced AVC denials of `rm` from container_t at one other level, on exactly that level,
+      timed within the container's run (+-SLACK s), on the volume's filesystem (VOLID `dev <name>`, the name the
+      audit record gives) and on an inode of the volume or below it (VOLID `ino <n>` lines).
+    Anything less is NOT SHOWN: stop and tell PM (#134)."""
     pod = load(pod_path)
     meta, spec = pod.get('metadata') or {}, pod.get('spec') or {}
     if pod.get('kind') != 'Pod' or meta.get('namespace') != NAMESPACE \
@@ -204,14 +228,24 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path):
     containers = spec.get('containers') or []
     env = {item.get('name'): item.get('value') for item in (containers[0].get('env') or [])} if containers else {}
     vol_dir = env.get('VOL_DIR')
-    if not isinstance(vol_dir, str) or not vol_dir.startswith('/'):
-        raise Refused('the helper Pod has no absolute VOL_DIR')
+    if len(containers) != 1 or not isinstance(vol_dir, str) or not vol_dir.startswith('/'):
+        raise Refused('the helper Pod has not one container with an absolute VOL_DIR')
+    with open(volid_path, encoding='utf-8') as stream:
+        volid = [line.split(' ', 1) for line in stream.read().splitlines()]
+    if not volid or volid[0][0] != 'dev' or len(volid[0]) != 2 or not volid[0][1] \
+            or len(volid) < 2 or any(len(item) != 2 or item[0] != 'ino' or not item[1].isdigit()
+                                     for item in volid[1:]):
+        raise Refused('VOLID is not one "dev <name>" line followed by "ino <n>" lines')
+    dev_name, inodes = volid[0][1], {int(item[1]) for item in volid[1:]}
     status = pod.get('status') or {}
-    exits = [((cs.get('state') or {}).get('terminated') or {}).get('exitCode')
-             for cs in status.get('containerStatuses') or []]
+    statuses = status.get('containerStatuses') or []
+    terminated = ((statuses[0].get('state') or {}).get('terminated') or {}) if len(statuses) == 1 else {}
+    started, finished = rfc3339(terminated.get('startedAt')), rfc3339(terminated.get('finishedAt'))
     reasons = []
-    if not (status.get('phase') == 'Failed' or any(code not in (None, 0) for code in exits)):
+    if status.get('phase') != 'Failed' and terminated.get('exitCode') in (None, 0):
         reasons.append('the helper Pod did not fail (phase %s)' % status.get('phase'))
+    if started is None or finished is None or finished < started:
+        reasons.append('the helper container has no start and finish time')
     with open(log_path, encoding='utf-8', errors='replace') as stream:
         log = stream.read().splitlines()
     if not any(line.startswith('rm: ') and 'Permission denied' in line and posixpath.basename(vol_dir) in line
@@ -222,24 +256,62 @@ def cmd_cause(pod_path, log_path, avc_path, dir_path):
     if dir_type != 'container_file_t' or not VOLUME_LEVEL.fullmatch(dir_level):
         raise Refused('the volume directory is %s:%s, not container_file_t with two categories' % (dir_type,
                                                                                                     dir_level))
-    helper_levels = set()
+    helper_levels, tied = set(), 0
     with open(avc_path, encoding='utf-8', errors='replace') as stream:
         for line in stream:
-            match = AVC.search(line)
-            if not match or match.group(1) != 'rm' or match.group(5) == '1':
+            match, when = AVC.search(line), AUDIT_TIME.search(line)
+            dev, ino = AVC_DEV.search(line), AVC_INO.search(line)
+            if not match or not when or not dev or not ino or match.group(1) != 'rm' or match.group(5) == '1':
+                continue
+            if started is None or finished is None \
+                    or not started - SLACK <= int(when.group(1)) <= finished + SLACK:
+                continue
+            if dev.group(1) != dev_name or int(ino.group(1)) not in inodes:
                 continue
             (s_type, s_level), (t_type, t_level) = level_of(match.group(2)), level_of(match.group(3))
             if s_type == 'container_t' and t_type == 'container_file_t' and t_level == dir_level \
                     and s_level != dir_level:
                 helper_levels.add(s_level)
+                tied += 1
     if not helper_levels:
-        reasons.append('no enforced AVC denial of rm from container_t on level %s' % dir_level)
+        reasons.append('no enforced AVC denial of rm from container_t on level %s, in the helper run, on the '
+                       'volume' % dir_level)
+    elif len(helper_levels) != 1:
+        reasons.append('the tied denials come from %d levels, not one helper' % len(helper_levels))
     if reasons:
         print('NOT SHOWN: %s. Stop and report to PM (#134): the cause is not shown to be SELinux.'
               % '; '.join(reasons))
         return 1
-    print('CAUSE: SELinux MCS. The helper ran at %s, the volume %s carries %s, rm was denied.'
-          % (', '.join(sorted(helper_levels)), vol_dir, dir_level))
+    print('CAUSE: SELinux MCS. The helper ran at %s, the volume %s carries %s; %d denials of rm on it during '
+          'the helper run.' % (helper_levels.pop(), vol_dir, dir_level, tied))
+    return 0
+
+
+def cmd_gate(pvs_path, pvcs_path, pods_path, *allowed):
+    """Right before the fix goes live (C3, C5; #134 review r1): a restarted or reloaded provisioner queues every PV
+    again and acts on each Released Delete one. So nothing may be pending outside the approved probe PVs (ALLOWED):
+    no local-path PV that is Released, Failed or being deleted with policy Delete, no PVC being deleted on a
+    local-path PV, and no delete helper Pod for another PV."""
+    pvs = items(pvs_path, 'PersistentVolume')
+    local = {pv['metadata']['name']: pv for pv in pvs if local_path_pv(pv)}
+    found = []
+    for name, pv in sorted(local.items()):
+        spec, phase = pv.get('spec') or {}, (pv.get('status') or {}).get('phase')
+        pending = phase in ('Released', 'Failed') or pv['metadata'].get('deletionTimestamp')
+        if pending and spec.get('persistentVolumeReclaimPolicy') == 'Delete' and name not in allowed:
+            found.append('PV %s (%s)' % (name, phase))
+    for pvc in items(pvcs_path, 'PersistentVolumeClaim'):
+        volume = (pvc.get('spec') or {}).get('volumeName')
+        if pvc['metadata'].get('deletionTimestamp') and volume in local and volume not in allowed:
+            found.append('PVC %s/%s being deleted' % (pvc['metadata'].get('namespace'), pvc['metadata'].get('name')))
+    for pod in items(pods_path, 'Pod'):
+        name = str(pod['metadata'].get('name', ''))
+        if pod['metadata'].get('namespace') == NAMESPACE and name.startswith('helper-pod-delete-') \
+                and name[len('helper-pod-delete-'):] not in allowed:
+            found.append('helper Pod %s' % name)
+    if found:
+        raise Refused('deletes outside the approved probes are pending: %s' % ', '.join(found[:10]))
+    print('GATE: no local-path delete is pending outside %s' % (', '.join(allowed) or 'nothing'))
     return 0
 
 
@@ -262,7 +334,9 @@ def cmd_manual(pv_path_arg, pvs_path, pvcs_path, pods_path, root):
     is pvc-<claim UID>_<namespace>_<claim> directly under ROOT, and nothing may still use it, read now across all
     namespaces: no PVC with the claim's UID or bound to the PV, no other PV whose path overlaps the directory
     (either way), no Pod with a volume from the claim, no Pod hostPath overlapping it (a delete helper mounts
-    ROOT, so a helper still running refuses). Prints the names the node-side checks use."""
+    ROOT, so a helper still running refuses). Paths are compared as written and as resolved on this node (the
+    tool runs there), so a symlink to the directory counts (#134 review r1). Prints the names the node-side
+    checks use; run again right before rm, its output must be the same."""
     if not root.startswith('/') or posixpath.normpath(root) != root or root == '/':
         raise Refused('ROOT is not a normalized absolute path')
     pv = load(pv_path_arg)
@@ -281,12 +355,15 @@ def cmd_manual(pv_path_arg, pvs_path, pvcs_path, pods_path, root):
     if path != expected:
         raise Refused('the PV path %r is not %r' % (path, expected))
     name = pv['metadata']['name']
+    if os.path.realpath(path) != path:
+        raise Refused('the directory path %r is not canonical on this node' % path)
     if any(item['metadata'].get('uid') == claim['uid'] or (item.get('spec') or {}).get('volumeName') == name
            for item in items(pvcs_path, 'PersistentVolumeClaim')):
         raise Refused('a PVC still has the claim UID or is bound to the PV')
     for other in items(pvs_path, 'PersistentVolume'):
         other_path = pv_path(other.get('spec') or {})
-        if other['metadata'].get('name') != name and other_path and overlaps(other_path, path):
+        if other['metadata'].get('name') != name and other_path \
+                and (overlaps(other_path, path) or overlaps(os.path.realpath(other_path), path)):
             raise Refused('PV %s uses a path overlapping the directory' % other['metadata'].get('name'))
     for pod in items(pods_path, 'Pod'):
         where = '%s/%s' % (pod['metadata'].get('namespace'), pod['metadata'].get('name'))
@@ -295,7 +372,7 @@ def cmd_manual(pv_path_arg, pvs_path, pvcs_path, pods_path, root):
             if pod['metadata'].get('namespace') == claim['namespace'] and source.get('claimName') == claim['name']:
                 raise Refused('Pod %s uses the claim' % where)
             host = (volume.get('hostPath') or {}).get('path')
-            if isinstance(host, str) and overlaps(host, path):
+            if isinstance(host, str) and (overlaps(host, path) or overlaps(os.path.realpath(host), path)):
                 raise Refused('Pod %s has a hostPath overlapping the directory (a helper still running?)' % where)
     print('PV %s uid %s' % (name, pv['metadata']['uid']))
     print('claim %s/%s uid %s' % (claim['namespace'], claim['name'], claim['uid']))
@@ -359,12 +436,14 @@ def cmd_probe(run, name, outdir):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     commands = {('inventory', 1): cmd_inventory, ('patch', 2): cmd_patch, ('rollback', 2): cmd_rollback,
-                ('verify', 1): cmd_verify, ('cause', 4): cmd_cause, ('manual', 5): cmd_manual,
+                ('verify', 1): cmd_verify, ('cause', 5): cmd_cause, ('manual', 5): cmd_manual,
                 ('probe', 3): cmd_probe}
     command = commands.get((argv[0], len(argv) - 1)) if argv else None
+    if argv and argv[0] == 'gate' and len(argv) >= 4:
+        command = cmd_gate
     if command is None:
-        print('usage: inventory PVS | patch CM OUT | verify CM | rollback CM OUT | cause POD LOG AVC DIRCTX | '
-              'manual PV PVS PVCS PODS ROOT | probe RUN NAME OUTDIR')
+        print('usage: inventory PVS | patch CM OUT | verify CM | rollback CM OUT | cause POD LOG AVC DIRCTX VOLID | '
+              'manual PV PVS PVCS PODS ROOT | probe RUN NAME OUTDIR | gate PVS PVCS PODS [PV...]')
         return 2
     try:
         return command(*argv[1:])

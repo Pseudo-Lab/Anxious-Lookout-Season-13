@@ -1,4 +1,5 @@
 """#134: the local-path helper fix, its checks and the cause classifier (shapes only: no SELinux here)."""
+import calendar
 import json
 import subprocess
 import sys
@@ -20,7 +21,8 @@ def cm(helper=HELPER, **data):
     values = {'config.json': CONFIG % ROOT, 'setup': SETUP, 'teardown': TEARDOWN, 'helperPod.yaml': helper}
     values.update(data)
     return {'kind': 'ConfigMap', 'apiVersion': 'v1', 'data': values,
-            'metadata': {'name': 'local-path-config', 'namespace': 'kube-system', 'uid': 'cm-uid-1'}}
+            'metadata': {'name': 'local-path-config', 'namespace': 'kube-system', 'uid': 'cm-uid-1',
+                         'resourceVersion': '100'}}
 
 
 def dump(tmp_path, name, doc):
@@ -56,8 +58,10 @@ def test_patch_adds_only_the_level_and_verify_then_passes(tmp_path, capsys):
     text = capsys.readouterr().out
     assert 'local-path root: %s' % ROOT in text and 'PATCH WRITTEN' in text
     patch = json.loads(out.read_text())
-    assert [op['op'] for op in patch] == ['test', 'test', 'replace']
-    assert patch[0] == {'op': 'test', 'path': '/metadata/uid', 'value': 'cm-uid-1'}
+    assert [op['op'] for op in patch] == ['test', 'test', 'test', 'replace']
+    assert patch[:3] == [{'op': 'test', 'path': '/metadata/uid', 'value': 'cm-uid-1'},
+                         {'op': 'test', 'path': '/metadata/resourceVersion', 'value': '100'},
+                         {'op': 'test', 'path': '/data', 'value': before['data']}]
     after = apply(before, patch)
     assert after['data']['helperPod.yaml'] == HELPER.replace(
         '\nspec:\n', '\nspec:\n  securityContext:\n    seLinuxOptions:\n      level: "s0:c0.c1023"\n')
@@ -81,6 +85,27 @@ def test_the_patch_fails_on_a_concurrent_change(tmp_path):
     other['metadata']['uid'] = 'recreated'
     with pytest.raises(AssertionError, match='test op failed'):
         apply(other, patch)
+
+
+@pytest.mark.parametrize('command', ['patch', 'rollback'])
+@pytest.mark.parametrize('key', ['teardown', 'setup', 'config.json', 'resourceVersion'])
+def test_a_change_to_anything_read_makes_the_patch_fail(tmp_path, command, key):
+    """#134 review r1: same UID and template, but a changed script, config or resourceVersion: the API server
+    must refuse the patch, for the fix and for the rollback."""
+    plain = cm()
+    if command == 'rollback':
+        run('patch', dump(tmp_path, 'p.json', plain), str(tmp_path / 'fix.json'))
+        plain = apply(plain, json.loads((tmp_path / 'fix.json').read_text()))
+    assert run(command, dump(tmp_path, 'cm.json', plain), str(tmp_path / 'out.json')) == 0
+    patch = json.loads((tmp_path / 'out.json').read_text())
+    changed = json.loads(json.dumps(plain))
+    if key == 'resourceVersion':
+        changed['metadata']['resourceVersion'] = '101'
+    else:
+        changed['data'][key] += '\nrm -rf /'
+    with pytest.raises(AssertionError, match='test op failed'):
+        apply(changed, patch)
+    assert apply(plain, patch)['data']['helperPod.yaml'] != plain['data']['helperPod.yaml']
 
 
 def test_rollback_restores_the_k3s_default_exactly(tmp_path, capsys):
@@ -126,6 +151,9 @@ def test_anything_but_the_expected_shape_refuses(tmp_path, capsys, change, match
 
 
 def test_other_objects_and_extra_keys_refuse(tmp_path, capsys):
+    no_rv = cm()
+    del no_rv['metadata']['resourceVersion']
+    assert run('verify', dump(tmp_path, 'n.json', no_rv)) == 1
     other = cm()
     other['metadata']['name'] = 'something-else'
     assert run('verify', dump(tmp_path, 'a.json', other)) == 1
@@ -236,41 +264,58 @@ def test_manual_refuses_while_anything_still_uses_it(tmp_path, capsys, others, m
 VOL = ROOT + '/pvc-d7e80ee8_ns_c'
 DIR_CTX = 'system_u:object_r:container_file_t:s0:c235,c1007\n'
 LOG = "rm: can't remove '%s/probe': Permission denied\nrm: can't remove '%s': Directory not empty\n" % (VOL, VOL)
-AVC_LINE = ('type=AVC msg=audit(1765500000.123:4567): avc:  denied  { remove_name } for  pid=4242 comm="rm" '
-            'name="probe" dev="dm-0" ino=358479064 scontext=system_u:system_r:container_t:s0:c12,c345 '
-            'tcontext=system_u:object_r:container_file_t:s0:c235,c1007 tclass=dir permissive=0\n')
+START = calendar.timegm((2026, 12, 13, 5, 0, 0, 0, 0, 0))
+VOLID = 'dev dm-0\nino 358479063\nino 358479064\n'
 
 
-def helper_pod(phase='Failed', name='helper-pod-delete-pvc-d7e80ee8', exit_code=1, vol=VOL):
+def avc(when=START + 1, ino=358479063, dev='dm-0', name='probe', level='s0:c12,c345', comm='rm',
+        target='s0:c235,c1007', permissive=0, source='container_t'):
+    return ('type=AVC msg=audit(%d.123:4567): avc:  denied  { remove_name } for  pid=4242 comm="%s" '
+            'name="%s" dev="%s" ino=%d scontext=system_u:system_r:%s:%s '
+            'tcontext=system_u:object_r:container_file_t:%s tclass=dir permissive=%d\n'
+            % (when, comm, name, dev, ino, source, level, target, permissive))
+
+
+def helper_pod(phase='Failed', name='helper-pod-delete-pvc-d7e80ee8', exit_code=1, vol=VOL,
+               started='2026-12-13T05:00:00Z', finished='2026-12-13T05:00:02Z'):
+    terminated = {'exitCode': exit_code}
+    terminated.update({key: value for key, value in (('startedAt', started), ('finishedAt', finished)) if value})
     return {'kind': 'Pod', 'metadata': {'name': name, 'namespace': 'kube-system'},
             'spec': {'containers': [{'name': 'helper-pod', 'env': [{'name': 'VOL_DIR', 'value': vol}]}]},
-            'status': {'phase': phase, 'containerStatuses': [
-                {'state': {'terminated': {'exitCode': exit_code}}}]}}
+            'status': {'phase': phase, 'containerStatuses': [{'state': {'terminated': terminated}}]}}
 
 
-def cause(tmp_path, pod=None, log=LOG, avc=AVC_LINE, dirctx=DIR_CTX):
+def cause(tmp_path, pod=None, log=LOG, avc_text=None, dirctx=DIR_CTX, volid=VOLID):
     return run('cause', dump(tmp_path, 'pod.json', pod or helper_pod()), dump(tmp_path, 'log.txt', log),
-               dump(tmp_path, 'avc.txt', avc), dump(tmp_path, 'dir.txt', dirctx))
+               dump(tmp_path, 'avc.txt', avc() if avc_text is None else avc_text), dump(tmp_path, 'dir.txt', dirctx),
+               dump(tmp_path, 'volid.txt', volid))
 
 
 def test_cause_selinux_when_everything_agrees(tmp_path, capsys):
-    assert cause(tmp_path) == 0
+    assert cause(tmp_path, avc_text=avc() + avc(ino=358479064, when=START + 2)) == 0
     assert capsys.readouterr().out.strip() == (
-        'CAUSE: SELinux MCS. The helper ran at s0:c12,c345, the volume %s carries s0:c235,c1007, rm was denied.'
-        % VOL)
+        'CAUSE: SELinux MCS. The helper ran at s0:c12,c345, the volume %s carries s0:c235,c1007; 2 denials of rm '
+        'on it during the helper run.' % VOL)
 
 
 @pytest.mark.parametrize('kwargs, reason', [
     (dict(pod=helper_pod(phase='Succeeded', exit_code=0)), 'did not fail'),
+    (dict(pod=helper_pod(started=None)), 'no start and finish time'),
     (dict(log="rm: can't remove '%s': Read-only file system\n" % VOL), 'Permission denied'),
     (dict(log=''), 'Permission denied'),
-    (dict(avc=''), 'no enforced AVC denial'),
-    (dict(avc='<no matches>\n'), 'no enforced AVC denial'),
-    (dict(avc=AVC_LINE.replace('permissive=0', 'permissive=1')), 'no enforced AVC denial'),
-    (dict(avc=AVC_LINE.replace('comm="rm"', 'comm="sh"')), 'no enforced AVC denial'),
-    (dict(avc=AVC_LINE.replace('c235,c1007 tclass', 'c1,c2 tclass')), 'no enforced AVC denial'),
-    (dict(avc=AVC_LINE.replace('container_t:s0:c12,c345', 'container_t:s0:c235,c1007')), 'no enforced AVC'),
-    (dict(avc=AVC_LINE.replace(':container_t:', ':spc_t:')), 'no enforced AVC denial'),
+    (dict(avc_text=''), 'no enforced AVC denial'),
+    (dict(avc_text='<no matches>\n'), 'no enforced AVC denial'),
+    (dict(avc_text=avc(permissive=1)), 'no enforced AVC denial'),
+    (dict(avc_text=avc(comm='sh')), 'no enforced AVC denial'),
+    (dict(avc_text=avc(target='s0:c1,c2')), 'no enforced AVC denial'),
+    (dict(avc_text=avc(level='s0:c235,c1007')), 'no enforced AVC'),
+    (dict(avc_text=avc(source='spc_t')), 'no enforced AVC denial'),
+    # #134 review r1: a failed helper plus denials that belong to something else
+    (dict(avc_text=avc(ino=999, name='other')), 'no enforced AVC denial'),
+    (dict(avc_text=avc(dev='dm-1')), 'no enforced AVC denial'),
+    (dict(avc_text=avc(when=START - 60)), 'no enforced AVC denial'),
+    (dict(avc_text=avc(when=START + 600)), 'no enforced AVC denial'),
+    (dict(avc_text=avc() + avc(level='s0:c7,c8')), 'from 2 levels'),
 ])
 def test_cause_not_shown_stops(tmp_path, capsys, kwargs, reason):
     assert cause(tmp_path, **kwargs) == 1
@@ -280,10 +325,13 @@ def test_cause_not_shown_stops(tmp_path, capsys, kwargs, reason):
 
 @pytest.mark.parametrize('kwargs, match', [
     (dict(pod=helper_pod(name='helper-pod-create-pvc-x')), 'not a local-path delete helper'),
-    (dict(pod=helper_pod(vol='relative')), 'no absolute VOL_DIR'),
+    (dict(pod=helper_pod(vol='relative')), 'absolute VOL_DIR'),
     (dict(dirctx='?\n'), 'not an SELinux context'),
     (dict(dirctx='system_u:object_r:container_file_t:s0\n'), 'two categories'),
     (dict(dirctx='system_u:object_r:var_lib_t:s0:c1,c2\n'), 'two categories'),
+    (dict(volid='ino 1\n'), 'VOLID'),
+    (dict(volid='dev dm-0\n'), 'VOLID'),
+    (dict(volid='dev dm-0\nino x\n'), 'VOLID'),
 ])
 def test_cause_refuses_inputs_of_another_shape(tmp_path, capsys, kwargs, match):
     assert cause(tmp_path, **kwargs) == 1
@@ -291,8 +339,66 @@ def test_cause_refuses_inputs_of_another_shape(tmp_path, capsys, kwargs, match):
 
 
 def test_cause_reads_ranges_in_the_audit_log(tmp_path):
-    avc = 'noise line\n' + AVC_LINE.replace('container_t:s0:c12,c345', 'container_t:s0-s0:c12,c345')
-    assert cause(tmp_path, avc=avc) == 0
+    assert cause(tmp_path, avc_text='noise line\n' + avc(level='s0-s0:c12,c345')) == 0
+
+
+# --- gate --------------------------------------------------------------------------------------------------------
+
+def gate(tmp_path, pvs=(), pvcs=(), pods=(), allowed=()):
+    lists = [dump(tmp_path, name, {'kind': 'List', 'items': list(found)})
+             for name, found in (('pvs.json', pvs), ('pvcs.json', pvcs), ('pods.json', pods))]
+    return run('gate', *lists, *allowed)
+
+
+def test_gate_passes_with_only_bound_or_retain_and_approved_probes(tmp_path, capsys):
+    pvs = [pv('pvc-svc'), pv('pvc-ret', 'Retain', 'Released'), pv('pvc-probe', phase='Released'),
+           pv('other', phase='Released', provisioner='ebs.csi')]
+    pods = [pod(ns='kube-system', name='helper-pod-delete-pvc-probe')]
+    assert gate(tmp_path, pvs=pvs, pods=pods, allowed=['pvc-probe']) == 0
+    assert capsys.readouterr().out.strip() == 'GATE: no local-path delete is pending outside pvc-probe'
+
+
+@pytest.mark.parametrize('kwargs, match', [
+    (dict(pvs=[pv('pvc-x', phase='Released')]), 'PV pvc-x (Released)'),
+    (dict(pvs=[pv('pvc-x', phase='Failed')]), 'PV pvc-x (Failed)'),
+    (dict(pvs=[dict(pv('pvc-x'), metadata=dict(pv('pvc-x')['metadata'], deletionTimestamp='t'))]), 'PV pvc-x'),
+    (dict(pvs=[pv('pvc-x')], pvcs=[{'kind': 'PersistentVolumeClaim', 'metadata': {
+        'namespace': 'n', 'name': 'c', 'deletionTimestamp': 't'}, 'spec': {'volumeName': 'pvc-x'}}]),
+     'PVC n/c being deleted'),
+    (dict(pods=[pod(ns='kube-system', name='helper-pod-delete-pvc-x')]), 'helper Pod helper-pod-delete-pvc-x'),
+])
+def test_gate_refuses_any_other_pending_delete(tmp_path, capsys, kwargs, match):
+    assert gate(tmp_path, allowed=['pvc-probe'], **kwargs) == 1
+    out = capsys.readouterr().out
+    assert 'deletes outside the approved probes are pending' in out and match in out
+
+
+def test_gate_needs_its_three_lists(tmp_path):
+    assert run('gate', str(tmp_path / 'a')) == 2
+
+
+# --- manual: paths resolved on the node (#134 review r1) ---------------------------------------------------------
+
+def test_manual_compares_resolved_paths(tmp_path, capsys):
+    root = tmp_path / 'storage'
+    (root / 'pvc-claim-uid_m2-hosting_c').mkdir(parents=True)
+    (tmp_path / 'link').symlink_to(root / 'pvc-claim-uid_m2-hosting_c')
+    target = pv('pvc-x', phase='Released', path=str(root / 'pvc-claim-uid_m2-hosting_c'))
+    assert manual(tmp_path, target, root=str(root)) == 0
+    capsys.readouterr()
+    assert manual(tmp_path, target, root=str(root), pods=[pod(host=str(tmp_path / 'link'))]) == 1
+    assert 'hostPath overlapping' in capsys.readouterr().out
+    assert manual(tmp_path, target, root=str(root), pvs=[pv('pvc-z', path=str(tmp_path / 'link'))]) == 1
+    assert 'PV pvc-z uses a path' in capsys.readouterr().out
+
+
+def test_manual_refuses_a_directory_reached_through_a_symlink(tmp_path, capsys):
+    real = tmp_path / 'real'
+    (real / 'pvc-claim-uid_m2-hosting_c').mkdir(parents=True)
+    (tmp_path / 'storage').symlink_to(real)
+    target = pv('pvc-x', phase='Released', path=str(tmp_path / 'storage' / 'pvc-claim-uid_m2-hosting_c'))
+    assert manual(tmp_path, target, root=str(tmp_path / 'storage')) == 1
+    assert 'not canonical' in capsys.readouterr().out
 
 
 # --- probe objects -----------------------------------------------------------------------------------------------

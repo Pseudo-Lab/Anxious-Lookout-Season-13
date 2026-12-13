@@ -77,22 +77,40 @@ This page gives:
 
 ## C. The fix (production change, approved; into `$W/c/`)
 
+**Why a gate.** A reloaded or restarted provisioner queues every PV again and runs the delete helper for each `Released` `Delete` local-path PV (sig-storage-lib-external-provisioner). With the fix, such a helper now succeeds. So right before the fix goes live (3) and right before the restart (5), `$T gate` must show that **no delete is pending except the PVs approved for this run**: in E, only E1's `probe-a` PV; when C runs alone, none. It refuses on:
+- a local-path `Delete` PV that is `Released`, `Failed` or being deleted;
+- a PVC being deleted on a local-path PV;
+- a delete helper Pod for another PV.
+
+A refusal stops C. Such a PV is reported to the user, who decides about it before C runs again.
+
 1. **Fresh read and patch file.** `$K -n kube-system get configmap local-path-config -o json > $W/c/cm-before.json`, then `$T patch $W/c/cm-before.json $W/c/patch.json`.
-   - If it prints `PATCH WRITTEN` with rc 0: go on.
-   - If it prints `ALREADY FIXED`: skip to 4.
-2. **Keep k3s from rewriting it.** `test -f /var/lib/rancher/k3s/server/manifests/local-storage.yaml && touch /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip; echo "rc=$?"`, then `ls -l` that directory into `$W/c/manifests.txt`. See D for what this changes.
-3. **The patch.** `$K -n kube-system patch configmap local-path-config --type=json --patch-file=$W/c/patch.json; echo "rc=$?"`.
-   - The patch first tests the ConfigMap's UID and the template's current text, so a change since 1 makes it fail.
-   - On failure, start again at 1; never patch by hand.
+   - `PATCH WRITTEN`, rc 0: go on with 2–5.
+   - `ALREADY FIXED`, rc 0: do 2 (the `.skip` file must exist even then, or the next k3s start undoes the fix), skip 3, and do 4 and 5.
+2. **Keep k3s from rewriting it.** `M=/var/lib/rancher/k3s/server/manifests; test -f $M/local-storage.yaml && touch $M/local-storage.yaml.skip && test -f $M/local-storage.yaml.skip && ! test -L $M/local-storage.yaml.skip; echo "rc=$?"`, then `ls -l $M > $W/c/manifests.txt`.
+   - k3s checks only that `local-storage.yaml.skip` exists next to the manifest; its content does not matter. So that is what is checked.
+   - See D for what this changes.
+3. **Gate, then the patch, one chained command** (`<approved PVs>`: E1's `probe-a` PV in E, nothing otherwise):
+
+   ```sh
+   $K get pv -o json > $W/c/pvs-3.json && $K get pvc -A -o json > $W/c/pvcs-3.json \
+     && $K get pods -A -o json > $W/c/pods-3.json \
+     && $T gate $W/c/pvs-3.json $W/c/pvcs-3.json $W/c/pods-3.json <approved PVs> > $W/c/gate-3.txt \
+     && $K -n kube-system patch configmap local-path-config --type=json --patch-file=$W/c/patch.json; echo "rc=$?"
+   ```
+
+   - The patch first tests the ConfigMap's UID, its `resourceVersion` and its whole `data` as read in 1. Any change since 1 (a script, `config.json`, the template, anything) makes the API server refuse it.
+   - On a refusal start again at 1; never patch by hand.
 4. **Check.** `$K -n kube-system get configmap local-path-config -o json > $W/c/cm-after.json`, then `$T verify $W/c/cm-after.json` must print `FIXED:` with rc 0.
-5. **Load it now.** `$K -n kube-system rollout restart deployment/local-path-provisioner && $K -n kube-system rollout status deployment/local-path-provisioner --timeout=180s; echo "rc=$?"`.
-   - Without this, the provisioner rereads the mounted file within about two minutes. The restart makes the moment certain.
-   - It pauses provisioning for a few seconds, and touches no volume.
+5. **Gate again, then load it now:** the reads and `gate` of 3 into `$W/c/*-5.json` and `gate-5.txt`, chained with `&& $K -n kube-system rollout restart deployment/local-path-provisioner && $K -n kube-system rollout status deployment/local-path-provisioner --timeout=180s; echo "rc=$?"`.
+   - Without the restart, the provisioner rereads the mounted file within about two minutes. The restart makes the moment certain.
+   - It pauses provisioning for a few seconds.
+   - The gate of 3 covers the time in between: the reload can come at any moment after 3.
 
 **Rollback** (same approval as C, into `$W/r/`):
-1. `$K -n kube-system get configmap local-path-config -o json > $W/r/cm.json`, then `$T rollback $W/r/cm.json $W/r/patch.json`.
-2. `$K -n kube-system patch configmap local-path-config --type=json --patch-file=$W/r/patch.json`.
-3. The restart of C5.
+1. `$K -n kube-system get configmap local-path-config -o json > $W/r/cm.json`, then `$T rollback $W/r/cm.json $W/r/patch.json`. The patch tests UID, `resourceVersion` and `data` the same way.
+2. The patch, chained after the reads and `gate` as in C3, with `--patch-file=$W/r/patch.json`.
+3. The gate and restart of C5.
 4. `rm -f /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip`. From the next k3s start, k3s manages the add-on again.
 
 ## D. Persistence across k3s restarts and upgrades
@@ -127,6 +145,13 @@ This page gives:
    - `$K get pv "$PV" -o json > pv.json`;
    - `DIR=` its `.spec.local.path`;
    - `stat -c %C "$DIR" > dirctx.txt` on the node. A `container_file_t` level with two categories is expected (the writer's).
+   - **The volume's identity, for `cause`,** before anything can remove it. This is the filesystem name the audit log uses, and the inode of the directory and of every entry under it:
+
+     ```sh
+     MM=$(findmnt -n -o MAJ:MIN --target "$DIR") && D=$(readlink -e "/sys/dev/block/$MM")        && { printf 'dev %s
+' "${D##*/}"; find "$DIR" -xdev -printf 'ino %i
+'; } > volid.txt; echo "rc=$?"
+     ```
 4. Delete `writer-a`. Then delete `probe-a` with its UID as precondition: `$K delete --raw /api/v1/namespaces/<ns>/persistentvolumeclaims/probe-a -f -` with `{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"<uid>"}}` on stdin.
 5. Within 100 s, while the helper Pod exists:
    - repeat `$K -n kube-system get pod helper-pod-delete-$PV -o json > helper.json` until `.status.phase` is `Failed` or `Succeeded`;
@@ -134,15 +159,25 @@ This page gives:
    - `$K -n kube-system get events --field-selector involvedObject.name=helper-pod-delete-$PV -o json > events.json` and `$K -n kube-system logs deployment/local-path-provisioner --since=15m > provisioner.log`. These are kept as the record; the classifier does not read them;
    - `ausearch -m AVC -ts today --input-logs > avc.txt 2> avc.err </dev/null` (rc 0, or rc 1 with `<no matches>`);
    - `stat -c %C "$DIR" > dirctx.txt` again.
-6. `$T cause helper.json helper.log avc.txt dirctx.txt`:
-   - **`CAUSE: SELinux MCS …`, rc 0:** report the two levels and go on with C, then E2.
+6. `$T cause helper.json helper.log avc.txt dirctx.txt volid.txt`. It ties the denials to this helper run and this volume; denials of other files, other times or other filesystems do not count. It prints `CAUSE` only when all of these hold:
+   - the helper failed, with known start and finish times;
+   - its log has `rm: … Permission denied` on the volume;
+   - the audit log has enforced denials of `rm`:
+     - from `container_t` at exactly one level, other than the volume's;
+     - on the volume's level;
+     - within the helper container's run (±2 s);
+     - on the volume's filesystem (`dev`), on an inode of the volume or below it.
+
+   Its answers:
+   - **`CAUSE: SELinux MCS …`, rc 0:** report the two levels and the count, and go on with C, with `probe-a`'s PV as the one approved PV of its gate. Then E2.
    - **`NOT SHOWN: …`, rc 1:** **stop and report to PM; the cause is not shown to be SELinux.** Do not run C. `probe-a`'s PV is left `Released`. After the provisioner gives up (no `helper-pod-delete-$PV` for 5 minutes), remove it with F, as approved for this check.
 
 **E2. After C:**
 - **`probe-a`'s PV.** The provisioner retries it with the new template. `$K wait --for=delete pv/$PV --timeout=900s`, then on the node `stat "$DIR"` must fail with "No such file".
   - If the PV is still there after 900 s, that is not yet a failure: the provisioner backs off. Report it, go on to E3, and remove it with F at the end.
 - **E3, a new volume end to end** (into `$W/e/b/`):
-  1. `probe-b` and `writer-b` as in E1 1–3. This also shows that the **create** helper works with the new template: the PVC binds and the writer succeeds.
+  1. **The namespace from E1 is reused; it is not created again.** `$T probe <run-id> b $W/e/b`, then `$K create -f` only `$W/e/b/pvc.json` and `$W/e/b/pod.json`. Then E1 2–3 for `writer-b` and `probe-b`.
+     - This also shows that the **create** helper works with the new template: the PVC binds and the writer succeeds.
   2. Delete both as in E1 4.
   3. `$K wait --for=delete pv/<PV-b> --timeout=300s`, then `stat "<DIR-b>"` on the node must fail with "No such file".
   - **Pass:** E3 removed both the PV and the directory.
@@ -155,43 +190,54 @@ This page gives:
 
 ## F. Manual cleanup of a `Delete` local-path PV (production change, approved per PV)
 
-**Use it** when C cannot be used, when a helper fails again, or for a PV the provisioner has given up on. This is #124 ④4/⑤'s path, with the checks made by the tool and repeated right before `rm`. Work in `$W/f/<pv>/`.
+**Use it** when C cannot be used, when a helper fails again, or for a PV the provisioner has given up on. This is #134's order (#124 ④4/⑤): identity read, again right before `rm`, `rm -rf --one-file-system`, then the PV deleted under a UID precondition. Work in `F=$W/f/<pv>` (mode 0700).
 
-1. **Cluster side, read now:**
-   - `$K get pv <pv> -o json > pv.json`;
-   - `$K get pv -o json > pvs.json`, `$K get pvc -A -o json > pvcs.json`, `$K get pods -A -o json > pods.json`, each with rc 0;
+1. **Cluster side, read 1:**
+   - `$K get pv <pv> -o json > $F/pv-1.json`;
+   - `$K get pv -o json > $F/pvs-1.json`, `$K get pvc -A -o json > $F/pvcs-1.json`, `$K get pods -A -o json > $F/pods-1.json`, each with rc 0;
    - `ROOT=` the `local-path root:` that `$T verify` prints on a fresh ConfigMap read;
-   - `$T manual pv.json pvs.json pvcs.json pods.json "$ROOT"` must print `PV`, `claim` and `DIR` lines with rc 0.
+   - `$T manual $F/pv-1.json $F/pvs-1.json $F/pvcs-1.json $F/pods-1.json "$ROOT" > $F/manual-1.txt` must print the `PV`, `claim` and `DIR` lines with rc 0; `DIR=` its `DIR` line.
 
    It refuses unless all of these hold:
    - the PV is a `Released` local-path `Delete` PV of type `local`;
-   - its directory is `pvc-<claim UID>_<namespace>_<claim>` directly under the root;
+   - its directory is `pvc-<claim UID>_<namespace>_<claim>` directly under the root, and its path resolves to itself on the node;
    - no PVC has the claim's UID or is bound to the PV;
-   - no other PV's path overlaps the directory, either way;
+   - no other PV's path overlaps the directory, either way, compared as written and as resolved on the node, so a symlink counts;
    - no Pod uses the claim;
-   - no Pod's `hostPath` overlaps the directory. A delete helper mounts the root, so a helper still running refuses. Wait until the provisioner stops, then read again.
-2. **Node side, read 1**, with `DIR` from 1:
-   - `[ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] && stat -c '%d:%i %F' -- "$DIR" > $W/f/<pv>/id-1.txt`;
-   - `findmnt -rn -o TARGET > $W/f/<pv>/mounts-1.txt`, with rc 0. No line may be `$DIR` or start with `$DIR/`;
-   - `id-1.txt` must say `directory`.
-3. **Delete the PV** with its UID as precondition: `$K delete --raw /api/v1/persistentvolumes/<pv> -f -`, with `{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"<PV uid>"}}` on stdin. A conflict stops.
-4. **Right before `rm`, one chained command:**
+   - no Pod's `hostPath` overlaps it, compared the same way. A delete helper mounts the root, so a helper still running refuses: wait until the provisioner stops, then read again.
+2. **Node side, read 1:**
+   - `[ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] && stat -c '%d:%i %F' -- "$DIR" > $F/id-1.txt`; `id-1.txt` must say `directory`;
+   - `findmnt -rn -o TARGET > $F/mounts-1.txt` with rc 0. No line may be `$DIR` or start with `$DIR/`.
+3. **Right before `rm`, one chained command.**
+   - It reads the cluster again and runs `manual` on the fresh lists. Its output must equal read 1's, so a PV, PVC or Pod that started using the path since then stops it.
+   - It repeats the node checks, and only then removes:
 
    ```sh
-   [ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] \
-     && [ "$(stat -c '%d:%i %F' -- "$DIR")" = "$(cat $W/f/<pv>/id-1.txt)" ] \
-     && findmnt -rn -o TARGET > $W/f/<pv>/mounts-2.txt \
-     && ! grep -qxF -- "$DIR" $W/f/<pv>/mounts-2.txt \
-     && ! grep -qF -- "$DIR/" $W/f/<pv>/mounts-2.txt \
+   $K get pv <pv> -o json > $F/pv-2.json && $K get pv -o json > $F/pvs-2.json \
+     && $K get pvc -A -o json > $F/pvcs-2.json && $K get pods -A -o json > $F/pods-2.json \
+     && $T manual $F/pv-2.json $F/pvs-2.json $F/pvcs-2.json $F/pods-2.json "$ROOT" > $F/manual-2.txt \
+     && cmp -s $F/manual-1.txt $F/manual-2.txt \
+     && [ "$(realpath -e -- "$ROOT")" = "$ROOT" ] && [ "$(realpath -e -- "$DIR")" = "$DIR" ] \
+     && [ "$(stat -c '%d:%i %F' -- "$DIR")" = "$(cat $F/id-1.txt)" ] \
+     && findmnt -rn -o TARGET > $F/mounts-2.txt \
+     && ! grep -qxF -- "$DIR" $F/mounts-2.txt && ! grep -qF -- "$DIR/" $F/mounts-2.txt \
      && rm -rf --one-file-system -- "$DIR"; echo "rc=$?"
    ```
 
    - Then `stat -- "$DIR"` must fail with "No such file".
    - Any failed check leaves the directory. It is reported, not removed.
+4. **The PV, with its UID as precondition.** The UID is the 4th field of `manual-1.txt`'s `PV` line. Send `{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"<that UID>"}}` on stdin to `$K delete --raw /api/v1/persistentvolumes/<pv> -f -`.
+   - A conflict or `NotFound` is reported.
+   - `NotFound` can be the provisioner having finished the delete itself in between: with C live it may.
+
+**Between the steps.** The PV stays `Released` until 4, so the provisioner may still retry its helper.
+- Without C, such a helper fails as before.
+- With C, it may remove the directory first. 3 then stops at `realpath -e`, with nothing left to remove.
+- A helper running during 3 makes `manual` refuse, because its `hostPath` is the root.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `backend/ops/issue134_localpath.py` | `inventory`, `patch`, `verify`, `rollback`, `cause`, `manual`, `probe`. It reads and writes files only; it never accesses the cluster. Standard library, Python 3.9. |
+| `backend/ops/issue134_localpath.py` | `inventory`, `patch`, `verify`, `rollback`, `gate`, `cause`, `manual`, `probe`. It reads and writes files only; it never accesses the cluster. Standard library, Python 3.9. |
 | `backend/config_tests/test_issue134_localpath.py` | Its unit tests: shapes only. |
