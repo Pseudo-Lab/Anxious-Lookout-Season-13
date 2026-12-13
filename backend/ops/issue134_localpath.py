@@ -8,6 +8,7 @@
     python3 -I -B backend/ops/issue134_localpath.py gate PVS PVCS PODS [NAME=UID ...]  # nothing else pending
     python3 -I -B backend/ops/issue134_localpath.py plain CONFIGMAP_JSON            # rolled back?
     python3 -I -B backend/ops/issue134_localpath.py root CONFIGMAP_JSON             # F's root, plain or fixed
+    python3 -I -B backend/ops/issue134_localpath.py fresh plain|fixed CM PODS PODS CM  # new provisioner on it
     python3 -I -B backend/ops/issue134_localpath.py mounts MOUNTINFO DIR ST_DEV     # F: no mount at/under/of DIR
     python3 -I -B backend/ops/issue134_localpath.py manual PV PVS PVCS PODS ROOT     # the manual path's checks
     python3 -I -B backend/ops/issue134_localpath.py probe RUN NAME OUTDIR            # disposable check objects
@@ -183,6 +184,55 @@ def cmd_plain(cm_path):
     if state(data) != 'plain':
         raise Refused('helperPod.yaml still has the #134 fix')
     print('PLAIN: helperPod.yaml is the k3s default; setup and teardown are the k3s defaults')
+    return 0
+
+
+PROVISIONER_LABEL = ('app', 'local-path-provisioner')
+
+
+def provisioner_pods(path):
+    pods = items(path, 'Pod')
+    for pod in pods:
+        meta = pod.get('metadata') or {}
+        if meta.get('namespace') != NAMESPACE or (meta.get('labels') or {}).get(PROVISIONER_LABEL[0]) \
+                != PROVISIONER_LABEL[1] or not meta.get('uid'):
+            raise Refused('%s holds a Pod that is not a %s provisioner Pod' % (path, NAMESPACE))
+    return pods
+
+
+def cmd_fresh(want, cm_before, pods_before, pods_after, cm_after):
+    """C5 and rollback 3 (#134 review r5): v0.0.37 as k3s ships it has no CONFIG_MOUNT_PATH, so the provisioner
+    reads helperPod.yaml from the API when it starts and never again. The new template is live only in a
+    provisioner Pod started after it was written. FRESH needs:
+    - both ConfigMap reads (CM_BEFORE before PODS_BEFORE, CM_AFTER after PODS_AFTER) in state WANT, with the same
+      UID and resourceVersion, so it did not change around the restart;
+    - PODS_AFTER: exactly one provisioner Pod, not deleting, Running and Ready with its one container running, and
+      not one of PODS_BEFORE (read after CM_BEFORE), so it started on that template; no Pod of PODS_BEFORE is left."""
+    if want not in ('plain', 'fixed'):
+        raise ValueError('WANT is plain or fixed')
+    docs = [load(cm_before), load(cm_after)]
+    for doc in docs:
+        data, _ = configmap(doc)
+        if state(data) != want:
+            raise Refused('a ConfigMap read is %s, not %s' % (state(data), want))
+    if len({(doc['metadata']['uid'], doc['metadata']['resourceVersion']) for doc in docs}) != 1:
+        raise Refused('the ConfigMap changed around the restart; read and restart again')
+    before = {pod['metadata']['uid'] for pod in provisioner_pods(pods_before)}
+    after = provisioner_pods(pods_after)
+    if len(after) != 1:
+        raise Refused('%d provisioner Pods, not exactly one; read again after the rollout' % len(after))
+    pod = after[0]
+    meta, status = pod['metadata'], pod.get('status') or {}
+    if meta['uid'] in before:
+        raise Refused('provisioner Pod %s was already running before the restart' % meta.get('name'))
+    ready = [c for c in status.get('conditions') or [] if c.get('type') == 'Ready']
+    containers = status.get('containerStatuses') or []
+    if meta.get('deletionTimestamp') or status.get('phase') != 'Running' or len(ready) != 1 \
+            or ready[0].get('status') != 'True' or len(containers) != 1 or containers[0].get('ready') is not True \
+            or 'running' not in (containers[0].get('state') or {}):
+        raise Refused('provisioner Pod %s is not running and ready; read again' % meta.get('name'))
+    print('FRESH: provisioner Pod %s (%s) started after the restart, on the %s helperPod.yaml'
+          % (meta.get('name'), meta['uid'], want))
     return 0
 
 
@@ -628,13 +678,13 @@ def main(argv=None):
     commands = {('inventory', 1): cmd_inventory, ('patch', 2): cmd_patch, ('rollback', 2): cmd_rollback,
                 ('verify', 1): cmd_verify, ('cause', 6): cmd_cause, ('manual', 5): cmd_manual,
                 ('probe', 3): cmd_probe, ('plain', 1): cmd_plain, ('root', 1): cmd_root,
-                ('mounts', 3): cmd_mounts}
+                ('mounts', 3): cmd_mounts, ('fresh', 5): cmd_fresh}
     command = commands.get((argv[0], len(argv) - 1)) if argv else None
     if argv and argv[0] == 'gate' and len(argv) >= 4:
         command = cmd_gate
     if command is None:
         print('usage: inventory PVS | patch CM OUT | verify CM | plain CM | root CM | rollback CM OUT | '
-              'mounts MOUNTINFO DIR ST_DEV | '
+              'mounts MOUNTINFO DIR ST_DEV | fresh plain|fixed CM PODS PODS CM | '
               'cause POD LOG AVC DIRCTX VOLID INSPECT | '
               'manual PV PVS PVCS PODS ROOT | probe RUN NAME OUTDIR | gate PVS PVCS PODS [NAME=UID...]')
         return 2

@@ -629,3 +629,63 @@ def test_mounts_find_the_place_inside_a_separate_filesystem(tmp_path, capsys):
 def test_mounts_refuse_unclear_inputs(tmp_path, capsys, kwargs, match):
     assert mounts(tmp_path, **kwargs) == 1
     assert match in capsys.readouterr().out
+
+
+# --- #134 review r5: a new provisioner instance on the template --------------------------------------------------
+
+def prov_pod(uid='new-uid', name='local-path-provisioner-6d5f-x', phase='Running', ready='True', deleting=False,
+             running=True, containers=1, label='local-path-provisioner', namespace='kube-system'):
+    meta = {'name': name, 'namespace': namespace, 'uid': uid, 'labels': {'app': label}}
+    if deleting:
+        meta['deletionTimestamp'] = '2026-12-13T05:00:00Z'
+    status = {'phase': phase, 'conditions': [{'type': 'Ready', 'status': ready}],
+              'containerStatuses': [{'name': 'local-path-provisioner', 'ready': ready == 'True',
+                                     'state': {'running': {}} if running else {'waiting': {}}}] * containers}
+    return {'kind': 'Pod', 'metadata': meta, 'status': status}
+
+
+def fixed_cm():
+    return apply(cm(), lp.json_patch(cm(), cm()['data'], '\nspec:\n', '\nspec:\n' + lp.SECURITY))
+
+
+def fresh(tmp_path, want='plain', before=None, after=None, cm_before=None, cm_after=None):
+    before = [prov_pod(uid='old-uid', name='local-path-provisioner-6d5f-o')] if before is None else before
+    after = [prov_pod()] if after is None else after
+    start = cm() if want == 'plain' else fixed_cm()
+    return run('fresh', want, dump(tmp_path, 'cm1.json', cm_before or start),
+               dump(tmp_path, 'p1.json', {'kind': 'List', 'items': before}),
+               dump(tmp_path, 'p2.json', {'kind': 'List', 'items': after}),
+               dump(tmp_path, 'cm2.json', cm_after or start))
+
+
+@pytest.mark.parametrize('want', ['plain', 'fixed'])
+def test_fresh_passes_on_a_new_ready_pod(tmp_path, capsys, want):
+    assert fresh(tmp_path, want) == 0
+    assert capsys.readouterr().out.strip() == ('FRESH: provisioner Pod local-path-provisioner-6d5f-x (new-uid) '
+                                               'started after the restart, on the %s helperPod.yaml' % want)
+
+
+@pytest.mark.parametrize('kwargs, match', [
+    # review r5: the restart failed and the old instance is still the one running
+    (dict(after=[prov_pod(uid='old-uid')]), 'already running before the restart'),
+    (dict(after=[prov_pod(uid='old-uid', deleting=True), prov_pod()]), 'not exactly one'),
+    (dict(after=[]), 'not exactly one'),
+    (dict(after=[prov_pod(ready='False')]), 'not running and ready'),
+    (dict(after=[prov_pod(phase='Pending')]), 'not running and ready'),
+    (dict(after=[prov_pod(running=False)]), 'not running and ready'),
+    (dict(after=[prov_pod(deleting=True)]), 'not running and ready'),
+    (dict(after=[prov_pod(containers=2)]), 'not running and ready'),
+    (dict(after=[prov_pod(label='other')]), 'not a kube-system provisioner Pod'),
+    (dict(after=[prov_pod(namespace='default')]), 'not a kube-system provisioner Pod'),
+    (dict(cm_after=fixed_cm()), 'is fixed, not plain'),
+    (dict(cm_before=fixed_cm()), 'is fixed, not plain'),
+    (dict(cm_after=dict(cm(), metadata=dict(cm()['metadata'], resourceVersion='101'))), 'changed around the restart'),
+])
+def test_fresh_refuses(tmp_path, capsys, kwargs, match):
+    assert fresh(tmp_path, **kwargs) == 1
+    assert match in capsys.readouterr().out
+
+
+def test_fresh_refuses_another_state_word(tmp_path):
+    assert fresh(tmp_path, want='plain') == 0
+    assert run('fresh', 'off', *(str(tmp_path / n) for n in ('cm1.json', 'p1.json', 'p2.json', 'cm2.json'))) == 2
