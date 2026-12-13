@@ -164,12 +164,9 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
      - It is read again 30 s later, up to 5 times.
    - **No `FRESH:`:** the next restart attempt `j+1`.
    - **A ConfigMap that is no longer plain** (someone changed it): back to 1 as the next attempt `n`.
-   - **After the third restart attempt without `FRESH:`, the rollback is incomplete.**
-     - 4 and 5 are still done.
-     - The report says `ROLLBACK INCOMPLETE: no provisioner instance on the plain template`, with every rc above.
-     - Nothing goes on after it. In E that means no probe cleanup. The user decides.
+   - **After the third restart attempt without `FRESH:`,** 4 and 5 are still done, and the rollback ends `ROLLBACK INCOMPLETE` (see "The result" below).
 
-4. **Hand the add-on back to k3s.** `M=/var/lib/rancher/k3s/server/manifests; rm -f -- $M/local-storage.yaml.skip; ! test -e $M/local-storage.yaml.skip; echo "rc=$?"`.
+4. **Hand the add-on back to k3s.** `M=/var/lib/rancher/k3s/server/manifests; rm -f -- $M/local-storage.yaml.skip; ! test -e $M/local-storage.yaml.skip; echo "rc=$?"`. A non-zero rc is recorded and 5 is still run.
    - B2 found no `.skip` file before C, so any that exists now is this run's.
    - From the next k3s start, k3s manages the add-on again.
 5. **Check that it is plain.** All of these are run and reported, each with its own rc:
@@ -177,7 +174,17 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    - `test -e /var/lib/rancher/k3s/server/manifests/local-storage.yaml.skip` must fail;
    - `FRESH:` from 3.
 
-   A check that does not pass is reported to the user with its output. It is not retried by changing anything.
+   - **A fresh read that is not plain** means someone changed the ConfigMap after 3. Go back to 1 as the next attempt `n` while attempts remain; that attempt needs its own `FRESH:` again.
+   - Nothing else is retried by changing anything.
+
+**The result** (#134 review r6). The rollback ends with one of two lines, and the report carries every rc above:
+- **`ROLLBACK COMPLETE`** only when, in the last attempt, all of these hold:
+  - 3 gave `FRESH:`;
+  - 4 gave rc 0;
+  - all three checks of 5 passed.
+- **`ROLLBACK INCOMPLETE: <step> rc=<rc>`** in every other case. It names each step that did not pass, for example `3 no FRESH`, `4 rc=1`, `5 plain rc=1`, or `1 three attempts`.
+
+  Nothing goes on after it. In E that means no probe deletes and no F. The user decides.
 
 ## D. Persistence across k3s restarts and upgrades
 
@@ -252,7 +259,11 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
   - **Pass:** E3 removed both the PV and the directory.
   - **Any other result:** "After C, any failure" below.
 
-**After C, any failure** (#134 review r3). This covers every failed or unclear step from C3 on: E2, E3 1–3 (create, writer, deletes, waits), and a failing read among them.
+**After C, any failure** (#134 review r3). This covers every failed or unclear step from C3 on:
+- E2;
+- E3 1–3 (create, writer, deletes, waits);
+- **E4** (namespace delete, inventory, `hosting-post-images`, health, web, `verify`; #134 review r6);
+- a failing read among them.
 - **This path is the exception to the rule that a failed read stops the step:** C is live, so stopping would leave it live.
 - **Diagnostics come first, but never block the rollback.**
   - Into `$W/e/fail/` (`mkdir -p -m 0700`), take what is still there, each with its rc recorded:
@@ -262,7 +273,7 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
   - `cause` may be run on whatever is complete. Its answer is reported, and does not change what follows.
 - **Then, in this order:**
   1. **Rollback,** through its check 5. Its gates approve the probe PVs that exist now, each `<name>=<UID>` from a fresh `get pv`. A probe PV still `Bound` to its live PVC needs no approval: `gate` accepts it as it is.
-     - If the rollback ends `ROLLBACK INCOMPLETE` (no provisioner instance on the plain template, rollback 3), stop here and report. 2–5 do not run: probe deletes would still meet the fixed template.
+     - **Only `ROLLBACK COMPLETE` goes on to 2.** Any `ROLLBACK INCOMPLETE` (rollback 3, 4, 5 or 1) stops here, with the report of the failed steps and their rc; 2–5 do not run. A probe delete could still meet the fixed template or a `.skip` file still in place.
      - The rollback's gates record and do not stop. A refusal naming any other PV is reported with its output: that PV is outside this check.
   2. **Remove the probe objects.**
      - `writer-a`/`writer-b`, if they exist, deleted by name.
@@ -281,6 +292,7 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
   - `$T inventory` on a fresh `get pv` must equal B3, except for the probe PVs, which must be gone.
   - `hosting-post-images` is `Bound`, health is 200, web is 200.
   - A fresh `$T verify` gives rc 0.
+  - **Any of these failing or unclear** goes to "After C, any failure" above, like E2 and E3.
 
 ## F. Manual cleanup of a `Delete` local-path PV (production change, approved per PV)
 
