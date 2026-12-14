@@ -1,0 +1,17 @@
+{
+  "status": {
+    "id": "bc93acc79fc3809d0b5393704c0b5a5adeee0fdc3aae02c7164bf29365334665",
+    "startedAt": "2026-12-13T12:48:57.00260337Z",
+    "finishedAt": "2026-12-13T12:48:57.01594776Z"
+  },
+  "info": {
+    "runtimeSpec": {
+      "annotations": {
+        "io.kubernetes.cri.sandbox-uid": "1fb2563c-5364-4a1d-9f16-26625c1cb6cc"
+      },
+      "process": {
+        "selinuxLabel": "system_u:system_r:container_t:s0:c324,c412"
+      }
+    }
+  }
+}
