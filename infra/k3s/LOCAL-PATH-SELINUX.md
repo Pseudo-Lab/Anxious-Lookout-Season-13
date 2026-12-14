@@ -221,9 +221,11 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    - **The volume's identity, for `cause`,** before anything can remove it. This is the filesystem name the audit log uses, and the inode of the directory and of every entry under it:
 
      ```sh
-     MM=$(findmnt -n -o MAJ:MIN --target "$DIR") && D=$(readlink -e "/sys/dev/block/$MM") \
+     MM=$(findmnt -n -o MAJ:MIN --target "$DIR" | tr -d ' ') && D=$(readlink -e "/sys/dev/block/$MM") \
        && { printf 'dev %s\n' "${D##*/}"; find "$DIR" -xdev -printf 'ino %i\n'; } > volid.txt; echo "rc=$?"
      ```
+
+     The node's `findmnt` (util-linux 2.37.4) pads the column (`252:0␠␠`), and an unpadded `readlink -e` then fails. `tr -d ' '` removes the padding (#134 issuecomment-7672488902).
 4. Delete `writer-a`. Then delete `probe-a` with its UID as precondition: `$K delete --raw /api/v1/namespaces/<ns>/persistentvolumeclaims/probe-a -f -` with `{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"<uid>"}}` on stdin.
 5. Within 100 s, while the helper Pod exists:
    - repeat `$K -n kube-system get pod helper-pod-delete-$PV -o json > helper.json` until `.status.phase` is `Failed` or `Succeeded`;
@@ -246,6 +248,10 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
    Its answers:
    - **`CAUSE: SELinux MCS …`, rc 0:** report the two levels and the count, and go on with C, with `probe-a`'s PV as the one approved PV of its gate. Then E2.
    - **`NOT SHOWN: …`, rc 1:** **stop and report to PM; the cause is not shown to be SELinux.** Do not run C. `probe-a`'s PV is left `Released`. After the provisioner gives up (no `helper-pod-delete-$PV` for 5 minutes), remove it with F, as approved for this check.
+     - **"Gives up" is not proved by 5 quiet minutes** (#134 issuecomment-7683257166). The provisioner backs off between attempts: production showed `failures=6 threshold=15` after 24 minutes. A later attempt can still come.
+       - Without C, such a helper fails again, and `manual` refuses while one exists. So F is still safe after 5 quiet minutes.
+       - Report the last `failures=` count from the provisioner log with F.
+     - **When the helper's log is empty and no denial was recorded**, as in production, dontaudit rules can hide the denial. The diagnosis in `infra/hosting/issue134/README.md` (D) repeats E1 in a window without dontaudit rules (#134 H1).
 
 **E2. After C:**
 - **`probe-a`'s PV.** The provisioner retries it with the new template. `$K wait --for=delete pv/$PV --timeout=900s`, then on the node `stat "$DIR"` must fail with "No such file".
@@ -288,7 +294,10 @@ A refusal stops C. Such a PV is reported to the user, who decides about it befor
   - the rollback result;
   - what F removed.
 - **E4, the end.**
-  - `$K delete namespace issue134-check-<run-id>` (no PVC is left in it).
+  - `$K delete namespace issue134-check-<run-id>` (no PVC is left in it). Run it with `--wait=false`.
+    - **On the production node it does not end by itself.** The namespace stays `Terminating` with nothing left, because `v1beta1.metrics.k8s.io` is `Available=False (MissingEndpoints)` (metrics-server cannot reach kubelet TCP 10250, #13). Namespace finalization waits on discovery.
+    - When `get ns` shows `Terminating` with the condition `NamespaceDeletionDiscoveryFailure` naming only `metrics.k8s.io/v1beta1`, end it with `infra/hosting/issue134/finalize_check_ns.py` (README, N). That tool proves the namespace is empty and pins its UID (#134 H1).
+    - Its rc 0 counts as this step passing. Any other rc is reported, and is not part of "After C, any failure": nothing in the namespace can delete.
   - `$T inventory` on a fresh `get pv` must equal B3, except for the probe PVs, which must be gone.
   - `hosting-post-images` is `Bound`, health is 200, web is 200.
   - A fresh `$T verify` gives rc 0.
