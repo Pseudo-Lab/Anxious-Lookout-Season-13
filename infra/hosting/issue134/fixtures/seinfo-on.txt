@@ -1,0 +1,24 @@
+Statistics for policy file: /sys/fs/selinux/policy
+Policy Version:             33 (MLS enabled)
+Target Policy:              selinux
+Handle unknown classes:     allow
+  Classes:             135    Permissions:         457
+  Sensitivities:         1    Categories:         1024
+  Types:              5194    Attributes:          260
+  Users:                 8    Roles:                15
+  Booleans:            361    Cond. Expr.:         393
+  Allow:             66288    Neverallow:            0
+  Auditallow:          176    Dontaudit:          8756
+  Type_trans:       272431    Type_change:          94
+  Type_member:          37    Range_trans:        5931
+  Role allow:           40    Role_trans:          417
+  Constraints:          70    Validatetrans:         0
+  MLS Constrain:        72    MLS Val. Tran:         0
+  Permissives:           4    Polcap:                6
+  Defaults:              7    Typebounds:            0
+  Allowxperm:            0    Neverallowxperm:       0
+  Auditallowxperm:       0    Dontauditxperm:        0
+  Ibendportcon:          0    Ibpkeycon:             0
+  Initial SIDs:         27    Fs_use:               35
+  Genfscon:            110    Portcon:             665
+  Netifcon:              0    Nodecon:               0

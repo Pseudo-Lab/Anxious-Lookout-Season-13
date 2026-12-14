@@ -1,0 +1,57 @@
+{
+  "metadata": {
+    "uid": "1fb2563c-5364-4a1d-9f16-26625c1cb6cc",
+    "name": "helper-pod-delete-pvc-05493397-5c85-4a29-b0fc-5b1647d9a276"
+  },
+  "status": {
+    "phase": "Failed",
+    "containerStatuses": [
+      {
+        "containerID": "containerd://bc93acc79fc3809d0b5393704c0b5a5adeee0fdc3aae02c7164bf29365334665",
+        "image": "docker.io/rancher/mirrored-library-busybox:1.37.0",
+        "imageID": "docker.io/rancher/mirrored-library-busybox@sha256:101b4afd76732482eff9b95cae5f94bcf295e521fbec4e01b69c5421f3f3f3e5",
+        "lastState": {},
+        "name": "helper-pod",
+        "ready": false,
+        "resources": {},
+        "restartCount": 0,
+        "started": false,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://bc93acc79fc3809d0b5393704c0b5a5adeee0fdc3aae02c7164bf29365334665",
+            "exitCode": 1,
+            "finishedAt": "2026-12-13T12:48:57Z",
+            "reason": "Error",
+            "startedAt": "2026-12-13T12:48:57Z"
+          }
+        },
+        "user": {
+          "linux": {
+            "gid": 0,
+            "supplementalGroups": [
+              0,
+              10
+            ],
+            "uid": 0
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/script",
+            "name": "script"
+          },
+          {
+            "mountPath": "/var/lib/rancher/k3s/storage/",
+            "name": "data"
+          },
+          {
+            "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+            "name": "kube-api-access-wfbbj",
+            "readOnly": true,
+            "recursiveReadOnly": "Disabled"
+          }
+        ]
+      }
+    ]
+  }
+}

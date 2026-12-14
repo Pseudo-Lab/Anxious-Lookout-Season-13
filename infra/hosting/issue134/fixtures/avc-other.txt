@@ -1,0 +1,42 @@
+----
+time->Sun Dec 13 00:27:11 2026
+type=PROCTITLE msg=audit(1797121631.079:4857127): proctitle=69707461626C65732D726573746F7265002D2D68656C70
+type=EXECVE msg=audit(1797121631.079:4857127): argc=2 a0="iptables-restore" a1="--help"
+type=SYSCALL msg=audit(1797121631.079:4857127): arch=c00000b7 syscall=221 success=yes exit=0 a0=214bcb3caaa0 a1=214bcb04a378 a2=214bcabc1c70 a3=0 items=0 ppid=884519 pid=884545 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="iptables-restor" exe="/usr/sbin/xtables-nft-multi" subj=system_u:system_r:iptables_t:s0 key=(null)
+type=AVC msg=audit(1797121631.079:4857127): avc:  denied  { write } for  pid=884545 comm="iptables-restor" path="/run/android-agent-ip-tls.lock" dev="tmpfs" ino=207991 scontext=system_u:system_r:iptables_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file permissive=0
+----
+time->Sun Dec 13 00:27:11 2026
+type=PROCTITLE msg=audit(1797121631.083:4857128): proctitle=69707461626C65732D726573746F7265002D2D68656C70
+type=EXECVE msg=audit(1797121631.083:4857128): argc=2 a0="iptables-restore" a1="--help"
+type=SYSCALL msg=audit(1797121631.083:4857128): arch=c00000b7 syscall=221 success=yes exit=0 a0=318842b53680 a1=318842e9da88 a2=318842a03340 a3=0 items=0 ppid=884520 pid=884547 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="iptables-restor" exe="/usr/sbin/xtables-nft-multi" subj=system_u:system_r:iptables_t:s0 key=(null)
+type=AVC msg=audit(1797121631.083:4857128): avc:  denied  { write } for  pid=884547 comm="iptables-restor" path="/run/android-agent-ip-tls.lock" dev="tmpfs" ino=207991 scontext=system_u:system_r:iptables_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file permissive=0
+----
+time->Sun Dec 13 04:07:49 2026
+type=PROCTITLE msg=audit(1797134869.353:4862104): proctitle=69707461626C65732D726573746F7265002D2D68656C70
+type=EXECVE msg=audit(1797134869.353:4862104): argc=2 a0="iptables-restore" a1="--help"
+type=SYSCALL msg=audit(1797134869.353:4862104): arch=c00000b7 syscall=221 success=yes exit=0 a0=523918c68d00 a1=52391825e4f8 a2=523918453d50 a3=0 items=0 ppid=1249939 pid=1249964 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="iptables-restor" exe="/usr/sbin/xtables-nft-multi" subj=system_u:system_r:iptables_t:s0 key=(null)
+type=AVC msg=audit(1797134869.353:4862104): avc:  denied  { write } for  pid=1249964 comm="iptables-restor" path="/run/anxious-domain-tls.lock" dev="tmpfs" ino=308624 scontext=system_u:system_r:iptables_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file permissive=0
+----
+time->Sun Dec 13 04:07:49 2026
+type=PROCTITLE msg=audit(1797134869.357:4862105): proctitle=69707461626C65732D726573746F7265002D2D68656C70
+type=EXECVE msg=audit(1797134869.357:4862105): argc=2 a0="iptables-restore" a1="--help"
+type=SYSCALL msg=audit(1797134869.357:4862105): arch=c00000b7 syscall=221 success=yes exit=0 a0=4c0b45cec680 a1=4c0b46130f78 a2=4c0b462c35e0 a3=0 items=0 ppid=1249940 pid=1249966 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="iptables-restor" exe="/usr/sbin/xtables-nft-multi" subj=system_u:system_r:iptables_t:s0 key=(null)
+type=AVC msg=audit(1797134869.357:4862105): avc:  denied  { write } for  pid=1249966 comm="iptables-restor" path="/run/anxious-domain-tls.lock" dev="tmpfs" ino=308624 scontext=system_u:system_r:iptables_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file permissive=0
+----
+time->Sun Dec 13 12:35:20 2026
+type=PROCTITLE msg=audit(1797165320.021:4875204): proctitle=69707461626C65732D726573746F7265002D2D68656C70
+type=EXECVE msg=audit(1797165320.021:4875204): argc=2 a0="iptables-restore" a1="--help"
+type=SYSCALL msg=audit(1797165320.021:4875204): arch=c00000b7 syscall=221 success=yes exit=0 a0=339f3c4ff860 a1=339f3c305398 a2=339f3bd22a80 a3=0 items=0 ppid=2138624 pid=2138647 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="iptables-restor" exe="/usr/sbin/xtables-nft-multi" subj=system_u:system_r:iptables_t:s0 key=(null)
+type=AVC msg=audit(1797165320.021:4875204): avc:  denied  { write } for  pid=2138647 comm="iptables-restor" path="/run/android-agent-ip-tls.lock" dev="tmpfs" ino=207991 scontext=system_u:system_r:iptables_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file permissive=0
+----
+time->Sun Dec 13 12:35:20 2026
+type=PROCTITLE msg=audit(1797165320.025:4875205): proctitle=69707461626C65732D726573746F7265002D2D68656C70
+type=EXECVE msg=audit(1797165320.025:4875205): argc=2 a0="iptables-restore" a1="--help"
+type=SYSCALL msg=audit(1797165320.025:4875205): arch=c00000b7 syscall=221 success=yes exit=0 a0=1a207af770e0 a1=1a207aaf2948 a2=1a207aaf8620 a3=0 items=0 ppid=2138623 pid=2138649 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="iptables-restor" exe="/usr/sbin/xtables-nft-multi" subj=system_u:system_r:iptables_t:s0 key=(null)
+type=AVC msg=audit(1797165320.025:4875205): avc:  denied  { write } for  pid=2138649 comm="iptables-restor" path="/run/android-agent-ip-tls.lock" dev="tmpfs" ino=207991 scontext=system_u:system_r:iptables_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file permissive=0
+----
+time->Sun Dec 13 12:48:57 2026
+type=AVC msg=audit(1797166137.005:90210): avc:  denied  { write } for  pid=3102230 comm="sh" path="pipe:[912345]" dev="pipefs" ino=912345 scontext=system_u:system_r:container_t:s0:c324,c412 tcontext=system_u:system_r:container_runtime_t:s0 tclass=fifo_file permissive=0
+----
+time->Sun Dec 13 12:30:00 2026
+type=AVC msg=audit(1797165000.000:90100): avc:  denied  { read } for  pid=3000000 comm="rm" name="x" dev="dm-0" ino=250 scontext=system_u:system_r:container_t:s0:c324,c412 tcontext=system_u:object_r:container_file_t:s0:c84,c560 tclass=dir permissive=0
