@@ -70,6 +70,13 @@ export function nodes(d) {
   for (const b of d.blocks) walk(b);
   return out;
 }
+/** #137 댓글 위치의 글자 노드(문서 순서): 문단·소제목·코드, 캡션이 있는 이미지·영상 */
+export const textNodes = (d) =>
+  nodes(d).flatMap((n) => {
+    if (n.type === "paragraph" || n.type === "heading") return [{ id: n.id, text: runText(n.runs) }];
+    if (n.type === "code") return [{ id: n.id, text: n.text }];
+    return (n.type === "image" || n.type === "embed") && n.caption?.length ? [{ id: n.id, text: runText(n.caption) }] : [];
+  });
 const runText = (runs) => (runs ?? []).map((r) => r.text).join("");
 function project(n) {
   switch (n.type) {

@@ -119,8 +119,10 @@ export function rangeFromParts(list: readonly Leaf[], parts: readonly { id: stri
   return quote !== null && quote.trim() !== "" ? range : null;
 }
 
-export interface AnchoredComment extends AnchorRange {
+/** 본문에 표시할 댓글. 내용이 바뀐 댓글은 남아 있는 블록마다 범위가 하나씩이라 여럿일 수 있다. */
+export interface AnchoredComment {
   id: string;
+  ranges: AnchorRange[];
 }
 /** leaf 글자의 한 구간(UTF-16)과 그 구간을 덮는 댓글들. 겹치는 댓글은 구간을 나눠 모두 담는다. */
 export interface Segment {
@@ -135,7 +137,7 @@ export interface Segment {
 export function segmentsByLeaf(list: readonly Leaf[], comments: readonly AnchoredComment[]): Map<string, Segment[]> {
   const spans = new Map<string, { from: number; to: number; id: string; last: boolean }[]>();
   for (const c of comments) {
-    const used = (slices(list, c) ?? []).filter((s) => s.to > s.from);
+    const used = c.ranges.flatMap((r) => slices(list, r) ?? []).filter((s) => s.to > s.from);
     used.forEach((s, i) => {
       const span = { from: toUtf16(s.leaf.text, s.from), to: toUtf16(s.leaf.text, s.to), id: c.id, last: i === used.length - 1 };
       spans.set(s.leaf.id, [...(spans.get(s.leaf.id) ?? []), span]);
@@ -169,4 +171,11 @@ export function splitText(text: string, base: number, segments: readonly Segment
   }
   if (pos < text.length) out.push({ text: text.slice(pos), ids: [], ends: [] });
   return out;
+}
+
+/** 블록 글자 전체. 글자 노드가 아니거나 비어 있으면 null. */
+export function wholeLeaf(list: readonly Leaf[], blockId: string): AnchorRange | null {
+  const leaf = list.find((l) => l.id === blockId);
+  if (!leaf || leaf.text === "") return null;
+  return { start: { blockId, offset: 0 }, end: { blockId, offset: codePointLength(leaf.text) } };
 }

@@ -1,0 +1,351 @@
+// #137 글 본문 댓글 화면 검증(api-contracts/issue137-post-comments-v1.md). 모의 API(mock-posts.mjs) 뒤의 Next standalone을 실제 브라우저로 본다.
+// 위치 판정·소유권·멱등은 실제 서버 테스트가 맡는다. 여기서는 선택 → 저장 → 표시, 키보드·터치, 공개 화면에 새지 않는 것을 본다.
+import { chromium } from "playwright";
+
+const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:8080";
+const BASE = process.env.BASE_PATH ?? "";
+const U = (p) => `${ORIGIN}${BASE}${p}`;
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && detail ? `  — ${detail}` : ""}`);
+}
+async function appears(locator, timeout = 8000) {
+  return locator.first().waitFor({ state: "visible", timeout }).then(() => true, () => false);
+}
+async function gone(locator, timeout = 8000) {
+  return locator.first().waitFor({ state: "detached", timeout }).then(() => true, () => false);
+}
+async function until(fn, timeout = 8000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const v = await fn().catch(() => false);
+    if (v || Date.now() > end) return v;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+const uuid = () => crypto.randomUUID();
+const run = (text, extra = {}) => ({ text, marks: [], ...extra });
+const para = (...runs) => ({ id: uuid(), type: "paragraph", runs, align: "left" });
+const cellPara = (text) => ({ id: uuid(), type: "paragraph", runs: [run(text)] });
+const LINK = `${BASE}/tags/`;
+const P1 = para(run("첫 문단 😀 이모지와 "), run("굵은 글자", { marks: ["bold"] }), run("가\n줄바꿈 뒤에 있다."));
+const P2 = para(run("둘째 문단은 "), run("링크 글자", { link: `https://example.com${LINK}` }), run("를 담는다."));
+const P3 = para(run("셋째 문단은 나중에 고친다."));
+const LIST = { id: uuid(), type: "list", ordered: false, items: [{ id: uuid(), blocks: [para(run("목록 항목"))] }] };
+const CODE = { id: uuid(), type: "code", text: "const a = 1;\nconst b = 2;", language: "javascript" };
+const TABLE = { id: uuid(), type: "table", rows: [{ id: uuid(), header: false, cells: [{ id: uuid(), align: "left", blocks: [cellPara("왼쪽 칸")] }, { id: uuid(), align: "left", blocks: [cellPara("오른쪽 칸")] }] }] };
+const content = (blocks) => ({ format: "post-blocks", version: 1, blocks });
+const FIRST = [P1, P2, P3, LIST, CODE, TABLE];
+
+const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const page = await context.newPage();
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+const dialogs = [];
+page.on("dialog", (d) => {
+  dialogs.push(d.message());
+  void d.accept();
+});
+const main = page.locator("main");
+
+const api = {
+  async get(path) {
+    return (await page.request.get(U(`/api${path}`))).json();
+  },
+  async send(method, path, data) {
+    const { csrfToken } = await api.get("/auth/me");
+    const r = await page.request.fetch(U(`/api${path}`), {
+      method, data,
+      headers: { Origin: ORIGIN, "X-CSRF-Token": csrfToken, "Idempotency-Key": uuid(), "X-Post-Contract-Revision": "1.1" },
+    });
+    if (!r.ok()) throw new Error(`${method} ${path}: ${r.status()} ${await r.text()}`);
+    return r.json();
+  },
+};
+async function save(blocks, post) {
+  const text = { title: "본문 표시 확인", content: content(blocks), description: "", tags: [], coverImageId: null, documentIds: [], materialIds: [] };
+  const base = post ? { postId: post.id, basePostVersion: post.version, baseVersionId: post.latestVersion.id } : {};
+  const d = await api.send("POST", "/research/post-drafts", { ...text, ...base });
+  return (await api.send("POST", `/research/post-drafts/${d.id}/commit`, { expectedDraftRevision: d.revision, ...(post ? { expectedVersion: post.version } : {}) })).post;
+}
+const listed = async (id) => (await api.get(`/research/posts/${id}/comments`)).items;
+
+const composer = page.getByRole("region", { name: "새 댓글" });
+const panel = page.getByRole("region", { name: "댓글", exact: true });
+const pick = main.getByRole("button", { name: "댓글 달기", exact: true });
+const card = (text) => panel.locator(".comment-card", { hasText: text });
+const body = main.locator(".post-body").first();
+const leaf = (id, root = body) => root.locator(`[data-leaf="${id}"]`);
+const markText = (id, root = body) => root.locator(`mark[data-comments~="${id}"]`).evaluateAll((els) => els.map((e) => e.innerText).join("|"));
+
+/** leaf 안 글자 위치(UTF-16, <br> 제외)의 화면 좌표. 마우스로 실제 드래그할 때 쓴다. */
+const edge = (id, offset, side, scroll = true) =>
+  leaf(id).evaluate((el, [offset, side, scroll]) => {
+    if (scroll) el.scrollIntoView({ block: "center" });
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let left = offset;
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (left < n.length || (side === "end" && left === n.length)) {
+        const r = document.createRange();
+        const at = side === "end" ? left - 1 : left;
+        r.setStart(n, at);
+        r.setEnd(n, at + 1);
+        const b = r.getBoundingClientRect();
+        return { x: side === "end" ? b.right - 1 : b.left + 1, y: b.top + b.height / 2 };
+      }
+      left -= n.length;
+    }
+    throw new Error("offset outside leaf");
+  }, [offset, side, scroll]);
+async function drag(fromId, from, toId, to) {
+  const b = await edge(toId, to, "end");
+  const a = await edge(fromId, from, "start", false);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 5 });
+  await page.mouse.move(b.x, b.y, { steps: 5 });
+  await page.mouse.up();
+}
+/** 작성 창에 입력하고 저장한 뒤, 새 댓글을 API에서 읽어 돌려준다. */
+async function write(postId, text) {
+  await composer.getByLabel("댓글").fill(text);
+  await composer.getByRole("button", { name: "댓글 달기" }).click();
+  await card(text).waitFor({ timeout: 8000 });
+  return (await listed(postId)).find((c) => c.body === text);
+}
+
+await fetch(`${ORIGIN}/__mock/set?me=normal&health=normal&logout=normal&nextLogin=approved&access=approved`);
+await page.goto(U("/"));
+await page.locator("header").getByRole("link", { name: "GitHub 로그인" }).first().click();
+await page.locator("header").getByText("mock-user").first().waitFor();
+
+let post = await save(FIRST);
+const open = async () => {
+  await page.goto(U(`/write/${post.id}/`));
+  await leaf(P1.id).waitFor();
+};
+
+try {
+  // C1. 한 블록 안: 이모지·굵은 글자·줄바꿈에 걸친 드래그(발행 전)
+  await open();
+  check("C1. no comment panel or button before anything is selected", (await panel.count()) === 0 && (await pick.count()) === 0);
+  // "😀 이모지와 굵은 글자가\n줄바": 화면 좌표는 <br>을 세지 않으므로 끝이 하나 작다
+  await drag(P1.id, 5, P1.id, 21);
+  const c1Quote = P1.runs.map((r) => r.text).join("").slice(5, 22);
+  check("C1. a button appears for the selection", await appears(pick));
+  await pick.click();
+  check("C1. the composer shows the selected text", (await composer.locator("blockquote").innerText()).replace(/\s+/g, " ").trim() === c1Quote.replace(/\s+/g, " ").trim(), await composer.innerText());
+  const c1 = await write(post.id, "이모지 댓글");
+  check("C1. saved with code point offsets and the exact quote", c1.anchor.start.offset === 5 && c1.anchor.quote === c1Quote && c1.anchor.end.offset === 5 + [...c1Quote].length, JSON.stringify(c1.anchor));
+  const clean = (s) => s.replace(/[|\s]/g, "");
+  check("C1. the text is marked", clean(await markText(c1.id)) === clean(c1Quote), await markText(c1.id));
+  await open();
+  await card("이모지 댓글").waitFor();
+  check("C1. same place after reload", clean(await markText(c1.id)) === clean(c1Quote));
+
+  // C2. 여러 블록: 셋째 문단 → 목록 → 코드
+  await drag(P3.id, 3, CODE.id, 5);
+  await pick.click();
+  const c2 = await write(post.id, "여러 블록 댓글");
+  check("C2. quote joins blocks with one line break", c2.anchor.quote === "문단은 나중에 고친다.\n목록 항목\nconst", JSON.stringify(c2.anchor.quote));
+  check("C2. every block in the range is marked", (await markText(c2.id)) === "문단은 나중에 고친다.|목록 항목|const", await markText(c2.id));
+  await drag(TABLE.rows[0].cells[0].blocks[0].id, 0, TABLE.rows[0].cells[1].blocks[0].id, 3);
+  await pick.click();
+  const table = await write(post.id, "표 댓글");
+  check("C2. table cells", table.anchor.quote === "왼쪽 칸\n오른쪽", JSON.stringify(table.anchor.quote));
+
+  // C3. 표시된 글자 안에서 드래그: 기존 댓글이 열리지 않고, 겹친 댓글을 각각 연다
+  await page.reload();
+  await card("이모지 댓글").waitFor();
+  await drag(P1.id, 11, P1.id, 14);
+  await page.waitForTimeout(400);
+  check("C3. dragging inside a mark does not open the old comment", (await panel.locator("[data-active]").count()) === 0 && (await pick.isVisible()));
+  await pick.click();
+  const over = await write(post.id, "겹치는 댓글");
+  await body.locator(`mark[data-comments~="${c1.id}"][data-comments~="${over.id}"]`).first().click();
+  check("C3. clicking the overlap opens both", (await appears(panel.locator(`#comment-${c1.id}[data-active]`))) && (await appears(panel.locator(`#comment-${over.id}[data-active]`))));
+  await body.locator(`mark[data-comments="${c1.id}"]`).first().click();
+  check("C3. clicking outside the overlap opens one", await until(async () => (await panel.locator("[data-active]").count()) === 1));
+
+  // C4. 링크 글자의 댓글: 링크는 링크만, 버튼은 댓글만
+  await context.route("https://example.com/**", (r) => r.fulfill({ contentType: "text/html", body: "ok" }));
+  const linkEnd = P2.runs[0].text.length + 5;
+  await drag(P2.id, P2.runs[0].text.length - 4, P2.id, linkEnd);
+  await pick.click();
+  const linked = await write(post.id, "링크 댓글");
+  await page.reload();
+  await card("링크 댓글").waitFor();
+  const [popup] = await Promise.all([page.waitForEvent("popup"), leaf(P2.id).locator("a mark").first().click()]);
+  await popup.waitForURL("https://example.com/**").catch(() => {});
+  check("C4. clicking marked link text follows the link only", popup.url().startsWith("https://example.com/") && (await panel.locator("[data-active]").count()) === 0);
+  await popup.close();
+  await body.locator(`[data-comment-end~="${linked.id}"]`).click();
+  check("C4. the button after the link opens the comment", (await appears(panel.locator(`#comment-${linked.id}[data-active]`))) && context.pages().length === 1);
+
+  // C5. 키보드: 선택 넓히기 → 단축키, 본문 버튼 ↔ 댓글
+  const word = await edge(P3.id, 0, "start");
+  await page.mouse.dblclick(word.x + 4, word.y);
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowRight");
+  const chosen = await page.evaluate(() => getSelection().toString());
+  await page.keyboard.press("Control+Alt+m");
+  check("C5. the shortcut opens the composer with focus in the text box", (await appears(composer)) && (await composer.getByLabel("댓글").evaluate((el) => el === document.activeElement)));
+  await page.keyboard.type("키보드 댓글");
+  await page.keyboard.press("Control+Enter");
+  await card("키보드 댓글").waitFor();
+  const typed = (await listed(post.id)).find((c) => c.body === "키보드 댓글");
+  check("C5. keyboard selection is saved as chosen", typed.anchor.quote === chosen && chosen.length > 0, `${typed.anchor.quote} / ${chosen}`);
+  const end = body.locator(`[data-comment-end~="${typed.id}"]`);
+  await end.focus();
+  await page.keyboard.press("Enter");
+  check("C5. Enter on the body button moves focus to the comment", await until(() => page.evaluate((id) => document.activeElement?.id === `comment-${id}`, typed.id)));
+  check("C5. the body button has a name", /댓글.*열기/.test(await end.getAttribute("aria-label")));
+  await card("키보드 댓글").getByTitle("본문에서 보기").focus();
+  await page.keyboard.press("Enter");
+  check("C5. Enter on the quote moves focus to the body", await until(() => end.evaluate((el) => el === document.activeElement)));
+
+  // C6. 수정·답글·해결·다시 열기·삭제
+  const fixed = panel.locator(`#comment-${typed.id}`);
+  await fixed.getByRole("button", { name: "수정", exact: true }).click();
+  await fixed.getByLabel("댓글 수정").fill("고친 댓글");
+  await fixed.getByRole("button", { name: "저장" }).click();
+  check("C6. edited", await appears(card("고친 댓글")));
+  await fixed.getByRole("button", { name: "답글", exact: true }).click();
+  await fixed.getByLabel("답글", { exact: true }).last().fill("내 답글");
+  await fixed.getByRole("button", { name: "답글 달기" }).click();
+  check("C6. replied, own reply has no author label", (await appears(fixed.getByText("내 답글"))) && (await fixed.getByText("에이전트").count()) === 0);
+  await fixed.getByRole("button", { name: "해결", exact: true }).click();
+  check("C6. resolved comments leave the open list and the body", (await gone(fixed)) && (await body.locator(`[data-comments~="${typed.id}"]`).count()) === 0);
+  await panel.getByRole("button", { name: /^해결됨/ }).click();
+  check("C6. resolved list", await appears(card("고친 댓글")));
+  await card("고친 댓글").getByRole("button", { name: "다시 열기" }).click();
+  await panel.getByRole("button", { name: /^열림/ }).click();
+  check("C6. reopened and marked again", (await appears(card("고친 댓글"))) && (await body.locator(`mark[data-comments~="${typed.id}"]`).count()) > 0);
+  await card("고친 댓글").getByRole("button", { name: "삭제", exact: true }).click();
+  check("C6. deleted after a confirmation that counts replies", (await gone(card("고친 댓글"))) && dialogs.at(-1)?.includes("답글 1개"), dialogs.at(-1));
+
+  // C7. 에이전트 답글·해결, 화면이 모르는 사이 바뀐 댓글
+  await fetch(`${ORIGIN}/__mock/agent-comment?id=${c1.id}&reply=${encodeURIComponent("에이전트가 고쳤습니다")}`);
+  const first = panel.locator(`#comment-${c1.id}`);
+  await first.getByRole("button", { name: "수정", exact: true }).click();
+  await first.getByLabel("댓글 수정").fill("보존할 입력");
+  await first.getByRole("button", { name: "저장" }).click();
+  check("C7. a stale edit is refused, input kept, new reply loaded", (await appears(first.getByText("댓글이 그사이 바뀌었습니다", { exact: false }))) && (await first.getByLabel("댓글 수정").inputValue()) === "보존할 입력" && (await appears(first.getByText("에이전트가 고쳤습니다"))));
+  await first.getByRole("button", { name: "저장" }).click();
+  check("C7. saving again works", await until(async () => (await listed(post.id)).find((c) => c.id === c1.id).body === "보존할 입력"));
+  const reply = first.getByRole("list", { name: "답글" }).locator("li", { hasText: "에이전트가 고쳤습니다" });
+  check("C7. agent reply: labelled 에이전트, can be deleted but not edited", (await appears(reply.getByText("에이전트", { exact: true }))) && (await reply.getByRole("button", { name: "답글 수정" }).count()) === 0 && (await reply.getByRole("button", { name: "답글 삭제" }).count()) === 1);
+
+  // C8. 새 버전: 그대로·바뀜·찾을 수 없음, 이전 버전에서 달기
+  const v1 = post.latestVersion;
+  const changedP3 = { ...P3, runs: [run("완전히 다른 내용.")] };
+  post = await save([para(run("앞에 넣은 문단.")), P1, P2, changedP3], post);
+  await open();
+  await first.waitFor();
+  check("C8. unchanged block keeps its mark", clean(await markText(c1.id)) === clean(c1Quote));
+  check("C8. changed: labelled with version and quote, block marked", (await appears(card("여러 블록 댓글").getByText("내용이 바뀜"))) && (await card("여러 블록 댓글").innerText()).includes("v1") && (await markText(c2.id)) === "완전히 다른 내용.", await markText(c2.id));
+  check("C8. missing: labelled, quote kept, no link to the body", (await appears(card("표 댓글").getByText("위치를 찾을 수 없음"))) && (await card("표 댓글").innerText()).includes("왼쪽 칸") && (await card("표 댓글").getByTitle("본문에서 보기").count()) === 0);
+  await main.getByRole("button", { name: /^v1 / }).click();
+  const old = main.locator("#version-history .post-body");
+  await old.waitFor();
+  check("C8. the old version shows the comments written on it", (await markText(table.id, old)) === "왼쪽 칸|오른쪽", await markText(table.id, old));
+  await leaf(LIST.items[0].blocks[0].id, old).selectText();
+  await pick.click();
+  const onOld = await write(post.id, "이전 버전 댓글");
+  check("C8. commenting on the old version", onOld.anchor.versionId === v1.id && onOld.anchor.quote === "목록 항목", JSON.stringify(onOld.anchor));
+
+  // C9. 발행 중·발행 취소 뒤에도 달 수 있고 공개 화면·미리보기에는 없다. 댓글은 글 버전을 올리지 않는다
+  const before = (await api.get(`/research/posts/${post.id}`)).version;
+  await main.getByRole("button", { name: "발행 미리보기" }).click();
+  await main.getByRole("button", { name: "이 버전 발행" }).waitFor();
+  const publish = main.getByRole("region", { name: "발행" });
+  check("C9. publish preview has no comment traces", (await publish.locator(".post-body").count()) === 1 && (await publish.locator("[data-leaf], mark, .comment-button").count()) === 0);
+  await main.getByRole("button", { name: "이 버전 발행" }).click();
+  await until(async () => (await api.get(`/research/posts/${post.id}`)).publication);
+  await open();
+  await leaf(P2.id).selectText();
+  await pick.click();
+  const live = await write(post.id, "발행 중 댓글");
+  check("C9. comment while published", live.position.state === "same" && live.anchor.versionNumber === 2);
+  check("C9. comments do not change the post version", (await api.get(`/research/posts/${post.id}`)).version === before + 1);
+  const slug = (await api.get(`/research/posts/${post.id}`)).publication.slug;
+  const visitor = await (await browser.newContext()).newPage();
+  for (const [who, p] of [["visitor", visitor], ["author", await context.newPage()]]) {
+    await p.goto(U(`/posts/${slug}/`));
+    await p.locator(".post-body").waitFor();
+    check(`C9. public page has no comment traces (${who})`, (await p.locator("[data-leaf], mark, .comment-button, .comment-card").count()) === 0 && !(await p.locator("main").innerText()).includes("댓글"));
+    await p.locator(".post-body p").first().selectText();
+    await p.waitForTimeout(400);
+    check(`C9. selecting on the public page offers nothing (${who})`, (await p.getByRole("button", { name: "댓글 달기" }).count()) === 0);
+    await p.close();
+  }
+  const publicJson = JSON.stringify([await api.get("/public/posts"), await api.get(`/public/posts/${slug}`), await api.get(`/research/posts/${post.id}`)]);
+  check("C9. post and public responses carry no comments", !publicJson.includes("발행 중 댓글") && !publicJson.includes("보존할 입력"));
+  await api.send("DELETE", `/research/posts/${post.id}/publication`, { expectedVersion: (await api.get(`/research/posts/${post.id}`)).version });
+  await open();
+  await leaf(P1.id).selectText();
+  await pick.click();
+  check("C9. comment after unpublishing", !!(await write(post.id, "발행 취소 뒤 댓글")));
+
+  // C10. 에이전트 해결: 반영한 버전
+  await fetch(`${ORIGIN}/__mock/agent-comment?id=${c1.id}&resolve=1&reply=done`);
+  await page.reload();
+  await panel.getByRole("button", { name: /^해결됨/ }).click();
+  check("C10. resolved by the agent with the version", await appears(first.getByText(/해결 · 에이전트 · v2/)));
+
+  // C11. 상한, 저장 실패
+  await panel.getByRole("button", { name: /^열림/ }).click();
+  await leaf(P1.id).selectText();
+  await pick.click();
+  await composer.getByLabel("댓글").fill("가".repeat(2001));
+  check("C11. over 2,000 characters cannot be sent", (await composer.getByRole("button", { name: "댓글 달기" }).isDisabled()) && (await appears(composer.getByText("2,001 / 2,000"))));
+  await composer.getByLabel("댓글").fill("실패할 댓글");
+  const failPost = (r) => (r.request().method() === "POST" ? r.abort() : r.continue());
+  await page.route("**/comments", failPost);
+  await composer.getByRole("button", { name: "댓글 달기" }).click();
+  check("C11. a failed save keeps the input", (await appears(composer.getByText("댓글을 저장하지 못했습니다."))) && (await composer.getByLabel("댓글").inputValue()) === "실패할 댓글");
+  await page.unroute("**/comments", failPost);
+  await composer.getByRole("button", { name: "취소" }).click();
+  check("C11. cancel closes the composer", await gone(composer));
+
+  // C12. 댓글 API 503(적용 전): 글 화면은 그대로
+  const notReady = (r) => r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "not_ready", message: "x" } }) });
+  await page.route("**/comments", notReady);
+  await open();
+  check("C12. the post stays readable when comments are not ready", (await appears(main.getByText("댓글을 불러오지 못했습니다.", { exact: false }))) && (await leaf(P1.id).innerText()).includes("첫 문단") && (await appears(main.getByRole("button", { name: "내용 수정" }))));
+  await page.unroute("**/comments", notReady);
+
+  // C13. 터치, 좁은 화면
+  const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true, storageState: await context.storageState() });
+  const touch = await phone.newPage();
+  await touch.goto(U(`/write/${post.id}/`));
+  await touch.locator(`[data-leaf="${P1.id}"]`).first().selectText();
+  const touchPick = touch.getByRole("button", { name: "댓글 달기", exact: true });
+  await touchPick.tap();
+  const touchComposer = touch.getByRole("region", { name: "새 댓글" });
+  await touchComposer.getByLabel("댓글").fill("터치 댓글");
+  await touchComposer.getByRole("button", { name: "댓글 달기" }).tap();
+  check("C13. touch: tap the button, write, saved", await appears(touch.locator(".comment-card", { hasText: "터치 댓글" })));
+  check("C13. narrow screen does not scroll sideways", await touch.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+  await phone.close();
+
+  // C14. 삭제한 글: 읽기만
+  await api.send("DELETE", `/research/posts/${post.id}`, { expectedVersion: (await api.get(`/research/posts/${post.id}`)).version });
+  await open();
+  await card("발행 중 댓글").waitFor();
+  await leaf(P1.id).selectText();
+  await page.waitForTimeout(400);
+  check("C14. deleted post: comments readable, nothing to write with", (await pick.count()) === 0 && (await panel.getByRole("button", { name: /^(답글|해결|수정|삭제)$/ }).count()) === 0);
+} catch (e) {
+  check("scenario finished", false, e.stack ?? String(e));
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/comments-failure.png`, fullPage: true }).catch(() => {});
+}
+
+check("no page errors", errors.length === 0, errors.join(" | "));
+await browser.close();
+const failed = results.filter((r) => !r.ok);
+console.log(`\nRESULT ${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length ? 1 : 0);

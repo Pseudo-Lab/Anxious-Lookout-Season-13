@@ -2,7 +2,7 @@
 // 실제 backend를 대체하지 않으며 front가 쓰는 계약 경로와 409/422 갈래만 흉내 낸다.
 // #32: 본문은 post-blocks 문서다(형식만 확인, 응답에 textProjection을 붙인다).
 import crypto from "node:crypto";
-import { fromMarkdown, imageIds, isDoc, projection, visible } from "./mock-blocks.mjs";
+import { fromMarkdown, imageIds, isDoc, projection, textNodes, visible } from "./mock-blocks.mjs";
 
 const BASE = process.env.BASE_PATH ?? "";
 const now = () => new Date().toISOString();
@@ -327,10 +327,135 @@ function previewOf(owner, p, v, docs) {
   };
 }
 
+// ---- #137 댓글(api-contracts/issue137-post-comments-v1.md) ----
+// 위치 판정은 실제 규칙(문맥 비교)의 단순화다: 당시 블록들이 그대로면 same, 한 블록 원문이 문서에 하나뿐이면 새 위치로 same,
+// 남은 블록이 있으면 changed, 아니면 missing.
+
+const comments = new Map(); // id -> { id, postId, version, state, body, createdAt, updatedAt, anchor, resolved, replies[] }
+const reasonFail = (status, code, reason, extra = {}) => fail(status, code, "Comment rejected", { details: { reason, ...extra } });
+const cp = (s) => [...s];
+
+function quoteAt(list, start, end) {
+  const a = list.findIndex((n) => n.id === start?.blockId);
+  const b = list.findIndex((n) => n.id === end?.blockId);
+  if (a < 0 || b < a) return null;
+  if (!(start.offset >= 0 && start.offset < cp(list[a].text).length && end.offset > 0 && end.offset <= cp(list[b].text).length)) return null;
+  if (a === b && start.offset >= end.offset) return null;
+  return list
+    .slice(a, b + 1)
+    .map((n, i) => cp(n.text).slice(i === 0 ? start.offset : 0, a + i === b ? end.offset : undefined).join(""))
+    .join("\n");
+}
+function positionOf(p, anchor) {
+  const v = latest(p);
+  const base = { versionId: v.id, versionNumber: v.number };
+  const then = textNodes(p.versions.find((x) => x.id === anchor.versionId).content);
+  const nowList = textNodes(v.content);
+  const ids = then.slice(then.findIndex((n) => n.id === anchor.start.blockId), then.findIndex((n) => n.id === anchor.end.blockId) + 1).map((n) => n.id);
+  const textIn = (list, id) => list.find((n) => n.id === id)?.text;
+  if (quoteAt(nowList, anchor.start, anchor.end) === anchor.quote && ids.every((id) => textIn(then, id) === textIn(nowList, id)))
+    return { state: "same", ...base, start: anchor.start, end: anchor.end, blockIds: ids };
+  const hits = nowList.filter((n) => n.text.includes(anchor.quote));
+  if (hits.length === 1 && hits[0].text.split(anchor.quote).length === 2) {
+    const offset = cp(hits[0].text.slice(0, hits[0].text.indexOf(anchor.quote))).length;
+    const at = (o) => ({ blockId: hits[0].id, offset: o });
+    return { state: "same", ...base, start: at(offset), end: at(offset + cp(anchor.quote).length), blockIds: [hits[0].id] };
+  }
+  const left = ids.filter((id) => textIn(nowList, id) !== undefined);
+  return { state: left.length ? "changed" : "missing", ...base, start: null, end: null, blockIds: left };
+}
+const commentView = (c) => ({ ...c, position: positionOf(posts.get(c.postId), c.anchor) });
+const commentsOf = (p) => [...comments.values()].filter((c) => c.postId === p.id).map(commentView);
+const badBody = (v) => {
+  if (typeof v !== "string" || !v.trim()) return reasonFail(422, "validation_error", "body_blank");
+  return cp(v.trim()).length > 2000 ? reasonFail(422, "content_limit_exceeded", "body_too_long", { limit: 2000 }) : null;
+};
+const bump = (c, change) => Object.assign(c, change, { version: c.version + 1, updatedAt: now() });
+
+function handleCommentMutation(owner, method, path, b) {
+  const m = /^\/research\/posts\/([^/]+)\/comments(?:\/([^/]+)(?:\/(resolve|reopen|replies)(?:\/([^/]+))?)?)?$/.exec(path);
+  if (!m) return null;
+  const p = ownedPost(owner, m[1]);
+  if (!p) return notFound();
+  if (p.archived) return reasonFail(409, "conflict", "archived");
+  const [, , id, action, replyId] = m;
+  const t = now();
+  if (!id) {
+    if (method !== "POST") return notFound();
+    const v = p.versions.find((x) => x.id === b.versionId);
+    if (!v) return notFound();
+    const bad = badBody(b.body);
+    if (bad) return bad;
+    const quote = quoteAt(textNodes(v.content), b.start, b.end);
+    if (quote === null) return reasonFail(422, "validation_error", "anchor_not_found");
+    if (quote !== b.quote) return reasonFail(422, "validation_error", "quote_mismatch");
+    if (!quote.trim()) return reasonFail(422, "validation_error", "quote_blank");
+    if (cp(quote).length > 5000) return reasonFail(422, "content_limit_exceeded", "quote_too_long", { limit: 5000 });
+    const anchor = { versionId: v.id, versionNumber: v.number, start: b.start, end: b.end, quote };
+    const c = { id: uuid(), postId: p.id, version: 1, state: "open", body: b.body.trim(), createdAt: t, updatedAt: t, anchor, resolved: null, replies: [] };
+    comments.set(c.id, c);
+    return ok(201, commentView(c));
+  }
+  const c = comments.get(id);
+  if (!c || c.postId !== p.id) return notFound();
+  const stale = () => (b.expectedVersion === c.version ? null : reasonFail(409, "conflict", "comment_version", { current: commentView(c) }));
+  if (action === "replies") {
+    if (method === "POST" && !replyId) {
+      const bad = badBody(b.body);
+      if (bad) return bad;
+      bump(c, { replies: [...c.replies, { id: uuid(), author: "human", body: b.body.trim(), createdAt: t, updatedAt: t }] });
+      return ok(201, commentView(c));
+    }
+    const r = c.replies.find((x) => x.id === replyId);
+    if (!r) return notFound();
+    if (stale()) return stale();
+    if (method === "DELETE") bump(c, { replies: c.replies.filter((x) => x !== r) });
+    else {
+      if (r.author === "agent") return reasonFail(422, "validation_error", "agent_reply_not_editable");
+      const bad = badBody(b.body);
+      if (bad) return bad;
+      bump(c, { replies: c.replies.map((x) => (x === r ? { ...r, body: b.body.trim(), updatedAt: t } : x)) });
+    }
+    return ok(200, commentView(c));
+  }
+  if (stale()) return stale();
+  if (action) {
+    const next = action === "resolve" ? "resolved" : "open";
+    if (c.state === next) return reasonFail(409, "conflict", "comment_state", { current: commentView(c) });
+    bump(c, { state: next, resolved: next === "resolved" ? { at: t, by: "human", versionId: null, versionNumber: null } : null });
+    return ok(200, commentView(c));
+  }
+  if (method === "DELETE") {
+    comments.delete(c.id);
+    return ok(200, { id: c.id, deleted: true });
+  }
+  const bad = badBody(b.body);
+  if (bad) return bad;
+  bump(c, { body: b.body.trim() });
+  return ok(200, commentView(c));
+}
+
+/** 에이전트(PAT) 흉내: 답글을 달고, resolve면 최신 버전에서 반영했다고 해결한다. */
+export function agentComment(id, reply, resolve) {
+  const c = comments.get(id);
+  if (!c) return null;
+  const t = now();
+  const v = latest(posts.get(c.postId));
+  bump(c, {
+    replies: reply ? [...c.replies, { id: uuid(), author: "agent", body: reply, createdAt: t, updatedAt: t }] : c.replies,
+    ...(resolve ? { state: "resolved", resolved: { at: t, by: "agent", versionId: v.id, versionNumber: v.number } } : {}),
+  });
+  return commentView(c);
+}
+
 /** GET 소유자 경로. 해당 없으면 null. docs: { get(owner,id), list(owner) } */
 export function handlePostRead(owner, path, url, docs) {
   remember(docs);
   let m;
+  if ((m = /^\/research\/posts\/([^/]+)\/comments$/.exec(path))) {
+    const p = ownedPost(owner, m[1]);
+    return p ? ok(200, { latestVersion: { id: latest(p).id, number: latest(p).number }, items: commentsOf(p) }) : notFound();
+  }
   if (path === "/research/posts") {
     const q = url.searchParams.get("q") ?? "";
     const list = [...posts.values()]
@@ -386,6 +511,8 @@ export function handlePostRead(owner, path, url, docs) {
 /** 변경 경로. 해당 없으면 null. user: 현재 계정(login). */
 export function handlePostMutation(owner, method, path, b, user, docs) {
   remember(docs);
+  const comment = handleCommentMutation(owner, method, path, b);
+  if (comment) return comment;
   let m;
   if (method === "POST" && path === "/research/post-drafts") {
     const fields = textFields(b, false);

@@ -1,5 +1,6 @@
 // front 검증용 모의 게이트웨이. Traefik처럼 같은 origin에서 `${BASE}/api`는 모의 API(M2 계약 v1 + M3 research)로,
 // 나머지는 Next standalone 서버로 전달한다. 실제 backend/GitHub/DB를 대체하는 테스트 도구일 뿐이다.
+import { agentComment } from "./mock-posts.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import { handleResearch, researchCounts, researchMode, seedLegacyRelation } from "./mock-research.mjs";
@@ -242,6 +243,9 @@ http
       }
       return json(res, 200, { ...mode, ...researchMode });
     }
+    // #137 agent-comment?id=&reply=&resolve=1: 외부 에이전트의 답글·해결을 흉내 낸다.
+    if (url.pathname === "/__mock/agent-comment")
+      return json(res, 200, agentComment(url.searchParams.get("id"), url.searchParams.get("reply"), url.searchParams.get("resolve") === "1"));
     if (url.pathname === "/__mock/counts") return json(res, 200, researchCounts());
     if (url.pathname === "/__mock/calls") return json(res, 200, calls);
     const apiRoot = `${BASE}/api`;

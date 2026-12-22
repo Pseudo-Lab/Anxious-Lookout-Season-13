@@ -23,17 +23,22 @@ import YouTubeCard from "./YouTubeCard";
 /** 본문에 표시할 댓글. 겹치는 곳을 누르면 그 자리의 댓글 id를 모두 알려 준다. */
 export interface CommentMarks {
   items: readonly AnchoredComment[];
-  activeId?: string | null;
+  /** 지금 열려 있는 댓글 */
+  activeIds?: readonly string[];
   onOpen: (ids: string[]) => void;
 }
 interface MarkContext {
   segments: Map<string, Segment[]>;
-  activeId: string | null;
+  activeIds: readonly string[];
   onOpen: (ids: string[]) => void;
 }
 const CommentContext = createContext<MarkContext | null>(null);
 
 const NO_SEGMENTS: Segment[] = [];
+const NO_IDS: readonly string[] = [];
+/** 표시된 글자 안에서 드래그해 고르면 마우스를 놓을 때도 click이 온다. 고르는 중이면 기존 댓글을 열지 않는다. */
+const isDragEnd = () => window.getSelection()?.isCollapsed === false;
+
 /** 글자 노드(leaf) 요소에 붙일 속성과 표시 구간. 댓글이 꺼진 화면에서는 아무것도 붙이지 않는다. */
 function useLeaf(id: string) {
   const ctx = useContext(CommentContext);
@@ -77,8 +82,8 @@ function Marked({ text, base, segments, render, inLink = false }: { text: string
         <mark
           className="comment-mark"
           data-comments={part.ids.join(" ")}
-          data-active={(ctx.activeId !== null && part.ids.includes(ctx.activeId)) || undefined}
-          onClick={inLink ? undefined : () => ctx.onOpen(part.ids)}
+          data-active={part.ids.some((id) => ctx.activeIds.includes(id)) || undefined}
+          onClick={inLink ? undefined : () => isDragEnd() || ctx.onOpen(part.ids)}
         >
           {render(part.text)}
         </mark>
@@ -326,7 +331,7 @@ export default function BlockRenderer({ content, comments }: { content: unknown;
       </p>
     );
   }
-  const context = comments && segments ? { segments, activeId: comments.activeId ?? null, onOpen: comments.onOpen } : null;
+  const context = comments && segments ? { segments, activeIds: comments.activeIds ?? NO_IDS, onOpen: comments.onOpen } : null;
   return (
     <CommentContext.Provider value={context}>
       <div className="prose post-body max-w-none">

@@ -572,6 +572,11 @@ a .comment-mark {
   height: 100%;
   margin: 0;
 }
+/* 본문으로 이동했을 때 화면 위에 붙은 상단 바에 가려지지 않게 */
+.comment-button,
+.comment-card {
+  scroll-margin-top: calc(var(--site-header-height, 4.5rem) + 1rem);
+}
 .comment-button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;

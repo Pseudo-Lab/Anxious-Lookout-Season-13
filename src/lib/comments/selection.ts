@@ -43,12 +43,12 @@ export function offsetInLeaf(leaf: NodeLike, node: NodeLike, offset: number): nu
 
 /**
  * 선택이 걸친 leaf마다 고른 구간을 구해 범위로 만든다. 경계가 leaf 밖(이미지, 다음 블록의 앞 등)이어도
- * 실제로 글자가 선택된 첫·마지막 leaf로 맞춘다. root 밖으로 나간 선택은 받지 않는다.
+ * 실제로 글자가 선택된 첫·마지막 leaf로 맞춘다. 한쪽 끝이 본문 밖이면(마지막 문단 세 번 누르기 등) 본문 끝까지로 본다.
  */
 export function rangeFromSelection(root: Element, selection: Selection | null, list: readonly Leaf[]): AnchorRange | null {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+  if (!root.contains(range.startContainer) && !root.contains(range.endContainer)) return null;
   const parts: { id: string; from: number; to: number }[] = [];
   for (const el of root.querySelectorAll(`[${LEAF_ATTR}]`)) {
     if (!range.intersectsNode(el)) continue;
