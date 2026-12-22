@@ -1,5 +1,6 @@
 // 실제 API 글 흐름 화면 검증: back의 격리 fixture(backend/compose.m3-integration.yml)에서 실제 FastAPI/PostgreSQL/Traefik + front web.
-// 이관 글 공개 → /write 초안 자동 저장·복구 → 저장 → 발행·익명 공개 → 이미지·재발행 diff → 발행 취소. 모의 API(__mock)를 쓰지 않는다.
+// 이관 글 공개 → /write 초안 자동 저장·복구 → 저장 → 발행·익명 공개 → 이미지·재발행 diff → 발행 취소.
+// #137 본문 댓글(CM): 화면에서 단 위치를 실제 서버가 저장·판정하는지 본다. 모의 API(__mock)를 쓰지 않는다.
 // #124: 예전 offline Codex fixture 세션 검증(e2e-research-offline.mjs)에서 챗봇과 무관한 글 구간(IP1–IP4, IP8)만 남겼다.
 // 조율(live-posts.sh): A.id → 운영자 승인 → A.ok.
 import { chromium } from "playwright";
@@ -73,7 +74,7 @@ function apiClient(page) {
       const r = await page.request.fetch(U(`/api${path}`), {
         method,
         data,
-        headers: { Origin: ORIGIN, "X-CSRF-Token": await csrf(), "Idempotency-Key": crypto.randomUUID() },
+        headers: { Origin: ORIGIN, "X-CSRF-Token": await csrf(), "Idempotency-Key": crypto.randomUUID(), "X-Post-Contract-Revision": "1.1" },
       });
       return { status: r.status(), body: await r.json().catch(() => null) };
     },
@@ -260,6 +261,149 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   check("IP8. public API 404", (await anon.request.get(U(`/api/public/posts/${slug}`))).status() === 404);
   check("IP8. image no longer public after unpublish", (await anon.request.get(U(uploaded?.url ?? "/x"))).status() === 404);
   await anonCtx.close();
+}
+
+// CM. #137 본문 댓글: 선택 → 저장 → 새로고침 → 새 버전의 위치 → 답글·해결·삭제 → 공개 화면에 없음
+try {
+  const block = (...runs) => ({ id: crypto.randomUUID(), type: "paragraph", runs, align: "left" });
+  const run = (text, marks = []) => ({ text, marks });
+  const P1 = block(run("실제 서버에 저장한 😀 이모지 문장을 고른다."));
+  const P2 = block(run("여러 블록은 "), run("굵은 😀 글자", ["bold"]), run("에서 시작한다."));
+  const P3 = block(run("다음 문단에서 끝난다."));
+  const P4 = block(run("댓글이 없는 문단이다."));
+  const draft = await api.send("POST", "/research/post-drafts", {
+    title: "본문 표시 확인", content: { format: "post-blocks", version: 1, blocks: [P1, P2, P3, P4] },
+    description: "", tags: [], coverImageId: null, documentIds: [], materialIds: [],
+  });
+  const saved = await api.send("POST", `/research/post-drafts/${draft.body.id}/commit`, { expectedDraftRevision: draft.body.revision });
+  const postId = saved.body?.post?.id;
+  if (!postId) throw new Error(`post not saved: ${draft.status} ${saved.status} ${JSON.stringify(saved.body)}`);
+
+  const view = main.locator(".post-body:not(.ProseMirror)").first();
+  const panel = page.getByRole("region", { name: "댓글", exact: true });
+  const composer = page.getByRole("region", { name: "새 댓글" });
+  const cardOf = (c) => panel.locator(`#comment-${c.id}`);
+  const comments = async () => (await api.get(`/research/posts/${postId}/comments`)).body;
+  const commentOf = async (text) => (await comments()).items.find((c) => c.body === text);
+  const squash = (t) => t.replace(/\s+/g, "");
+  const marked = async (c) => squash((await view.locator(`mark[data-comments~="${c.id}"]`).allInnerTexts()).join(""));
+  const until = async (fn, timeout = 20000) => {
+    for (const end = Date.now() + timeout; ; await new Promise((r) => setTimeout(r, 200))) {
+      if (await fn().catch(() => false)) return true;
+      if (Date.now() > end) return false;
+    }
+  };
+  const open = async () => {
+    await page.goto(U(`/write/${postId}/`));
+    await view.locator(`[data-leaf="${P1.id}"]`).waitFor({ timeout: 20000 });
+  };
+  /** 블록 안 words의 첫 글자 왼쪽(start) 또는 마지막 글자 오른쪽(end)의 화면 좌표. 양 끝은 이모지가 아니어야 한다. */
+  const at = (id, words, side, scroll) =>
+    view.locator(`[data-leaf="${id}"]`).evaluate((el, [words, side, scroll]) => {
+      if (scroll) el.scrollIntoView({ block: "center" });
+      const found = el.textContent.indexOf(words);
+      if (found < 0) throw new Error(`not in block: ${words}`);
+      let left = side === "start" ? found : found + words.length - 1;
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; left -= n.length, n = walk.nextNode()) {
+        if (left >= n.length) continue;
+        const range = document.createRange();
+        range.setStart(n, left);
+        range.setEnd(n, left + 1);
+        const b = range.getBoundingClientRect();
+        return { x: side === "start" ? b.left + 1 : b.right - 1, y: b.top + b.height / 2 };
+      }
+      throw new Error("outside block");
+    }, [words, side, scroll]);
+  /** from 블록의 첫 낱말부터 to 블록의 마지막 낱말까지 마우스로 끌어 고르고 댓글을 단다. */
+  async function comment([fromId, first], [toId, last], text) {
+    const b = await at(toId, last, "end", true);
+    const a = await at(fromId, first, "start", false);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 5 });
+    await page.mouse.move(b.x, b.y, { steps: 5 });
+    await page.mouse.up();
+    await main.getByRole("button", { name: "댓글 달기", exact: true }).click();
+    await composer.getByLabel("댓글").fill(text);
+    await composer.getByRole("button", { name: "댓글 달기" }).click();
+    await panel.locator(".comment-card", { hasText: text }).waitFor({ timeout: 20000 });
+    return commentOf(text);
+  }
+  /** 편집기에서 한 줄 문단의 글자를 모두 바꾸고 새 버전으로 저장한다. */
+  async function rewrite(from, to) {
+    await main.getByRole("button", { name: "내용 수정" }).click();
+    await bodyBox().waitFor({ timeout: 20000 });
+    await bodyBox().locator("p", { hasText: from }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+Home");
+    await page.keyboard.type(to);
+    await main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 20000 });
+    await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+    await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
+    const { latestVersion } = (await api.get(`/research/posts/${postId}`)).body;
+    return { number: latestVersion.number, blocks: latestVersion.content.blocks.map((b) => [b.id, (b.runs ?? []).map((r) => r.text).join("")]) };
+  }
+  const place = (c) => JSON.stringify({ anchor: c?.anchor, position: c?.position });
+
+  await open();
+  const one = await comment([P1.id, "저장한"], [P1.id, "이모지"], "이모지 댓글");
+  check("CM1. emoji: the server accepts the quote and code point offsets", one.anchor.quote === "저장한 😀 이모지" && one.anchor.start.offset === 7 && one.anchor.end.offset === 16 && one.position.state === "same", place(one));
+  const many = await comment([P2.id, "굵은"], [P3.id, "문단"], "여러 블록 댓글");
+  check("CM1. several blocks joined by a line break", many.anchor.quote === "굵은 😀 글자에서 시작한다.\n다음 문단" && many.position.state === "same", place(many));
+  await open();
+  const both = async () => (await marked(one)) === squash(one.anchor.quote) && (await marked(many)) === squash(many.anchor.quote);
+  check("CM1. same places after reload", await until(both), `${await marked(one)} / ${await marked(many)}`);
+
+  const v2 = await rewrite("댓글이 없는 문단이다.", "댓글이 없는 문단을 고쳤다.");
+  check("CM2. v2: another block edited, block ids kept by the editor", v2.number === 2 && JSON.stringify(v2.blocks.map(([id]) => id)) === JSON.stringify([P1.id, P2.id, P3.id, P4.id]) && v2.blocks[3][1] === "댓글이 없는 문단을 고쳤다.", JSON.stringify(v2));
+  check("CM2. v2: both comments stay in place", (await until(both)) && (await comments()).items.every((c) => c.position.state === "same" && c.position.versionNumber === 2) && (await panel.getByText("내용이 바뀜").count()) === 0, (await comments()).items.map(place).join(" "));
+  const v3 = await rewrite("실제 서버에 저장한", "완전히 다른 내용으로 바꾼다.");
+  check("CM2. v3: the commented text edited, block id kept", v3.number === 3 && JSON.stringify(v3.blocks[0]) === JSON.stringify([P1.id, "완전히 다른 내용으로 바꾼다."]), JSON.stringify(v3));
+  check("CM2. v3: labelled as changed, with the version and quote it was written on", (await appears(cardOf(one).getByText("내용이 바뀜"))) && /v1/.test(await cardOf(one).innerText()) && (await cardOf(one).innerText()).includes(one.anchor.quote), await cardOf(one).innerText());
+  check("CM2. v3: the remaining block is marked, the other comment stays in place", (await until(async () => (await marked(one)) === squash("완전히 다른 내용으로 바꾼다."))) && (await marked(many)) === squash(many.anchor.quote) && (await commentOf("여러 블록 댓글")).position.state === "same", `${await marked(one)} / ${await marked(many)}`);
+
+  await cardOf(many).getByRole("button", { name: "답글", exact: true }).click();
+  await cardOf(many).getByRole("textbox", { name: "답글", exact: true }).fill("실제 서버 답글");
+  await cardOf(many).getByRole("button", { name: "답글 달기" }).click();
+  check("CM3. replied", (await appears(cardOf(many).getByRole("list", { name: "답글" }).getByText("실제 서버 답글"))) && (await commentOf("여러 블록 댓글")).replies[0]?.author === "human");
+  await cardOf(many).getByRole("button", { name: "해결", exact: true }).click();
+  check("CM3. resolved: out of the open list and the body", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many)) === "" && (await commentOf("여러 블록 댓글")).state === "resolved"));
+  await panel.getByRole("button", { name: /^해결됨/ }).click();
+  await cardOf(many).getByRole("button", { name: "다시 열기" }).click();
+  check("CM3. reopened", await until(async () => (await commentOf("여러 블록 댓글")).state === "open"));
+  await panel.getByRole("button", { name: /^열림/ }).click();
+  check("CM3. marked again with its reply", (await until(async () => (await marked(many)) === squash(many.anchor.quote))) && (await appears(cardOf(many).getByText("실제 서버 답글"))));
+
+  const pub = main.getByRole("region", { name: "발행" });
+  await pub.getByLabel("발행할 버전").selectOption((await api.get(`/research/posts/${postId}`)).body.latestVersion.id);
+  await pub.getByRole("button", { name: "발행 미리보기" }).click();
+  await pub.getByRole("button", { name: "이 버전 발행" }).click();
+  check("CM4. published with open comments", await appears(pub.getByText("발행했습니다", { exact: false })));
+  await open();
+  const live = await comment([P4.id, "문단을"], [P4.id, "고쳤다"], "발행 중 댓글");
+  check("CM4. commented while published", live.anchor.versionNumber === 3 && live.position.state === "same", place(live));
+  const slug = (await api.get(`/research/posts/${postId}`)).body.publication.slug;
+  const readers = await browser.newContext();
+  const reader = await readers.newPage();
+  await reader.goto(U(`/posts/${slug}/`));
+  check("CM4. public page shows the post", await appears(reader.getByText("완전히 다른 내용으로 바꾼다.")));
+  const secrets = [one, many, live].flatMap((c) => [c.id, c.body]).concat("실제 서버 답글");
+  const leaks = (text) => secrets.filter((s) => text.includes(s));
+  const html = await reader.content();
+  check("CM4. public page has no comments, marks or comment buttons", leaks(html).length === 0 && (await reader.locator("[data-leaf], [data-comments], .comment-mark, .comment-button, .comment-card").count()) === 0, leaks(html).join(", "));
+  const [listing, detail] = [await reader.request.get(U("/api/public/posts")), await reader.request.get(U(`/api/public/posts/${slug}`))];
+  const publicBody = (await listing.text()) + (await detail.text());
+  check("CM4. public API has no comments", listing.ok() && detail.ok() && publicBody.includes("완전히 다른 내용으로 바꾼다.") && leaks(publicBody).length === 0, `${listing.status()} ${detail.status()} ${leaks(publicBody).join(", ")}`);
+  check("CM4. comments need a signed-in owner", [401, 403, 404].includes((await reader.request.get(U(`/api/research/posts/${postId}/comments`))).status()));
+  await readers.close();
+
+  await cardOf(many).getByRole("button", { name: "삭제", exact: true }).click();
+  check("CM5. deleted with its reply", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many)) === "" && !(await commentOf("여러 블록 댓글"))));
+  await open();
+  check("CM5. still gone after reload, the others remain", (await appears(cardOf(live))) && (await cardOf(one).count()) === 1 && (await cardOf(many).count()) === 0);
+} catch (e) {
+  check("CM. comment scenario finished", false, e.stack ?? String(e));
 }
 
 check("console has no errors", consoleErrors.length === 0, consoleErrors.join(" | "));
