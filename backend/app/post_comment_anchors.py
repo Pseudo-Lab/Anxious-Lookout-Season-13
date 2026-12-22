@@ -3,9 +3,9 @@
 Pure functions over canonical documents. Offsets are Unicode code points. A piece is a node that
 holds its own text: paragraph, heading, code, or an image/embed with a caption; containers never are.
 
-An anchor keeps what later versions need (selected pieces, nearby text, whether that was unique), so
-locator() reads only the current document. It never guesses: a position is `same` only when the
-selected text is found at exactly one place, by block id or by the stored text. Contract:
+An anchor keeps what later versions need, so locator() reads only the current document. A wrong `same`
+is worse than a needless `changed` or `missing`: agents edit a `same` place without looking further.
+The quote alone, however long, is therefore never evidence of its place; see find(). Contract:
 agent-worktree-comm/api-contracts/issue137-post-comments-v1.md.
 """
 from .post_blocks import digest, nodes
@@ -14,9 +14,6 @@ from .research import fail
 QUOTE_LIMIT = 5000
 PIECE_LIMIT = 200
 CONTEXT = 32
-# A match by the quote alone must share this much text (quote + touching context), so a very short
-# selection is not matched by chance: inside the comment's own block / anywhere in the document.
-BLOCK_EVIDENCE, DOCUMENT_EVIDENCE = 4, 12
 
 
 def piece_text(node):
@@ -51,50 +48,54 @@ def quote_of(anchor):
     return '\n'.join(text for _, text in anchor['segments'])
 
 
-def matches(found, parts, before=None, after=None):
-    """Up to two places where the selected parts occur: [(first index, start offset, last index, end offset)].
-
-    With before/after the text around the selection inside its first and last block must be equal too.
-    `found` and `parts` hold no empty text.
-    """
-    result, size, context = [], len(parts), before is not None
-    if size > 1:
-        for i in range(len(found) - size + 1):
-            head, tail = found[i][1], found[i + size - 1][1]
-            if (not head.endswith(parts[0]) or not tail.startswith(parts[-1])
-                    or any(found[i + k][1] != parts[k] for k in range(1, size - 1))): continue
-            start = len(head) - len(parts[0])
-            if context and (head[max(0, start - CONTEXT):start] != before
-                            or tail[len(parts[-1]):len(parts[-1]) + CONTEXT] != after): continue
-            result.append((i, start, i + size - 1, len(parts[-1])))
-            if len(result) == 2: break
-        return result
-    quote = parts[0]
-    needle = before + quote + after if context else quote
-    for i, (_, text) in enumerate(found):
-        if context and len(before) < CONTEXT:  # The block starts right before `before`.
-            places = [0] if text.startswith(needle) else []
-        elif context and len(after) < CONTEXT:  # The block ends right after `after`.
-            places = [len(text) - len(needle)] if text.endswith(needle) else []
-        else:
-            places, place = [], text.find(needle)
-            while place >= 0 and len(places) < 2:
-                places.append(place); place = text.find(needle, place + 1)
-        for place in places:
-            if context and len(after) < CONTEXT and place + len(needle) != len(text): continue
-            start = place + (len(before) if context else 0)
-            result.append((i, start, i, start + len(quote)))
-            if len(result) == 2: return result
-    return result
-
-
 def filled(found):
     return [piece for piece in found if piece[1]]
 
 
-def unique(found, parts, before, after):
-    """[context and quote, quote alone] occur exactly once."""
-    return [len(matches(found, parts, before, after)) == 1, len(matches(found, parts)) == 1]
+def joined(found):
+    return '\n'.join(text for _, text in found)
+
+
+def once(text, *contexts):
+    """Every full-length context occurs exactly once. A shorter one ends at the edge of the text, which find() compares."""
+    return all(len(context) < CONTEXT or (place := text.find(context)) >= 0 and text.find(context, place + 1) < 0 for context in contexts)
+
+
+def evidence(text, start, end):
+    """What find() needs to recognize text[start:end] in a later version of `text`."""
+    before, after = text[max(0, start - CONTEXT):start], text[end:end + CONTEXT]
+    return {'digest': digest(text), 'start': start, 'before': before, 'after': after, 'once': once(text, before, after),
+            'head': digest(text[:end]), 'tail': digest(text[start:])}
+
+
+def find(text, fingerprint, stored, quote):
+    """Offset of the quote in `text`, or None unless it is certainly the same place.
+
+    Certain: the whole text is unchanged. Or all of: the nearby text on both sides is unchanged (up to
+    CONTEXT characters or the edge of the text), it was and is the only such text, and everything
+    before or everything after the quote is unchanged too. Swapped values or names, and a quote that
+    was removed here and written elsewhere, fail at least one of these.
+    """
+    if fingerprint == stored['digest']: return stored['start']
+    before, after = stored['before'], stored['after']
+    if not stored['once'] or not once(text, before, after): return None
+    start = text.index(before) + CONTEXT if len(before) == CONTEXT else len(before)
+    end = start + len(quote)
+    if (text[max(0, start - CONTEXT):start], text[start:end], text[end:end + CONTEXT]) != (before, quote, after): return None
+    return start if digest(text[:end]) == stored['head'] or digest(text[start:]) == stored['tail'] else None
+
+
+def place(found, parts, start):
+    """(first index, start offset, last index, end offset) of the parts at offset `start` of joined(found)."""
+    for first, (_, text) in enumerate(found):
+        if start < len(text): break
+        start -= len(text) + 1
+        if start < 0: return None
+    else: return None
+    cut = [text for _, text in found[first:first + len(parts)]]
+    end = len(parts[-1]) + (start if len(parts) == 1 else 0)
+    cut[-1] = cut[-1][:end]; cut[0] = cut[0][start:]
+    return (first, start, first + len(parts) - 1, end) if cut == parts else None
 
 
 def build(document, start, end, quote):
@@ -109,74 +110,37 @@ def build(document, start, end, quote):
     anchor = {'start': start, 'end': end, 'segments': [list(segment) for segment in segments]}
     if quote_of(anchor) != quote: refuse('quote_mismatch', 'The quote does not match the position')
     if not quote.strip(): refuse('quote_blank', 'Select text to comment on')
-    texts = dict(found)
-    first, last = texts[start['blockId']], texts[end['blockId']]
-    before = first[max(0, start['offset'] - CONTEXT):start['offset']]
-    after = last[end['offset']:end['offset'] + CONTEXT]
-    parts = [text for _, text in segments if text]
-    anchor.update(before=before, after=after, blockDigest=digest(first) if len(segments) == 1 else None,
-                  uniqueInBlock=unique([(start['blockId'], first)], parts, before, after) if len(segments) == 1 else None,
-                  uniqueInDocument=unique(filled(found), parts, before, after))
+    selected = {identity for identity, text in segments if text}
+    size = len('\n'.join(text for _, text in segments if text))
+    for name, scope in (('blocks', [piece for piece in found if piece[0] in selected]), ('document', filled(found))):
+        first = [identity for identity, _ in scope].index(start['blockId'])
+        offset = len(joined(scope[:first])) + (first > 0) + start['offset']
+        anchor[name] = evidence(joined(scope), offset, offset + size)
     return anchor
 
 
-def shared(anchor, head, start, tail, end):
-    """Length of the text touching the quote that is unchanged on both sides."""
-    total, before, after = 0, anchor['before'], anchor['after']
-    while total < min(len(before), start) and before[-1 - total] == head[start - 1 - total]: total += 1
-    count = 0
-    while count < min(len(after), len(tail) - end) and after[count] == tail[end + count]: count += 1
-    return total + count
-
-
-def choose(found, anchor, parts, once, evidence):
-    """The single certain place of the selected parts, or None."""
-    before, after = anchor['before'], anchor['after']
-    size = sum(map(len, parts))
-    if once[0]:
-        same = matches(found, parts, before, after)
-        # Both contexts reach the block's edges = the whole block text is equal, however short it is.
-        if len(same) == 1 and (max(len(before), len(after)) < CONTEXT or size + len(before) + len(after) >= evidence): return same[0]
-    if once[1]:
-        same = matches(found, parts)
-        if len(same) == 1:
-            first, start, last, end = same[0]
-            if size + shared(anchor, found[first][1], start, found[last][1], end) >= evidence: return same[0]
-    return None
-
-
-def by_block(found, anchor, parts):
-    """The place inside the comment's own blocks, when all of them are still there in one run."""
-    identities = [identity for identity, text in anchor['segments'] if text]
-    index = {identity: position for position, (identity, _) in enumerate(found)}
-    if any(identity not in index for identity in identities): return None
-    first = index[identities[0]]
-    if len(identities) == 1:
-        text = found[first][1]
-        if anchor['blockDigest'] is not None and digest(text) == anchor['blockDigest']:
-            return first, anchor['start']['offset'], first, anchor['end']['offset']
-        place = choose([found[first]], anchor, parts, anchor['uniqueInBlock'] or [False, False], BLOCK_EVIDENCE)
-        return place and (first, place[1], first, place[3])
-    run = found[first:first + len(identities)]
-    if [identity for identity, _ in run] != identities: return None
-    same = matches(run, parts)
-    return (first, same[0][1], first + len(run) - 1, same[0][3]) if same else None
-
-
 def locator(document):
-    """anchor -> {'state', 'start', 'end', 'blockIds'} in `document` (the post's latest version), walked once."""
-    every = pieces(document)
-    found, ids, present = filled(every), [identity for identity, _ in every], {node['id'] for node in nodes(document)}
-    return lambda anchor: position(anchor, found, ids, present)
+    """anchor -> {'state', 'start', 'end', 'blockIds'} in `document` (the post's latest version), walked once.
 
+    blockIds holds blocks with text only, so never more than the selection's own PIECE_LIMIT."""
+    found, present = filled(pieces(document)), {node['id'] for node in nodes(document)}
+    index, whole = {identity: position for position, (identity, _) in enumerate(found)}, joined(found)
+    fingerprint = digest(whole)
 
-def position(anchor, found, ids, present):
-    parts = [text for _, text in anchor['segments'] if text]
-    place = by_block(found, anchor, parts) or choose(found, anchor, parts, anchor['uniqueInDocument'], DOCUMENT_EVIDENCE)
-    if place:
-        first, start, last, end = place
-        opening, closing = found[first][0], found[last][0]
-        return {'state': 'same', 'start': {'blockId': opening, 'offset': start}, 'end': {'blockId': closing, 'offset': end},
-                'blockIds': ids[ids.index(opening):ids.index(closing) + 1]}
-    left = [identity for identity, _ in anchor['segments'] if identity in present]
-    return {'state': 'changed' if left else 'missing', 'start': None, 'end': None, 'blockIds': left}
+    def locate(anchor):
+        parts, own = [text for _, text in anchor['segments'] if text], [identity for identity, text in anchor['segments'] if text]
+        left = [identity for identity in own if identity in present]
+        if left:  # The comment's own blocks decide; the same text in another block is another place.
+            first = index.get(own[0], len(found))
+            scope = found[first:first + len(own)]
+            text = joined(scope)
+            start = find(text, digest(text), anchor['blocks'], '\n'.join(parts)) if [identity for identity, _ in scope] == own else None
+        else:  # Every id is new (a markdown save): compare the text of the whole document.
+            scope, start = found, find(whole, fingerprint, anchor['document'], '\n'.join(parts))
+        spot = None if start is None else place(scope, parts, start)
+        if spot is None:
+            return {'state': 'changed' if left else 'missing', 'start': None, 'end': None, 'blockIds': left}
+        opening, closing = scope[spot[0]][0], scope[spot[2]][0]
+        return {'state': 'same', 'start': {'blockId': opening, 'offset': spot[1]}, 'end': {'blockId': closing, 'offset': spot[3]},
+                'blockIds': [identity for identity, _ in scope[spot[0]:spot[2] + 1]]}
+    return locate

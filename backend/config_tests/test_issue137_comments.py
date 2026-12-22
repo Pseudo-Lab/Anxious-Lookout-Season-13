@@ -77,7 +77,7 @@ def test_fixture_text_nodes_and_valid_ranges():
         assert quote_of(value) == case['quote'], case['name']
         position = locate(doc, value)
         assert (position['state'], position['start'], position['end']) == ('same', case['start'], case['end']), case['name']
-        assert text_at(doc, position) == case['quote'], case['name']
+        assert text_at(doc, position) == '\n'.join(filter(None, case['quote'].split('\n'))), case['name']
         assert json.loads(json.dumps(value)) == value  # stored as jsonb
 
 
@@ -118,31 +118,84 @@ def test_other_blocks_edited_added_moved_and_restored():
     assert locate(doc, value)['start'] == value['start']  # an old version restored as the newest one
 
 
-def test_same_block_edited_around_the_selection():
-    target = node()
-    doc = document(paragraph('가격은 100원이다.', target))
-    value = select(doc, 0, '100원')
-    latest = document(paragraph('이 가격은 대략 100원이다. 끝.', target))
-    position = locate(latest, value)
-    assert position['state'] == 'same' and text_at(latest, position) == '100원' and position['start']['offset'] == 9
+FAR = '이 문단에는 서로 다른 말만 이어지도록 길게 적어 둔 설명이 하나 들어 있습니다. '
+TAIL = ' 그 뒤에도 앞과 겹치지 않는 내용으로 서른두 글자보다 긴 마무리 문장을 덧붙였습니다.'
 
 
-def test_repeated_text_in_the_block_follows_its_context_or_is_changed():
+def test_same_block_edited_far_from_the_selection():
     target = node()
-    doc = document(paragraph('사과는 빨갛고 맛있다. 그리고 배는 노랗고 맛있다.', target))
-    text = pieces(doc)[0][1]
+    text = '시작. ' + FAR + '예산은 100원이다.' + TAIL
+    value = select(document(paragraph(text, target)), 0, '100원')
+    for latest_text in ('새로 쓴 시작. ' + text[4:], text + ' 끝에 더한 문장.', text.replace('시작. ', '')):
+        latest = document(paragraph(latest_text, target))
+        position = locate(latest, value)
+        assert position['state'] == 'same' and position['start']['offset'] == latest_text.index('100원'), latest_text
+    for latest_text in (text.replace('예산은', '비용은'), text.replace('이다.', '입니다.'), '새 ' + text + ' 끝.'):
+        assert locate(document(paragraph(latest_text, target)), value) == {
+            'state': 'changed', 'start': None, 'end': None, 'blockIds': [target]}, latest_text
+
+
+# (block texts, quoted block, quote, later block texts): the quote is still in the document, at another place.
+SWAPPED = {
+    'values': (['서울 예산 1000만원, 부산 예산 2000만원'], 0, '1000만원', ['서울 예산 3000만원, 부산 예산 1000만원']),
+    'values exchanged': (['서울 예산 1000만원, 부산 예산 2000만원'], 0, '1000만원', ['서울 예산 2000만원, 부산 예산 1000만원']),
+    'names exchanged': (['서울 예산 1000만원, 부산 예산 2000만원'], 0, '1000만원', ['부산 예산 1000만원, 서울 예산 2000만원']),
+    'names after the values': (['1000만원 서울, 2000만원 부산'], 0, '1000만원', ['1000만원 부산, 3000만원 서울']),
+    'appended': (['서울 예산 1000만원'], 0, '1000만원', ['서울 예산 3000만원, 부산 예산 1000만원']),
+    'long quote': (['서울: ' + LONG + ' 부산: 없음'], 0, LONG, ['서울: 없음 부산: ' + LONG]),
+    'same far context': (['서울은 ' + FAR + '1000만원' + TAIL + ' 부산은 ' + FAR + '2000만원' + TAIL], 0, '1000만원',
+                         ['서울은 ' + FAR + '3000만원' + TAIL + ' 부산은 ' + FAR + '1000만원' + TAIL]),
+    'same far context, appended': (['서울은 ' + FAR + '1000만원' + TAIL], 0, '1000만원',
+                                   ['서울은 ' + FAR + '3000만원' + TAIL + ' 부산은 ' + FAR + '1000만원' + TAIL]),
+    'far names exchanged': (['서울은 ' + FAR + '1000만원' + TAIL + ' 부산은 2000만원'], 0, '1000만원',
+                            ['부산은 ' + FAR + '1000만원' + TAIL + ' 서울은 2000만원']),
+    'whole blocks': (['서울', '예산', '1000만원', '부산', '예산', '2000만원'], 2, '1000만원', ['서울', '예산', '3000만원', '부산', '예산', '1000만원']),
+    'row appended': (['서울', '예산', '1000만원'], 2, '1000만원', ['서울', '예산', '3000만원', '부산', '예산', '1000만원']),
+    'removed and written elsewhere': (['앞 문단', LONG, '뒤 문단'], 1, LONG, ['앞 문단', '지움', '뒤 문단', LONG]),
+    'long block written elsewhere': (['앞 문단', FAR + LONG + TAIL, '뒤 문단'], 1, LONG, ['앞 문단', '지움', '뒤 문단', FAR + LONG + TAIL]),
+}
+
+
+@pytest.mark.parametrize('name', SWAPPED)
+def test_the_same_words_at_another_place_are_never_same(name):
+    texts, index, quote, later = SWAPPED[name]
+    ids = [node() for _ in later]
+    value = select(document(*map(paragraph, texts, ids)), index, quote)
+    assert locate(document(*map(paragraph, later, ids)), value) == {'state': 'changed', 'start': None, 'end': None, 'blockIds': [ids[index]]}
+    # Every id is new, as in a markdown save; also inside a longer document.
+    assert locate(document(*map(paragraph, later)), value)['state'] == 'missing'
+    around = [['머리말 문단', *part, '맺음말 문단'] for part in (texts, later)]
+    value = select(document(*map(paragraph, around[0])), index + 1, quote)
+    assert locate(document(*map(paragraph, around[1])), value)['state'] == 'missing'
+
+
+def test_short_ends_of_a_multi_block_selection_need_their_context():
+    ids = [node(), node()]
+    doc = document(*map(paragraph, ('서울 1', '월 예산'), ids))
+    value = anchor(doc, 0, 3, 1, 1)
+    assert quote_of(value) == '1\n월'
+    later = ('서울 2, 부산 1', '월 예산')
+    assert locate(document(*map(paragraph, later, ids)), value) == {'state': 'changed', 'start': None, 'end': None, 'blockIds': ids}
+    assert locate(document(*map(paragraph, later)), value)['state'] == 'missing'
+    assert locate(document(paragraph('앞'), *map(paragraph, ('서울 1', '월 예산'), ids)), value)['state'] == 'same'
+
+
+def test_the_same_words_in_another_block_do_not_replace_a_surviving_block():
+    target = node()
+    value = select(document(paragraph('앞 문장. ' + LONG, target)), 0, LONG)
+    assert locate(document(paragraph('앞 문장.', target), paragraph(LONG)), value)['state'] == 'changed'  # split
+    assert locate(document(paragraph('앞 문장. ' + LONG), paragraph('지움', target)), value)['state'] == 'changed'
+
+
+def test_repeated_text_in_the_block():
+    target = node()
+    text = '맛있다 ' + FAR + ' 맛있다 ' + TAIL
     second = text.rindex('맛있다')
-    value = anchor(doc, 0, second, 0, second + 3)
-    # The first one goes away: one "맛있다" is left, but which one it is cannot be told from the quote alone.
-    assert locate(document(paragraph('배도 맛있다', target)), value) == {
-        'state': 'changed', 'start': None, 'end': None, 'blockIds': [target]}
-    far = '가나다라마바사아자차카타파하' * 3
-    doc = document(paragraph('맛있다 ' + far + ' 맛있다 ' + far + '끝', target))
-    text = pieces(doc)[0][1]
-    second = text.rindex('맛있다')
-    value = anchor(doc, 0, second, 0, second + 3)
-    latest = document(paragraph('앞에 덧붙임. ' + text, target))
-    assert locate(latest, value)['start'] == {'blockId': target, 'offset': second + len('앞에 덧붙임. ')}
+    value = anchor(document(paragraph(text, target)), 0, second, 0, second + 3)
+    assert locate(document(paragraph('앞에 덧붙임. ' + text, target)), value)['start'] == {'blockId': target, 'offset': second + len('앞에 덧붙임. ')}
+    assert locate(document(paragraph('맛있다 ' + TAIL, target)), value)['state'] == 'changed'
+    twice = (FAR + '맛있다' + TAIL) * 2  # the nearby text is not unique
+    assert locate(document(paragraph(twice + '끝', target)), anchor(document(paragraph(twice, target)), 0, len(FAR), 0, len(FAR) + 3))['state'] == 'changed'
 
 
 def test_edited_deleted_and_replaced_target():
@@ -168,14 +221,16 @@ def test_multiple_blocks():
     texts = ['첫 문단 끝부분', '가운데', '', '마지막 문단']
     doc = document(*[paragraph(text, identity) for text, identity in zip(texts, ids)])
     value = anchor(doc, 0, 5, 3, 3)
+    ids.pop(2)  # an empty paragraph is part of the quote, never of blockIds
     assert quote_of(value) == '끝부분\n가운데\n\n마지막'
-    longer = edited(doc, lambda blocks: (blocks[0]['runs'][0].update(text='아주 긴 첫 문단 끝부분'), blocks.append(paragraph('뒤'))))
-    position = locate(longer, value)
-    assert position['state'] == 'same' and position['blockIds'] == ids and text_at(longer, position) == quote_of(value)
-    for change, left in ((lambda blocks: blocks[1]['runs'][0].update(text='바뀜'), ids),
+    moved = edited(doc, lambda blocks: (blocks.insert(0, paragraph('앞')), blocks.append(paragraph('뒤')), blocks[1]['runs'][0].update(marks=['bold'])))
+    position = locate(moved, value)
+    assert (position['state'], position['blockIds']) == ('same', ids) and text_at(moved, position) == '끝부분\n가운데\n마지막'
+    for change, left in ((lambda blocks: blocks[0]['runs'][0].update(text='아주 긴 첫 문단 끝부분'), ids),
+                         (lambda blocks: blocks[1]['runs'][0].update(text='바뀜'), ids),
                          (lambda blocks: blocks.insert(1, paragraph('끼어듦')), ids),
                          (lambda blocks: blocks.insert(0, blocks.pop(1)), ids),
-                         (lambda blocks: blocks.pop(1), [ids[0], *ids[2:]])):
+                         (lambda blocks: blocks.pop(1), [ids[0], ids[2]])):
         assert locate(edited(doc, change), value) == {'state': 'changed', 'start': None, 'end': None, 'blockIds': left}
     assert locate(document(paragraph('없음')), value)['state'] == 'missing'
 
@@ -190,21 +245,21 @@ def test_markdown_resave_finds_unique_text_under_new_ids():
         position = locate(latest, value)
         assert position['state'] == 'same' and text_at(latest, position) == (quote or quote_of(value))
         assert not set(position['blockIds']) & {block['id'] for block in doc['blocks']}
-    changed = resaved(doc, lambda text: text.replace('앞부분', '새로 쓴 앞부분').replace('끝', '끝맺음'))
-    assert text_at(changed, locate(changed, select(doc, 1, LONG))) == LONG
+    far = document(paragraph('머리말'), paragraph(FAR + LONG + TAIL), paragraph('끝'))
+    for old, new in (('머리말', '고친 머리말'), ('끝', '끝맺음')):
+        changed = resaved(far, lambda text: text.replace(old, new))
+        assert text_at(changed, locate(changed, select(far, 1, LONG))) == LONG
     assert locate(resaved(doc, lambda text: text.replace('하나뿐인', '유일한')), select(doc, 1, LONG))['state'] == 'missing'
 
 
-def test_markdown_resave_with_repeated_text_is_missing_unless_context_decides():
+def test_unchanged_markdown_resave_keeps_the_order_of_repeated_text():
     doc = document(paragraph(LONG), paragraph('사이'), paragraph(LONG), paragraph('설명: ' + LONG))
-    for index in (0, 2):
-        assert locate(resaved(doc), select(doc, index, LONG))['state'] == 'missing'
     latest = resaved(doc)
-    position = locate(latest, select(doc, 3, LONG))  # the only one after "설명: "
-    assert position['blockIds'] == [latest['blocks'][3]['id']] and position['start']['offset'] == 4
-    # One of two copies is left: it may be the other one.
-    alone = document(paragraph('사이'), paragraph(LONG))
-    assert locate(alone, select(document(paragraph(LONG), paragraph('사이'), paragraph('앞 ' + LONG)), 2, LONG))['state'] == 'missing'
+    for index in (0, 2, 3):
+        assert locate(latest, select(doc, index, LONG))['blockIds'] == [latest['blocks'][index]['id']]
+    # One copy less: which one is left cannot be told.
+    for texts in ((LONG, '사이', '설명: ' + LONG), ('사이', LONG, '설명: ' + LONG)):
+        assert locate(document(*map(paragraph, texts)), select(doc, 0, LONG))['state'] == 'missing'
 
 
 def test_deleted_target_is_not_replaced_by_a_short_coincidence():
@@ -213,21 +268,75 @@ def test_deleted_target_is_not_replaced_by_a_short_coincidence():
     assert locate(document(paragraph('다른 문단'), paragraph('방법이 여러 가지 있습니다.')), value)['state'] == 'missing'
 
 
-def test_split_paragraph_moves_the_selection_to_the_new_block():
-    first, second = node(), node()
-    doc = document(paragraph('앞 문장. ' + LONG, first))
-    latest = document(paragraph('앞 문장.', first), paragraph(LONG, second))
-    assert locate(latest, select(doc, 0, LONG))['blockIds'] == [second]
-
-
 def test_worst_case_position_work_is_bounded():
     import time
-    doc = document(*[paragraph('가' * 20000) for _ in range(9)], paragraph('나' * 40))
-    value = anchor(doc, 0, 100, 0, 140)
-    latest = document(*[paragraph('가' * 19999) for _ in range(9)])
+    doc = document(*[paragraph('가' * 20000) for _ in range(9)], paragraph(FAR + LONG + TAIL))
+    values = [select(doc, 9, LONG)] * 100 + [anchor(doc, 0, 100, 0, 140)] * 100
+    latest = document(*[paragraph('가' * 20000) for _ in range(9)], paragraph(FAR + LONG + TAIL), paragraph('끝'))
     began = time.perf_counter()
-    for _ in range(200): assert locate(latest, value)['state'] == 'missing'
+    where = locator(latest)
+    assert [where(value)['state'] for value in values] == ['same'] * 100 + ['missing'] * 100
     assert time.perf_counter() - began < 5
+
+
+def test_empty_paragraphs_do_not_widen_a_position():
+    ids = [node(), node()]
+    value = anchor(document(*map(paragraph, ('시작', '끝'), ids)), 0, 0, 1, 1)
+    latest = document(paragraph('시작', ids[0]), *[paragraph('') for _ in range(490)], paragraph('끝', ids[1]))
+    assert locate(latest, value)['blockIds'] == ids
+
+
+def test_largest_possible_read_fits_the_client(monkeypatch):
+    """Every limit at once: 200 comments over 200 heavy blocks, 50 replies each, text that JSON writes as 6 bytes."""
+    from datetime import datetime, timezone
+    from fastapi.responses import JSONResponse
+    from app import post_comments
+    from app.post_blocks import encoded
+    links = [[{'text': letter, 'marks': [], 'link': 'https://example.com/' + letter * 1500} for letter in 'abc'] for _ in range(PIECE_LIMIT)]
+    doc = document(*[{'id': node(), 'type': 'paragraph', 'runs': runs} for runs in links])
+    value = anchor(doc, 0, 0, PIECE_LIMIT - 1, 3)
+    now, version = datetime(2026, 12, 22, 1, 2, 3, 456789, tzinfo=timezone.utc), uuid.uuid4()
+    count, replies = post_comments.COMMENT_LIMIT, post_comments.REPLY_LIMIT
+    size, extra = divmod(post_comments.TEXT_LIMIT - count * len(quote_of(value)), count * (replies + 1))
+    assert 0 < size <= post_comments.BODY_LIMIT
+    text = '\x01' * size
+    rows = [SimpleNamespace(id=uuid.uuid4(), post_id=version, version=10 ** 6, resolved_at=now, resolved_kind='pat', body=text, created_at=now, updated_at=now,
+                            version_id=version, resolved_version_id=version, anchor=value) for _ in range(count)]
+    answers = {row.id: [SimpleNamespace(id=uuid.uuid4(), author_kind='human', body=text, created_at=now, updated_at=now) for _ in range(replies)] for row in rows}
+    metadata = {'title': '😀' * 200, 'description': '😀' * 1000, 'slug': 'a' * 100, 'tags': ['😀' * 50] * 20, 'coverImageId': None, 'documentIds': [node()] * 100, 'materialIds': [node()] * 100}
+    head = SimpleNamespace(id=version, number=10 ** 6, payload={**metadata, 'content': doc})
+    for name, result in (('owned', SimpleNamespace(id=version, version=10 ** 6, archived=False)), ('head', head)):
+        monkeypatch.setattr(post_comments.posts, name, lambda *_, result=result: result)
+    monkeypatch.setattr(post_comments, 'ready', lambda store: None)
+    monkeypatch.setattr(post_comments, 'comment_rows', lambda store, post: rows)
+    monkeypatch.setattr(post_comments, 'replies_of', lambda store, identities: answers)
+    db = SimpleNamespace(execute=lambda query: SimpleNamespace(all=lambda: [(version, 10 ** 6)]))
+    read = post_comments.read_comments(SimpleNamespace(db=db), post_comments.ReadComments(postId=str(version), state='all'))
+    assert len(read['items']) == count and len(read['blocks']) == PIECE_LIMIT and read['items'][0]['position']['state'] == 'same'
+    # The blocks may grow to the whole document limit; count what this document leaves unused, and one id key per block.
+    unused = 1048576 - len(encoded(doc)) + 2000 * 40
+    client = (ROOT / 'client/anxious-research-pat/scripts/pat-client.py').read_text()
+    assert 'len(raw) > 8_000_000' in client
+    total = len(JSONResponse(read).body) + unused + extra * 6
+    print('largest read:', total)
+    assert total < 7_900_000, total
+
+
+# Posts with open comments ------------------------------------------------------------
+
+def test_commented_posts_is_one_statement(monkeypatch):
+    from datetime import datetime, timezone
+    from sqlalchemy.dialects import postgresql
+    from app import post_comments
+    monkeypatch.setattr(post_comments, 'ready', lambda store: None)
+    now, statements = datetime(2026, 12, 22, tzinfo=timezone.utc), []
+    rows = [SimpleNamespace(id=uuid.uuid4(), updated_at=now, version=4, head=uuid.uuid4(), number=2, title='글', total=3, latest=now) for _ in range(3)]
+    db = SimpleNamespace(execute=lambda statement: statements.append(str(statement.compile(dialect=postgresql.dialect()))) or SimpleNamespace(all=lambda: rows))
+    page = post_comments.commented_posts(SimpleNamespace(db=db, owner=uuid.uuid4()), post_comments.CommentedPosts(limit=2))
+    assert len(statements) == 1 and 'count(*)' in statements[0] and 'JOIN research.post_versions' in statements[0]
+    assert [item['id'] for item in page['items']] == [str(row.id) for row in rows[:2]] and page['nextCursor']
+    assert page['items'][0] == {'id': str(rows[0].id), 'title': '글', 'version': 4, 'latestVersion': {'id': str(rows[0].head), 'number': 2},
+                                'openComments': 3, 'lastCommentAt': '2026-12-22T00:00:00Z'}
 
 
 # Idempotency without comment text -------------------------------------------------

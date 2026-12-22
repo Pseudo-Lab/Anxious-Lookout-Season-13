@@ -20,12 +20,12 @@ class Publish(Expected):
 
 
 def require_publication_schema(db):
-    from .research_schema_contract import validate_research
+    from .research_schema_contract import since, validate_research
     try:
         marker = validate_research(db.connection())
     except RuntimeError:
         fail("not_ready", "Publication schema or authority is not ready", 503)
-    if marker not in {"0004_publication", "0005_writing", "0006_posts", "0007_post_blocks", "0008_version_authors", "0009_research_pats", "0010_research_wiki", "0011_ui_feedback", "0012_remove_chatbot"}:
+    if not since(marker, "0004_publication"):
         fail("not_ready", "Publication capability is not ready", 503)
 
 
@@ -46,8 +46,9 @@ def current_publication(db, document_id=None, publication_id=None, lock=False):
 def owned_publication_info(store, item):
     # Storage-only0002/0003 remains readable before the explicit new migration.
     from sqlalchemy import text
+    from .research_schema_contract import since
     marker = store.db.execute(text("SELECT version_num FROM research.alembic_version")).scalar_one()
-    if marker not in {"0004_publication", "0005_writing", "0006_posts", "0007_post_blocks", "0008_version_authors", "0009_research_pats", "0010_research_wiki", "0011_ui_feedback", "0012_remove_chatbot"}:
+    if not since(marker, "0004_publication"):
         return None
     row = store.db.scalar(select(Publication).join(PublicationHead, PublicationHead.publication_id == Publication.id)
                            .where(Publication.document_id == item.id, Publication.owner_id == store.owner))

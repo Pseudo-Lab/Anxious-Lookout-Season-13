@@ -173,7 +173,9 @@ def test_position_after_saves_markdown_resave_and_restore(client, admin):
     assert changed[0] == {**changed[0], 'state': 'changed', 'start': None, 'end': None, 'blockIds': [first['id']]}
     assert positions(document(second))[0]['state'] == 'missing'
     resaved = positions('\n\n'.join([kept, '같은 문장이 반복됩니다', '같은 문장이 반복됩니다']))  # every id is new
-    assert [value['state'] for value in resaved] == ['same', 'missing'] and resaved[0]['blockIds'] != [first['id']]
+    assert [value['state'] for value in resaved] == ['same', 'same'] and resaved[0]['blockIds'] != [first['id']]
+    edited = positions('\n\n'.join(['같은 문장이 반복됩니다', '새 문단', kept]))
+    assert [value['state'] for value in edited] == ['missing', 'missing']
     assert [value['state'] for value in positions(original)] == ['same', 'same']
     item = client.get(path(post)).json()['items'][0]
     assert item['anchor'] == only['anchor']  # the original version and quote are always there
@@ -305,6 +307,45 @@ def test_agent_finds_reads_patches_replies_and_resolves(pat_client, admin):
     assert SECRET not in json.dumps([dict(row._mapping) for row in audit]) and '고칠 문장' not in json.dumps([row.summary for row in audit], ensure_ascii=False)
     for name in ('research_post_comment_create', 'research_post_comment_delete', 'research_post_comment_reopen'):
         assert call(client, token, name, {}).status_code == 403
+
+
+@needs_comments
+def test_the_quote_at_another_place_is_not_same(client, admin):
+    _, auth = identity(client, admin)
+    post = saved_post(client, auth, paragraph('서울 예산 1000만원, 부산 예산 2000만원'))
+    comment(client, auth, post, '1000만원')
+    target = post['latestVersion']['content']['blocks'][0]['id']
+    later = '서울 예산 3000만원, 부산 예산 1000만원'
+    for content, state in ((document(paragraph(later, target)), 'changed'), (later, 'missing')):
+        latest = current(client, post)
+        commit(client, auth, make_draft(client, auth, latest, content=content), expectedVersion=latest['version'])
+        assert client.get(path(post)).json()['items'][0]['position']['state'] == state
+
+
+@needs_comments
+def test_commented_posts_while_the_last_comment_is_resolved(pat_client, admin):
+    """#137 r1: resolving between the page and its counts answered 500."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    client = pat_client
+    _, auth = identity(client, admin)
+    token = issue(client, auth)['token']
+    post = saved_post(client, auth, paragraph('동시에 읽고 해결할 문장'))
+    comment(client, auth, post, '동시에')
+    resolved = []
+
+    def resolve_now(connection, cursor, statement, parameters, context, many):
+        if resolved or 'FROM research.post_comments' not in statement: return
+        resolved.append(statement)
+        with admin.begin() as db:
+            db.execute(text("UPDATE research.post_comments SET resolved_at=now(),resolved_kind='human',version=version+1"))
+
+    event.listen(Engine, 'after_cursor_execute', resolve_now)
+    try: read = call(client, token, 'research_commented_posts', {})
+    finally: event.remove(Engine, 'after_cursor_execute', resolve_now)
+    assert len(resolved) == 1 and read.status_code == 200, read.text
+    assert [(item['id'], item['openComments']) for item in read.json()['items']] == [(post['id'], 1)]
+    assert call(client, token, 'research_commented_posts', {}).json()['items'] == []
 
 
 @needs_comments

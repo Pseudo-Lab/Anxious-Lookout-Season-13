@@ -11,15 +11,17 @@ from uuid import UUID
 
 from fastapi import Request
 from pydantic import Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 
 from . import posts
 from .post_comment_anchors import build, locator, quote_of, refuse
 from .post_models import Post, PostComment, PostCommentReply, PostVersion
-from .research import Expected, Input, fail, parse_id, stamp
+from .research import Expected, Input, encode_cursor, fail, page_query, parse_id, stamp
 from .writing import conflict
 
-BODY_LIMIT, COMMENT_LIMIT, REPLY_LIMIT, TEXT_LIMIT = 2000, 200, 50, 1_000_000
+# TEXT_LIMIT keeps the largest possible read of one post's comments, with the blocks a patch needs, under the
+# 8,000,000 bytes pat-client.py accepts (config_tests/test_issue137_comments.py builds that read).
+BODY_LIMIT, COMMENT_LIMIT, REPLY_LIMIT, TEXT_LIMIT = 2000, 200, 50, 500_000
 
 
 class Point(Input):
@@ -275,20 +277,20 @@ def replay(store, stored):
 # Agent (PAT) operations --------------------------------------------------------
 
 def commented_posts(store, body):
+    """One statement: page, counts and head come from one snapshot, and no post body is loaded."""
     ready(store)
-    open_comments = (PostComment.owner_id == store.owner, PostComment.resolved_at.is_(None))
-    query = select(Post).where(Post.owner_id == store.owner, Post.archived.is_(False),
-                               Post.id.in_(select(PostComment.post_id).where(*open_comments)))
-    page = posts.listing(store, Post, query, lambda row: row, body.limit, body.cursor)
-    counts = {row.post_id: row for row in store.db.execute(
-        select(PostComment.post_id, func.count().label('total'), func.max(PostComment.updated_at).label('latest'))
-        .where(*open_comments, PostComment.post_id.in_([post.id for post in page['items']])).group_by(PostComment.post_id))}
-    def value(post):
-        head = posts.head(store, post)
-        return {'id': str(post.id), 'title': head.payload['title'], 'version': post.version,
-                'latestVersion': {'id': str(head.id), 'number': head.number},
-                'openComments': counts[post.id].total, 'lastCommentAt': stamp(counts[post.id].latest)}
-    return {**page, 'items': [value(post) for post in page['items']]}
+    opened = (select(PostComment.post_id, func.count().label('total'), func.max(PostComment.updated_at).label('latest'))
+              .where(PostComment.owner_id == store.owner, PostComment.resolved_at.is_(None)).group_by(PostComment.post_id).subquery())
+    query = (select(Post.id, Post.updated_at, Post.version, PostVersion.id.label('head'), PostVersion.number,
+                    PostVersion.payload['title'].astext.label('title'), opened.c.total, opened.c.latest)
+             .select_from(Post).join(opened, opened.c.post_id == Post.id)
+             .join(PostVersion, and_(PostVersion.post_id == Post.id, PostVersion.number == Post.content_number))
+             .where(Post.owner_id == store.owner, Post.archived.is_(False)))
+    rows = store.db.execute(page_query(query, Post, body.limit, body.cursor)).all()
+    return {'items': [{'id': str(row.id), 'title': row.title, 'version': row.version,
+                       'latestVersion': {'id': str(row.head), 'number': row.number},
+                       'openComments': row.total, 'lastCommentAt': stamp(row.latest)} for row in rows[:body.limit]],
+            'nextCursor': encode_cursor(rows[body.limit - 1]) if len(rows) > body.limit else None}
 
 
 def read_comments(store, body):

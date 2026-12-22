@@ -148,8 +148,9 @@ reply and resolve; they cannot start, edit, delete or reopen them.
 2. `position` says where the selected text is on the latest version:
    - `same`: `anchor.quote` is still there, from `start` to `end` (a block id and
      an offset in Unicode code points of that block's text; end is exclusive).
-   - `changed`: that text was not found. Only the blocks in `blockIds` remain.
-   - `missing`: neither the text nor its blocks were found.
+   - `changed`: the text around the comment changed and its place is not certain.
+     Only the blocks in `blockIds` remain. The same words there may be another place.
+   - `missing`: those blocks are gone and the place is not certain.
 3. Fix `same` comments with one `post-block-patch`: replace a `blockIds` id with
    an edited copy of `blocks[id]`, keeping its id, marks and other text. Send
    `post.version` as expectedVersion and pass the metadata in `post` unchanged.
