@@ -40,23 +40,50 @@ function useLeaf(id: string) {
   return { attrs: ctx ? { [LEAF_ATTR]: id } : undefined, segments: ctx?.segments.get(id) ?? NO_SEGMENTS };
 }
 
-/** 글자 조각. 표시 구간이 있으면 그 경계로 나눠 <mark>로 감싼다(글자색·크기 span의 안쪽이라 서식은 그대로다). */
-function Marked({ text, base, segments, render }: { text: string; base: number; segments: Segment[]; render: (text: string) => ReactNode }) {
+/**
+ * 댓글 범위 끝에 두는 버튼: 키보드·스크린 리더로 댓글을 열고, 댓글 모음에서 본문으로 올 때 초점을 받는다.
+ * 글자를 넣지 않는다(selection.ts가 세는 본문 글자 수가 달라지지 않게).
+ */
+function CommentButton({ ids }: { ids: string[] }) {
+  const ctx = useContext(CommentContext);
+  if (!ctx || ids.length === 0) return null;
+  return (
+    <button
+      type="button"
+      className="comment-button"
+      data-comment-end={ids.join(" ")}
+      aria-label={ids.length > 1 ? `댓글 ${ids.length}개 열기` : "댓글 열기"}
+      onClick={() => ctx.onOpen(ids)}
+    >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 2h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-4 3.5V11H3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="currentColor" />
+      </svg>
+    </button>
+  );
+}
+
+/**
+ * 글자 조각. 표시 구간이 있으면 그 경계로 나눠 <mark>로 감싼다(글자색·크기 span의 안쪽이라 서식은 그대로다).
+ * 링크 안에서는 눌러도 링크만 열린다. 댓글은 링크 뒤의 버튼으로 연다(Runs가 <a> 밖에 둔다).
+ */
+function Marked({ text, base, segments, render, inLink = false }: { text: string; base: number; segments: Segment[]; render: (text: string) => ReactNode; inLink?: boolean }) {
   const ctx = useContext(CommentContext);
   if (!ctx || segments.length === 0) return render(text);
   return splitText(text, base, segments).map((part, i) =>
     part.ids.length === 0 ? (
       <Fragment key={i}>{render(part.text)}</Fragment>
     ) : (
-      <mark
-        key={i}
-        className="comment-mark"
-        data-comments={part.ids.join(" ")}
-        data-active={(ctx.activeId !== null && part.ids.includes(ctx.activeId)) || undefined}
-        onClick={() => ctx.onOpen(part.ids)}
-      >
-        {render(part.text)}
-      </mark>
+      <Fragment key={i}>
+        <mark
+          className="comment-mark"
+          data-comments={part.ids.join(" ")}
+          data-active={(ctx.activeId !== null && part.ids.includes(ctx.activeId)) || undefined}
+          onClick={inLink ? undefined : () => ctx.onOpen(part.ids)}
+        >
+          {render(part.text)}
+        </mark>
+        {!inLink && <CommentButton ids={part.ends} />}
+      </Fragment>
     ),
   );
 }
@@ -113,16 +140,22 @@ function Runs({ runs, cellBg, segments }: { runs: Run[]; cellBg?: string; segmen
     <>
       {runs.map((run, i) => {
         // 바깥부터 bold → … → color → fontSize 순으로 감싼다(mark 순서는 canonical로 고정)
-        let node: ReactNode = <Marked text={run.text} base={bases[i]} segments={segments} render={lines} />;
+        let node: ReactNode = <Marked text={run.text} base={bases[i]} segments={segments} render={lines} inLink={run.link !== undefined} />;
         for (let m = run.marks.length - 1; m >= 0; m--) node = wrap(node, run.marks[m], m, cellBg);
         if (run.link) {
           const external = !run.link.startsWith("#");
-          node = external ? (
-            <a href={run.link} target="_blank" rel="noopener noreferrer nofollow ugc">
-              {node}
-            </a>
-          ) : (
-            <a href={run.link}>{node}</a>
+          const ends = splitText(run.text, bases[i], segments).flatMap((part) => part.ends);
+          node = (
+            <>
+              {external ? (
+                <a href={run.link} target="_blank" rel="noopener noreferrer nofollow ugc">
+                  {node}
+                </a>
+              ) : (
+                <a href={run.link}>{node}</a>
+              )}
+              <CommentButton ids={ends} />
+            </>
           );
         }
         return <Fragment key={i}>{node}</Fragment>;

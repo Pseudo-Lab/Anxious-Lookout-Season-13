@@ -127,25 +127,28 @@ export interface Segment {
   from: number;
   to: number;
   ids: string[];
+  /** 이 구간에서 끝나는 댓글. 여기 바로 뒤에 댓글을 여는 버튼을 둔다(댓글마다 문서 전체에서 한 번). */
+  ends: string[];
 }
 
 /** leaf id → 표시 구간(앞에서부터, 서로 겹치지 않음). 문서에 없는 위치의 댓글은 건너뛴다. */
 export function segmentsByLeaf(list: readonly Leaf[], comments: readonly AnchoredComment[]): Map<string, Segment[]> {
-  const spans = new Map<string, { from: number; to: number; id: string }[]>();
+  const spans = new Map<string, { from: number; to: number; id: string; last: boolean }[]>();
   for (const c of comments) {
-    for (const s of slices(list, c) ?? []) {
-      if (s.to === s.from) continue;
-      const span = { from: toUtf16(s.leaf.text, s.from), to: toUtf16(s.leaf.text, s.to), id: c.id };
+    const used = (slices(list, c) ?? []).filter((s) => s.to > s.from);
+    used.forEach((s, i) => {
+      const span = { from: toUtf16(s.leaf.text, s.from), to: toUtf16(s.leaf.text, s.to), id: c.id, last: i === used.length - 1 };
       spans.set(s.leaf.id, [...(spans.get(s.leaf.id) ?? []), span]);
-    }
+    });
   }
   const out = new Map<string, Segment[]>();
   for (const [leafId, own] of spans) {
     const cuts = [...new Set(own.flatMap((s) => [s.from, s.to]))].sort((a, b) => a - b);
     const segments: Segment[] = [];
     for (let i = 0; i + 1 < cuts.length; i++) {
-      const ids = own.filter((s) => s.from <= cuts[i] && s.to >= cuts[i + 1]).map((s) => s.id);
-      if (ids.length > 0) segments.push({ from: cuts[i], to: cuts[i + 1], ids });
+      const over = own.filter((s) => s.from <= cuts[i] && s.to >= cuts[i + 1]);
+      const ends = over.filter((s) => s.last && s.to === cuts[i + 1]).map((s) => s.id);
+      if (over.length > 0) segments.push({ from: cuts[i], to: cuts[i + 1], ids: over.map((s) => s.id), ends });
     }
     out.set(leafId, segments);
   }
@@ -153,17 +156,17 @@ export function segmentsByLeaf(list: readonly Leaf[], comments: readonly Anchore
 }
 
 /** text(leaf 안 시작 위치 base)를 표시 구간 경계로 나눈다. 구간 밖 조각은 ids가 비어 있다. */
-export function splitText(text: string, base: number, segments: readonly Segment[]): { text: string; ids: string[] }[] {
-  const out: { text: string; ids: string[] }[] = [];
+export function splitText(text: string, base: number, segments: readonly Segment[]): { text: string; ids: string[]; ends: string[] }[] {
+  const out: { text: string; ids: string[]; ends: string[] }[] = [];
   let pos = 0;
   for (const s of segments) {
     const from = Math.max(s.from - base, pos);
     const to = Math.min(s.to - base, text.length);
     if (to <= from) continue;
-    if (from > pos) out.push({ text: text.slice(pos, from), ids: [] });
-    out.push({ text: text.slice(from, to), ids: s.ids });
+    if (from > pos) out.push({ text: text.slice(pos, from), ids: [], ends: [] });
+    out.push({ text: text.slice(from, to), ids: s.ids, ends: to === s.to - base ? s.ends : [] });
     pos = to;
   }
-  if (pos < text.length) out.push({ text: text.slice(pos), ids: [] });
+  if (pos < text.length) out.push({ text: text.slice(pos), ids: [], ends: [] });
   return out;
 }

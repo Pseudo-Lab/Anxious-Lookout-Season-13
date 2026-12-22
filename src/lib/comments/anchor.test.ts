@@ -106,20 +106,39 @@ describe("marks", () => {
       { id: "gone", start: at(999, 0), end: at(999, 1) },
     ]);
     expect(segments.get(ID(2))).toEqual([
-      { from: 0, to: 1, ids: ["a"] },
-      { from: 1, to: 4, ids: ["a", "b"] },
-      { from: 4, to: 7, ids: ["b"] },
+      { from: 0, to: 1, ids: ["a"], ends: [] },
+      { from: 1, to: 4, ids: ["a", "b"], ends: ["a"] },
+      { from: 4, to: 7, ids: ["b"], ends: [] },
     ]);
-    expect(segments.get(ID(6))).toEqual([{ from: 0, to: 1, ids: ["b"] }]);
+    expect(segments.get(ID(6))).toEqual([{ from: 0, to: 1, ids: ["b"], ends: ["b"] }]);
     expect(segments.size).toBe(2);
   });
   it("splits a run by the segments that touch it", () => {
-    const segments = [{ from: 2, to: 5, ids: ["a"] }, { from: 5, to: 6, ids: ["a", "b"] }];
+    const segments = [{ from: 2, to: 5, ids: ["a"], ends: ["a"] }, { from: 5, to: 6, ids: ["b"], ends: ["b"] }];
     expect(splitText("abcd", 1, segments)).toEqual([
-      { text: "a", ids: [] },
-      { text: "bcd", ids: ["a"] },
+      { text: "a", ids: [], ends: [] },
+      { text: "bcd", ids: ["a"], ends: ["a"] },
     ]);
-    expect(splitText("xy", 6, segments)).toEqual([{ text: "xy", ids: [] }]);
+    // 구간이 다음 run까지 이어지면 끝은 다음 run에서 한 번만 나온다
+    expect(splitText("ab", 1, segments)[1]).toEqual({ text: "b", ids: ["a"], ends: [] });
+    expect(splitText("xy", 6, segments)).toEqual([{ text: "xy", ids: [], ends: [] }]);
+  });
+  it("puts one button per comment end, outside links", () => {
+    const linked: BlockDocument = {
+      ...doc,
+      blocks: [{ id: ID(1), type: "paragraph", align: "left", runs: [run("앞"), { ...run("링크글자", ["bold"]), link: "https://example.com/" }, run("뒤")] }],
+    };
+    const items = [
+      { id: "in", start: at(1, 1), end: at(1, 3) },
+      { id: "over", start: at(1, 0), end: at(1, 5) },
+      { id: "after", start: at(1, 4), end: at(1, 6) },
+    ];
+    const html = renderToStaticMarkup(createElement(BlockRenderer, { content: linked, comments: { items, onOpen: () => {} } }));
+    const link = html.match(/<a [^>]*>.*?<\/a>/)![0];
+    expect(link).toContain("<mark");
+    expect(link).not.toContain("<button");
+    expect([...html.matchAll(/data-comment-end="([^"]+)"/g)].map((m) => m[1])).toEqual(["in over", "after"]);
+    expect(html).toContain('</a><button type="button" class="comment-button" data-comment-end="in over" aria-label="댓글 2개 열기">');
   });
   it("marks text without changing what is written", () => {
     const text = (html: string) => html.replace(/<br\/?>/g, "\n").replace(/<[^>]+>/g, "");
