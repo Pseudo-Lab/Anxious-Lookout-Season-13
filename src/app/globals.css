@@ -542,3 +542,14 @@ samp {
 .post-body :is(h1, h2, h3, h4, h5, h6)[id] {
   scroll-margin-top: calc(var(--site-header-height, 4.5rem) + 1rem);
 }
+
+/* #137 댓글이 달린 글자. 글자색·칸 배경은 그대로 두고 밑줄로만 표시한다(사용자가 고른 색의 대비를 바꾸지 않는다). */
+.comment-mark {
+  color: inherit;
+  background-color: transparent;
+  cursor: pointer;
+  box-shadow: inset 0 -2px 0 #d97706;
+}
+.comment-mark[data-active] {
+  box-shadow: inset 0 -4px 0 #d97706;
+}

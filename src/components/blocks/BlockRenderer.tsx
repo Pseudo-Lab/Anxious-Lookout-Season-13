@@ -1,11 +1,13 @@
 "use client";
 
-import { Fragment, type CSSProperties, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useMemo, type CSSProperties, type ReactNode } from "react";
 import { parseBlockDocument } from "@/lib/blocks/document";
-import { clampImageWidth, ptToPx, type Align, type Block, type FlowBlock, type ListBlock, type Mark, type Run, type TableBlock } from "@/lib/blocks/types";
+import { clampImageWidth, ptToPx, type Align, type Block, type CodeBlock, type FlowBlock, type HeadingBlock, type ListBlock, type Mark, type Run, type TableBlock } from "@/lib/blocks/types";
 import { CELL_BG_CLASS, CELL_TEXT_COLOR_CLASS, cellBackgroundStyle, cellTextColorStyle, textColorStyle, TEXT_COLOR_CLASS } from "@/lib/blocks/userColor";
 import { ownImageUrl } from "@/lib/posts/api";
 import { headingAnchor } from "@/lib/blocks/toc";
+import { leaves, segmentsByLeaf, splitText, type AnchoredComment, type Segment } from "@/lib/comments/anchor";
+import { LEAF_ATTR } from "@/lib/comments/selection";
 import ScrollBox from "@/components/research/ScrollBox";
 import YouTubeCard from "./YouTubeCard";
 
@@ -16,6 +18,48 @@ import YouTubeCard from "./YouTubeCard";
 // - YouTube는 누르기 전에는 외부 요청이 없는 카드다.
 // - #36: 글자 크기는 pt*4/3 px(10..36pt로 제한), 이미지 폭은 부모 폭의 10..100%, 표 열 폭 가중치는 고정 표 배치의 열 %.
 // - 검사에 실패하거나 모르는 schemaVersion이면 내용을 그리지 않고 오류를 보인다.
+// - #137: 댓글 표시는 comments를 넘긴 화면(글 주인의 글 화면)에서만 켠다. 넘기지 않으면(공개 글·발행 미리보기) DOM이 전과 같다.
+
+/** 본문에 표시할 댓글. 겹치는 곳을 누르면 그 자리의 댓글 id를 모두 알려 준다. */
+export interface CommentMarks {
+  items: readonly AnchoredComment[];
+  activeId?: string | null;
+  onOpen: (ids: string[]) => void;
+}
+interface MarkContext {
+  segments: Map<string, Segment[]>;
+  activeId: string | null;
+  onOpen: (ids: string[]) => void;
+}
+const CommentContext = createContext<MarkContext | null>(null);
+
+const NO_SEGMENTS: Segment[] = [];
+/** 글자 노드(leaf) 요소에 붙일 속성과 표시 구간. 댓글이 꺼진 화면에서는 아무것도 붙이지 않는다. */
+function useLeaf(id: string) {
+  const ctx = useContext(CommentContext);
+  return { attrs: ctx ? { [LEAF_ATTR]: id } : undefined, segments: ctx?.segments.get(id) ?? NO_SEGMENTS };
+}
+
+/** 글자 조각. 표시 구간이 있으면 그 경계로 나눠 <mark>로 감싼다(글자색·크기 span의 안쪽이라 서식은 그대로다). */
+function Marked({ text, base, segments, render }: { text: string; base: number; segments: Segment[]; render: (text: string) => ReactNode }) {
+  const ctx = useContext(CommentContext);
+  if (!ctx || segments.length === 0) return render(text);
+  return splitText(text, base, segments).map((part, i) =>
+    part.ids.length === 0 ? (
+      <Fragment key={i}>{render(part.text)}</Fragment>
+    ) : (
+      <mark
+        key={i}
+        className="comment-mark"
+        data-comments={part.ids.join(" ")}
+        data-active={(ctx.activeId !== null && part.ids.includes(ctx.activeId)) || undefined}
+        onClick={() => ctx.onOpen(part.ids)}
+      >
+        {render(part.text)}
+      </mark>
+    ),
+  );
+}
 
 const TEXT_ALIGN: Record<Align, CSSProperties["textAlign"]> = { left: "left", center: "center", right: "right" };
 const FIGURE_ALIGN: Record<Align, string> = { left: "mr-auto", center: "mx-auto", right: "ml-auto" };
@@ -62,12 +106,14 @@ function wrap(node: ReactNode, mark: Mark, key: number, cellBg?: string): ReactN
   }
 }
 
-function Runs({ runs, cellBg }: { runs: Run[]; cellBg?: string }) {
+function Runs({ runs, cellBg, segments }: { runs: Run[]; cellBg?: string; segments: Segment[] }) {
+  // run마다 leaf 안에서 시작하는 위치(UTF-16)
+  const bases = runs.map((_, i) => runs.slice(0, i).reduce((n, r) => n + r.text.length, 0));
   return (
     <>
       {runs.map((run, i) => {
         // 바깥부터 bold → … → color → fontSize 순으로 감싼다(mark 순서는 canonical로 고정)
-        let node: ReactNode = lines(run.text);
+        let node: ReactNode = <Marked text={run.text} base={bases[i]} segments={segments} render={lines} />;
         for (let m = run.marks.length - 1; m >= 0; m--) node = wrap(node, run.marks[m], m, cellBg);
         if (run.link) {
           const external = !run.link.startsWith("#");
@@ -85,12 +131,50 @@ function Runs({ runs, cellBg }: { runs: Run[]; cellBg?: string }) {
   );
 }
 
+function Paragraph({ id, runs, className, style, cellBg }: { id: string; runs: Run[]; className?: string; style?: CSSProperties; cellBg?: string }) {
+  const { attrs, segments } = useLeaf(id);
+  return (
+    <p className={className} style={style} {...attrs}>
+      <Runs runs={runs} cellBg={cellBg} segments={segments} />
+    </p>
+  );
+}
+
+function Heading({ block }: { block: HeadingBlock }) {
+  const { attrs, segments } = useLeaf(block.id);
+  const H = HEADINGS[block.level - 1];
+  return (
+    <H id={headingAnchor(block.id)} style={{ textAlign: TEXT_ALIGN[block.align] }} {...attrs}>
+      <Runs runs={block.runs} segments={segments} />
+    </H>
+  );
+}
+
+function Code({ block }: { block: CodeBlock }) {
+  const { attrs, segments } = useLeaf(block.id);
+  return (
+    <ScrollBox as="pre" label={`코드 (${block.language})`}>
+      <code data-language={block.language} {...attrs}>
+        <Marked text={block.text} base={0} segments={segments} render={(text) => text} />
+      </code>
+    </ScrollBox>
+  );
+}
+
+function Caption({ id, runs }: { id: string; runs: Run[] }) {
+  const { attrs, segments } = useLeaf(id);
+  if (runs.length === 0) return null;
+  return (
+    <figcaption className="mt-1 text-center text-sm text-stone-500" {...attrs}>
+      <Runs runs={runs} segments={segments} />
+    </figcaption>
+  );
+}
+
 function List({ list }: { list: ListBlock }) {
   const items = list.items.map((item) => (
     <li key={item.id}>
-      <p>
-        <Runs runs={item.blocks[0].runs} />
-      </p>
+      <Paragraph id={item.blocks[0].id} runs={item.blocks[0].runs} />
       {item.blocks[1] && <List list={item.blocks[1]} />}
     </li>
   ));
@@ -118,19 +202,9 @@ function ColumnWidths({ table }: { table: TableBlock }) {
 function BlockView({ block }: { block: Block }) {
   switch (block.type) {
     case "paragraph":
-      return (
-        <p style={{ textAlign: TEXT_ALIGN[block.align ?? "left"] }}>
-          <Runs runs={block.runs} />
-        </p>
-      );
-    case "heading": {
-      const H = HEADINGS[block.level - 1];
-      return (
-        <H id={headingAnchor(block.id)} style={{ textAlign: TEXT_ALIGN[block.align] }}>
-          <Runs runs={block.runs} />
-        </H>
-      );
-    }
+      return <Paragraph id={block.id} runs={block.runs} style={{ textAlign: TEXT_ALIGN[block.align ?? "left"] }} />;
+    case "heading":
+      return <Heading block={block} />;
     case "quote":
       return (
         <blockquote>
@@ -144,32 +218,20 @@ function BlockView({ block }: { block: Block }) {
     case "divider":
       return <hr />;
     case "code":
-      return (
-        <ScrollBox as="pre" label={`코드 (${block.language})`}>
-          <code data-language={block.language}>{block.text}</code>
-        </ScrollBox>
-      );
+      return <Code block={block} />;
     case "image":
       return (
         <figure className={`my-6 ${FIGURE_ALIGN[block.align]}`} style={{ width: `${clampImageWidth(block.widthPercent)}%`, maxWidth: "100%" }}>
           {/* eslint-disable-next-line @next/next/no-img-element -- 서버 권한 검사를 거치는 원본(최적화 서버 없음) */}
           <img src={ownImageUrl(block.imageId)} alt={block.alt} loading="lazy" className="w-full rounded-lg ring-1 ring-stone-200" />
-          {block.caption.length > 0 && (
-            <figcaption className="mt-1 text-center text-sm text-stone-500">
-              <Runs runs={block.caption} />
-            </figcaption>
-          )}
+          <Caption id={block.id} runs={block.caption} />
         </figure>
       );
     case "embed":
       return (
         <figure className="my-6">
           <YouTubeCard resourceId={block.resourceId} />
-          {block.caption.length > 0 && (
-            <figcaption className="mt-1 text-center text-sm text-stone-500">
-              <Runs runs={block.caption} />
-            </figcaption>
-          )}
+          <Caption id={block.id} runs={block.caption} />
         </figure>
       );
     case "table":
@@ -190,9 +252,7 @@ function BlockView({ block }: { block: Block }) {
                       >
                         <span className="cell">
                           {cell.blocks.map((p) => (
-                            <p key={p.id} className="my-0">
-                              <Runs runs={p.runs} cellBg={cell.background} />
-                            </p>
+                            <Paragraph key={p.id} id={p.id} runs={p.runs} className="my-0" cellBg={cell.background} />
                           ))}
                         </span>
                       </Cell>
@@ -220,8 +280,10 @@ function BlockView({ block }: { block: Block }) {
 }
 
 /** 블록 문서 본문. content는 서버가 준 그대로(검사 전) 넘긴다. */
-export default function BlockRenderer({ content }: { content: unknown }) {
-  const parsed = parseBlockDocument(content);
+export default function BlockRenderer({ content, comments }: { content: unknown; comments?: CommentMarks }) {
+  const parsed = useMemo(() => parseBlockDocument(content), [content]);
+  const items = comments?.items;
+  const segments = useMemo(() => (items && parsed.ok ? segmentsByLeaf(leaves(parsed.doc), items) : null), [items, parsed]);
   if (!parsed.ok) {
     return (
       <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-800 ring-1 ring-red-200">
@@ -231,11 +293,14 @@ export default function BlockRenderer({ content }: { content: unknown }) {
       </p>
     );
   }
+  const context = comments && segments ? { segments, activeId: comments.activeId ?? null, onOpen: comments.onOpen } : null;
   return (
-    <div className="prose post-body max-w-none">
-      {parsed.doc.blocks.map((b) => (
-        <BlockView key={b.id} block={b} />
-      ))}
-    </div>
+    <CommentContext.Provider value={context}>
+      <div className="prose post-body max-w-none">
+        {parsed.doc.blocks.map((b) => (
+          <BlockView key={b.id} block={b} />
+        ))}
+      </div>
+    </CommentContext.Provider>
   );
 }
