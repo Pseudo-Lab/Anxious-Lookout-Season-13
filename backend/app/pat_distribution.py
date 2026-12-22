@@ -14,6 +14,7 @@ def register(app, settings, response):
         from typing import get_args
         from .post_block_contract import Language
         from .wiki_rules import rules
+        from .comment_rules import rules as comment_rules
         api = settings.origin + settings.base_path + '/api/research'
         operations = ', '.join(TOOLS)
         languages = ', '.join(get_args(Language))
@@ -90,6 +91,10 @@ research_post_save's argumentsSchema in the schema above.
   token as `[REDACTED]`; inputs containing such text are refused. Saving a
   masked document back whole would replace the original text with the mask, so
   edit existing posts with a patch that leaves those blocks untouched.
+
+{comment_rules()}
+
+If pat-client.py rejects a comment operation, it is an older copy: download it again.
 
 ## Post Markdown
 

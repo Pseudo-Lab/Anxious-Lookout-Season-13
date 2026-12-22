@@ -27,6 +27,7 @@ def test_counts_not_unique_documents_and_invalid_content():
 @pytest.mark.parametrize('marker,tables', [
     ('0011_ui_feedback', {'post_versions', 'post_drafts', 'post_proposals', 'post_publications'}),
     ('0012_remove_chatbot', {'post_versions', 'post_drafts', 'post_publications'}),  # #124: 0012 dropped post_proposals
+    ('0013_post_comments', {'post_versions', 'post_drafts', 'post_publications'}),  # #137
 ])
 def test_database_read_only_snapshot_and_all_retained_states(marker, tables):
     calls = []

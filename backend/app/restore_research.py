@@ -55,6 +55,8 @@ def restore_candidate(url, password, expected_database):
                 inputs.append('research_0011_ui_feedback.sql')  # REVOKE/GRANT EXECUTE on the membership audit function.
             if since(marker, '0012_remove_chatbot'):
                 inputs = ['research_0012_restore_grants.sql']
+            if since(marker, '0013_post_comments'):
+                inputs.append('research_0013_post_comments.sql')
             for filename in inputs:
                 for statement in (frozen / filename).read_text().split(";"):
                     statement = statement.strip()

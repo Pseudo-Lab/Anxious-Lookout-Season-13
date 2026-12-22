@@ -106,3 +106,34 @@ class PostImage(Base):
     purged: Mapped[bool] = mapped_column(Boolean, server_default='false')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class PostComment(Base):
+    """#137: a comment on part of a saved version. Never part of a post, draft or publication payload."""
+    __tablename__ = 'post_comments'
+    __table_args__ = {'schema': 'research'}
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, server_default=text('gen_random_uuid()'))
+    owner_id: Mapped[uuid.UUID] = mapped_column(UUID)
+    post_id: Mapped[uuid.UUID] = mapped_column(UUID)
+    version_id: Mapped[uuid.UUID] = mapped_column(UUID)
+    version: Mapped[int] = mapped_column(Integer, server_default='1')
+    anchor: Mapped[dict] = mapped_column(JSONB)
+    body: Mapped[str] = mapped_column(String(2000))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_kind: Mapped[str | None] = mapped_column(String(16))
+    resolved_credential_id: Mapped[uuid.UUID | None] = mapped_column(UUID)
+    resolved_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class PostCommentReply(Base):
+    __tablename__ = 'post_comment_replies'
+    __table_args__ = {'schema': 'research'}
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, server_default=text('gen_random_uuid()'))
+    comment_id: Mapped[uuid.UUID] = mapped_column(UUID)
+    author_kind: Mapped[str] = mapped_column(String(16))
+    author_credential_id: Mapped[uuid.UUID | None] = mapped_column(UUID)
+    body: Mapped[str] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))

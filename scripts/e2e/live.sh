@@ -43,9 +43,9 @@ trap cleanup EXIT
 # 2) 이 project만 새로 시작(이전 실행의 일회용 볼륨 제거)
 $COMPOSE down --volumes >/dev/null 2>&1 || true
 $COMPOSE up -d db mock-github
-# #124 0012_remove_chatbot(대화·제안 테이블 제거)까지 적용한다. backend/compose.m3-integration.yml의 migrate 기본값과 같다.
+# #137 0013_post_comments(글 댓글)까지 적용한다. backend/compose.m3-integration.yml의 migrate 기본값과 같다.
 # API 이미지는 0011_ui_feedback도 받으므로, 이전 DB 상태를 시험하려면 이 값만 0011_ui_feedback으로 바꾼다.
-$COMPOSE run --rm migrate python -m app.migrate --revision 0012_remove_chatbot
+$COMPOSE run --rm migrate python -m app.migrate --revision 0013_post_comments
 $COMPOSE up -d api web gateway
 i=0
 until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$M3_GATEWAY_PORT/api/research/health" || true)" = 200 ]; do

@@ -33,8 +33,8 @@ def test_revision_chain_and_no_downgrade():
         module.downgrade()
     from app.migrate import RESEARCH_REVISIONS, UI_FEEDBACK_REVISION
     from app.research_schema_contract import REVISIONS, SERVED
-    # #124: 0012 follows 0011; one image serves both (test_issue124_0012 owns the 0012 checks).
-    assert UI_FEEDBACK_REVISION == RESEARCH_REVISIONS[-2] == REVISIONS[-2] and UI_FEEDBACK_REVISION in SERVED
+    # #124: 0012 follows 0011, #137: 0013 follows 0012; one image serves all three.
+    assert UI_FEEDBACK_REVISION == RESEARCH_REVISIONS[-3] == REVISIONS[-3] and UI_FEEDBACK_REVISION in SERVED
 
 
 def test_every_api_readiness_check_requires_a_served_revision():

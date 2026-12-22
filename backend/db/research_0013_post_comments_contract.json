@@ -1,0 +1,59 @@
+{
+  "post_comments": {
+    "columns": {
+      "id": ["UUID", false, "gen_random_uuid()"],
+      "owner_id": ["UUID", false, null],
+      "post_id": ["UUID", false, null],
+      "version_id": ["UUID", false, null],
+      "version": ["INTEGER", false, "1"],
+      "anchor": ["JSONB", false, null],
+      "body": ["VARCHAR(2000)", false, null],
+      "resolved_at": ["TIMESTAMP WITH TIME ZONE", true, null],
+      "resolved_kind": ["VARCHAR(16)", true, null],
+      "resolved_credential_id": ["UUID", true, null],
+      "resolved_version_id": ["UUID", true, null],
+      "created_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"],
+      "updated_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"]
+    },
+    "primary": ["id"],
+    "checks": {
+      "post_comments_version_check": "version > 0",
+      "post_comments_anchor_check": "jsonb_typeof(anchor) = 'object'::text",
+      "post_comments_body_check": "length(btrim((body)::text)) > 0",
+      "post_comments_resolved_check": "((resolved_at IS NULL) AND (resolved_kind IS NULL) AND (resolved_credential_id IS NULL) AND (resolved_version_id IS NULL)) OR ((resolved_at IS NOT NULL) AND (resolved_kind IS NOT NULL) AND (((resolved_kind)::text = 'human'::text) OR ((resolved_kind)::text = 'pat'::text)) AND (((resolved_kind)::text = 'pat'::text) = (resolved_credential_id IS NOT NULL)))"
+    },
+    "foreign": [
+      {"constrained_columns": ["post_id", "owner_id"], "referred_schema": "research", "referred_table": "posts", "referred_columns": ["id", "owner_id"]},
+      {"constrained_columns": ["version_id", "post_id"], "referred_schema": "research", "referred_table": "post_versions", "referred_columns": ["id", "post_id"]},
+      {"constrained_columns": ["resolved_version_id", "post_id"], "referred_schema": "research", "referred_table": "post_versions", "referred_columns": ["id", "post_id"]}
+    ],
+    "unique": {},
+    "indexes": {
+      "research_post_comment_listing": {"columns": ["post_id", "created_at", "id"], "unique": false, "where": null},
+      "research_post_comment_open": {"columns": ["owner_id", "post_id"], "unique": false, "where": "(resolved_at IS NULL)"}
+    }
+  },
+  "post_comment_replies": {
+    "columns": {
+      "id": ["UUID", false, "gen_random_uuid()"],
+      "comment_id": ["UUID", false, null],
+      "author_kind": ["VARCHAR(16)", false, null],
+      "author_credential_id": ["UUID", true, null],
+      "body": ["VARCHAR(2000)", false, null],
+      "created_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"],
+      "updated_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"]
+    },
+    "primary": ["id"],
+    "checks": {
+      "post_comment_replies_body_check": "length(btrim((body)::text)) > 0",
+      "post_comment_replies_author_check": "(((author_kind)::text = 'human'::text) OR ((author_kind)::text = 'pat'::text)) AND (((author_kind)::text = 'pat'::text) = (author_credential_id IS NOT NULL))"
+    },
+    "foreign": [
+      {"constrained_columns": ["comment_id"], "referred_schema": "research", "referred_table": "post_comments", "referred_columns": ["id"]}
+    ],
+    "unique": {},
+    "indexes": {
+      "research_post_comment_reply_listing": {"columns": ["comment_id", "created_at", "id"], "unique": false, "where": null}
+    }
+  }
+}

@@ -583,7 +583,9 @@ class Store:
         value = int.from_bytes(hashlib.sha256((str(self.owner) + "research-graph-v1").encode()).digest()[:8], "big", signed=True)
         self.db.execute(text("SELECT pg_advisory_xact_lock(:lock)"), {"lock": value})
 
-    def mutate(self, key, operation, payload, action, status=200):
+    def mutate(self, key, operation, payload, action, status=200, *, reference=None, replay=None):
+        """Run action once per key. A caller whose results must not outlive their row (#137 comments) stores
+        reference(result) instead of the response; an identical retry then answers replay(stored)."""
         identity = parse_id(key)
         fingerprint = mutation_fingerprint(operation, payload)
         lock = mutation_lock(self.owner, identity)
@@ -592,10 +594,13 @@ class Store:
         if stored:
             if not hmac.compare_digest(stored.fingerprint, fingerprint):
                 fail("idempotency_conflict", "This key was used for a different request", 409)
+            if replay is not None:
+                return replay(stored.response), stored.status
             from .version_authors import without_version_authors
             return without_version_authors(stored.response), stored.status
         result = action()
-        self.db.add(Idempotency(owner_id=self.owner, key=identity, fingerprint=fingerprint, status=status, response=result))
+        self.db.add(Idempotency(owner_id=self.owner, key=identity, fingerprint=fingerprint, status=status,
+                                response=reference(result) if reference is not None else result))
         self.db.flush()
         return result, status
 
@@ -692,7 +697,7 @@ def register_research(app, sessions, settings, current_session, error):
         from .version_authors import without_version_authors
         return JSONResponse(redact(without_version_authors(result)), status_code=status, headers={"Cache-Control": "no-store"})
 
-    def write(store, request, model, body, action, status=200):
+    def write(store, request, model, body, action, status=200, *, reference=None, replay=None):
         from .research_credentials import reject_token_input
         reject_token_input(body)
         post_route = any(segment in request.url.path for segment in ("/post-drafts", "/posts/"))
@@ -714,7 +719,7 @@ def register_research(app, sessions, settings, current_session, error):
                          {'requiredRevision': '1.1'})
             return action(model.model_validate(body) if post_route else parsed)
         result, code = store.mutate(key, request.method + " " + request.url.path, body,
-                                    apply_new_write, status)
+                                    apply_new_write, status, reference=reference, replay=replay)
         if post_route:
             from .posts import replay_response
             result = replay_response(result)
@@ -790,6 +795,8 @@ def register_research(app, sessions, settings, current_session, error):
     register_writing(app, authorized, settings, response, write)
     from .posts import register_posts
     register_posts(app, authorized, settings, response, write)
+    from .post_comments import register as register_post_comments
+    register_post_comments(app, authorized, settings, response, write)
     from .post_materials import register as register_post_materials
     register_post_materials(app, authorized, settings, response)
     from .post_images import register as register_images

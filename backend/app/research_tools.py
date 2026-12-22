@@ -3,6 +3,7 @@ from pydantic import Field
 from sqlalchemy import select
 from .post_inputs import DraftLookup
 from .agent_saves import SavePost
+from . import post_comments
 
 from .research import (DocumentInput, MaterialInput, DocumentChange, MaterialChange,
                        Expected, Input, RelationInput, RelationChange, parse_id, fail)
@@ -75,6 +76,10 @@ TOOLS = {
     "research_document_save": (SaveDocument, "Save a new private Markdown document (comparison/synthesis across materials) with an optional one-line summary (≤300) as an immutable version immediately. Preserve citations. mutationId is a UUID reused for identical retries. The human can compare/restore from version history; publishing is human-only."),
     "research_post_save": (SavePost, "Save a new post or revision as an immutable version immediately. contentInput.format: post-block-patch (id-addressed replace/insert/remove on the head version; use it to edit existing posts, untouched blocks keep formatting and ids), post-blocks (whole block document, as in research_get latestVersion.content), or markdown (new/simple posts; refused with formatting_would_be_lost when the head has formatting Markdown cannot keep unless allowFormatLoss). Read source documents/materials and the human draft first. Existing posts require postId and expectedVersion. Optional draftId and expectedDraftRevision are paired; human drafts remain unchanged. Preserve citations and materialIds. Never publishes or withdraws. mutationId is reused only for identical retries."),
     "research_post_draft_get": (DraftLookup, "Read your own current post draft using postId, or a specific draftId. Supply exactly one."),
+    "research_commented_posts": (post_comments.CommentedPosts, "List your posts that have open comments, with the open count. Start here when asked to handle comments."),
+    "research_post_comments": (post_comments.ReadComments, "Read one post's open comments (state all adds resolved ones) with everything a fix needs: post metadata and version for research_post_save, each comment's quote and replies, position on the latest version (same = the text is at start/end; changed = only the listed blocks remain, place not certain; missing = not found with certainty) and blocks, the current block of every position id for a post-block-patch replace. For changed or missing do not guess the place: read the anchor version's text, and reply instead of editing when unsure."),
+    "research_post_comment_reply": (post_comments.ReplyComment, "Reply to a comment on your post. Agents cannot start, edit, delete or reopen comments."),
+    "research_post_comment_resolve": (post_comments.ResolveComment, "Resolve a comment after its change is saved. expectedVersion is the comment's version (not the post's), versionId the saved post version that applied it, reply an optional message saved with the resolution. The human can reopen it."),
     "research_material_update": (EditMaterial, "Append a material snapshot using expectedVersion; preserve previous content. Omitted summary/bibliography keep the latest values; null clears."),
     "research_document_update": (EditDocument, "Append a private document version immediately using expectedVersion. On conflict, reread and reconcile before retrying with a new mutationId. Preserve citations, human drafts and previous versions. Never publishes or withdraws."),
     "research_relation_save": (SaveRelation, "Connect your active material/material, document→material or document/document with a vocabulary kind (source = the item that says it, usually the new one; only same_topic is undirected, omit directed) and a non-blank description of why. Optional evidence: up to 20 {itemId (source or target), versionId, locator, quote ≤500}."),
@@ -102,6 +107,8 @@ def dispatch(store, name, arguments):
                                 lambda: save_post(store, TOOLS[name][0].model_validate(arguments)))
         return replay_response(result)
     body = TOOLS[name][0].model_validate(arguments)
+    if name in post_comments.READS or name in post_comments.ACTIONS:
+        return post_comments.tool(store, name, body, arguments)
     kind = getattr(body, "type", None)
     if kind is not None and kind not in {"material", "document", "relation", "post"}:
         fail("validation_error", "Invalid resource type", 422)
