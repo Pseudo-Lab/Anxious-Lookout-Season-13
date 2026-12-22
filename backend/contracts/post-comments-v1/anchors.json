@@ -1,0 +1,450 @@
+{
+ "description": "#137 shared comment-anchor examples. Offsets are Unicode code points, end exclusive. Contract: api-contracts/issue137-post-comments-v1.md",
+ "document": {
+  "format": "post-blocks",
+  "version": 1,
+  "blocks": [
+   {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "type": "heading",
+    "level": 2,
+    "runs": [
+     {
+      "text": "제목",
+      "marks": []
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "type": "paragraph",
+    "runs": [
+     {
+      "text": "가",
+      "marks": []
+     },
+     {
+      "text": "😀나",
+      "marks": [
+       "bold"
+      ]
+     },
+     {
+      "text": "다\n라",
+      "marks": [
+       "italic"
+      ],
+      "link": "https://example.com"
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "type": "divider"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "type": "list",
+    "ordered": false,
+    "items": [
+     {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "blocks": [
+       {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "type": "paragraph",
+        "runs": [
+         {
+          "text": "항목",
+          "marks": []
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000007",
+    "type": "quote",
+    "blocks": [
+     {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "type": "paragraph",
+      "runs": [
+       {
+        "text": "인용",
+        "marks": []
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "type": "paragraph",
+    "runs": []
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000010",
+    "type": "table",
+    "rows": [
+     {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "header": true,
+      "cells": [
+       {
+        "id": "00000000-0000-4000-8000-000000000012",
+        "blocks": [
+         {
+          "id": "00000000-0000-4000-8000-000000000013",
+          "type": "paragraph",
+          "runs": [
+           {
+            "text": "왼칸",
+            "marks": []
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "id": "00000000-0000-4000-8000-000000000014",
+        "blocks": [
+         {
+          "id": "00000000-0000-4000-8000-000000000015",
+          "type": "paragraph",
+          "runs": [
+           {
+            "text": "오른칸",
+            "marks": []
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000016",
+    "type": "code",
+    "text": "a = \"👨‍👩‍👧\"\nb",
+    "language": "python"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000017",
+    "type": "image",
+    "imageId": "00000000-0000-4000-8000-000000000900",
+    "alt": "대체",
+    "caption": []
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000018",
+    "type": "embed",
+    "provider": "youtube",
+    "resourceId": "abcdefghijk",
+    "caption": [
+     {
+      "text": "캡션",
+      "marks": []
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000019",
+    "type": "columns",
+    "columns": [
+     {
+      "id": "00000000-0000-4000-8000-000000000020",
+      "width": 1,
+      "blocks": [
+       {
+        "id": "00000000-0000-4000-8000-000000000021",
+        "type": "paragraph",
+        "runs": [
+         {
+          "text": "1단",
+          "marks": []
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "00000000-0000-4000-8000-000000000022",
+      "width": 1,
+      "blocks": [
+       {
+        "id": "00000000-0000-4000-8000-000000000023",
+        "type": "paragraph",
+        "runs": [
+         {
+          "text": "2단",
+          "marks": []
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "textNodes": [
+  "00000000-0000-4000-8000-000000000001",
+  "00000000-0000-4000-8000-000000000002",
+  "00000000-0000-4000-8000-000000000006",
+  "00000000-0000-4000-8000-000000000008",
+  "00000000-0000-4000-8000-000000000009",
+  "00000000-0000-4000-8000-000000000013",
+  "00000000-0000-4000-8000-000000000015",
+  "00000000-0000-4000-8000-000000000016",
+  "00000000-0000-4000-8000-000000000018",
+  "00000000-0000-4000-8000-000000000021",
+  "00000000-0000-4000-8000-000000000023"
+ ],
+ "valid": [
+  {
+   "name": "emoji across formatting",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 1
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 3
+   },
+   "quote": "😀나"
+  },
+  {
+   "name": "line break inside a paragraph",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 3
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 6
+   },
+   "quote": "다\n라"
+  },
+  {
+   "name": "heading to list, divider skipped",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 1
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000006",
+    "offset": 1
+   },
+   "quote": "목\n가😀나다\n라\n항"
+  },
+  {
+   "name": "empty paragraph is an empty piece",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000008",
+    "offset": 1
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000013",
+    "offset": 1
+   },
+   "quote": "용\n\n왼"
+  },
+  {
+   "name": "two table cells",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000013",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000015",
+    "offset": 3
+   },
+   "quote": "왼칸\n오른칸"
+  },
+  {
+   "name": "one code point inside a ZWJ emoji",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000016",
+    "offset": 5
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000016",
+    "offset": 6
+   },
+   "quote": "👨"
+  },
+  {
+   "name": "whole ZWJ emoji in code",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000016",
+    "offset": 5
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000016",
+    "offset": 10
+   },
+   "quote": "👨‍👩‍👧"
+  },
+  {
+   "name": "code to caption, image without caption skipped",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000016",
+    "offset": 12
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000018",
+    "offset": 2
+   },
+   "quote": "b\n캡션"
+  },
+  {
+   "name": "across columns",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000021",
+    "offset": 1
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000023",
+    "offset": 1
+   },
+   "quote": "단\n2"
+  }
+ ],
+ "rejected": [
+  {
+   "name": "container id",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000005",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000005",
+    "offset": 1
+   },
+   "quote": "항",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "image without caption",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000017",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000017",
+    "offset": 1
+   },
+   "quote": "대",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "unknown block",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000999",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000999",
+    "offset": 1
+   },
+   "quote": "가",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "end beyond the text",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 3
+   },
+   "quote": "제목",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "start at the end of its block",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 2
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 1
+   },
+   "quote": "\n가",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "empty range",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 1
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 1
+   },
+   "quote": "",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "reversed blocks",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000006",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000001",
+    "offset": 1
+   },
+   "quote": "항",
+   "reason": "anchor_not_found"
+  },
+  {
+   "name": "UTF-16 offsets",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 1
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 4
+   },
+   "quote": "😀나",
+   "reason": "quote_mismatch"
+  },
+  {
+   "name": "text projection separators",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000013",
+    "offset": 0
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000015",
+    "offset": 3
+   },
+   "quote": "왼칸\t오른칸",
+   "reason": "quote_mismatch"
+  },
+  {
+   "name": "whitespace only",
+   "start": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 4
+   },
+   "end": {
+    "blockId": "00000000-0000-4000-8000-000000000002",
+    "offset": 5
+   },
+   "quote": "\n",
+   "reason": "quote_blank"
+  }
+ ]
+}

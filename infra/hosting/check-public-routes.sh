@@ -28,6 +28,9 @@ docker run --rm --network none --read-only --tmpfs /tmp \
     REVISION=0012_remove_chatbot bash /ops/render-migration.sh >/tmp/migration-0012.yml
     grep -Fq "name: research-alembic-0012" /tmp/migration-0012.yml
     grep -Fq "command: [python, -m, app.migrate, --revision, \"0012_remove_chatbot\"]" /tmp/migration-0012.yml
+    REVISION=0013_post_comments bash /ops/render-migration.sh >/tmp/migration-0013.yml
+    grep -Fq "name: research-alembic-0013" /tmp/migration-0013.yml
+    grep -Fq "command: [python, -m, app.migrate, --revision, \"0013_post_comments\"]" /tmp/migration-0013.yml
     for bad in 0011_ui_feedback 0002_research unreviewed-head "0012_remove_chatbot x"; do
       if REVISION="$bad" bash /ops/render-migration.sh >/dev/null 2>&1; then exit 1; fi
     done

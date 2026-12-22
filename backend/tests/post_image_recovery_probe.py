@@ -23,9 +23,9 @@ from tests.recovery_probe import signature
 from app.database import check_ready
 from app.research_schema_contract import SERVED, validate_research
 
-# #124: run once per served revision (0012 by default; RECOVERY_REVISION=0011_ui_feedback for the
+# #124: run once per served revision (0013 by default; RECOVERY_REVISION=0011_ui_feedback for the
 # pre-0012 backup that an incident after 0012 restores).
-REVISION = os.environ.get('RECOVERY_REVISION', '0012_remove_chatbot')
+REVISION = os.environ.get('RECOVERY_REVISION', '0013_post_comments')
 if REVISION not in SERVED: raise ValueError('RECOVERY_REVISION must be a served research revision')
 
 

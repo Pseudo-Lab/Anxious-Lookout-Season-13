@@ -186,10 +186,11 @@ The Docker fixture tests/post_image_recovery_probe.py prepares independent
 source/candidate databases, snapshots files, and verifies a real external
 pg_dump/pg_restore plus file restore and missing-byte rejection. This is isolated
 recovery evidence, not proof of a production CSI snapshot or live cutover.
-#124: it runs at `RECOVERY_REVISION` (default `0012_remove_chatbot`; also run it with
+#124: it runs at `RECOVERY_REVISION` (default `0013_post_comments`; also run it with
 `0011_ui_feedback`, the pre-0012 backup an incident after 0012 restores) and checks
 the API role on the restored candidate. A 0012 candidate takes its grants from
-`db/research_0012_restore_grants.sql`; earlier markers keep the per-revision chain.
+`db/research_0012_restore_grants.sql`, a 0013 candidate adds those of
+`db/research_0013_post_comments.sql`; earlier markers keep the per-revision chain.
 
 Local Docker Compose uses the project-scoped hosting-post-images named volume;
 the runtime image seeds its mountpoint ownership to UID10001. Existing volumes
@@ -242,3 +243,17 @@ this backend change until a separate decision is delivered.
 For the current block-content API, 0007 migration, preservation and restore gates,
 use [BLOCK_POSTS.md](BLOCK_POSTS.md). The earlier Markdown/0006 checkpoint details
 above remain historical context and are not the current runtime's deployment target.
+
+## Comments on saved versions (#137)
+
+Contract: `agent-worktree-comm/api-contracts/issue137-post-comments-v1.md`. Code:
+`app/post_comments.py` (storage, routes, agent operations) and `app/post_comment_anchors.py`
+(pure position rules). Shared examples: `contracts/post-comments-v1/anchors.json`.
+
+- Comments live in their own tables and routes. No post, draft, preview, publication or public
+  serializer reads them, and no comment write touches the post row or its version.
+- An anchor stores the selected pieces, up to 32 code points of nearby text and whether they were
+  unique. The position on the latest version is computed on every read, never stored.
+- Comments and replies are the only research rows deleted for good (DELETE grant on these two
+  tables only). `research.idempotency` keeps the comment id instead of the response, so a retry
+  returns the comment as it is now, or 404 after deletion. Other operations keep their response.

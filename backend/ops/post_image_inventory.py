@@ -11,7 +11,7 @@ from app.research_schema_contract import proposals_retained, validate_research
 
 def inventory(db):
     marker = validate_research(db.connection())
-    if marker not in ('0006_posts', '0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback', '0012_remove_chatbot'): raise RuntimeError('Posts schema required')
+    if marker not in ('0006_posts', '0007_post_blocks', '0008_version_authors', '0009_research_pats', '0010_research_wiki', '0011_ui_feedback', '0012_remove_chatbot', '0013_post_comments'): raise RuntimeError('Posts schema required')
     rows = db.scalars(select(PostImage).order_by(PostImage.id)).all()
     active = {row.id for row in rows if not row.deleted}
     # #124: the same revision rule as app.post_images.retained (proposal references until 0012).

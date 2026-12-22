@@ -28,7 +28,8 @@ def receipt(name, result, arguments, request_id, *, code=None):
         if 'saved' in result:
             value['saved'] = redact(result['saved'])
         else:
-            value['target'] = {'type': 'relation' if name.startswith('research_relation_') else arguments['type'],
+            value['target'] = {'type': 'relation' if name.startswith('research_relation_') else 'post_comment'
+                               if name.startswith('research_post_comment_') else arguments['type'],
                                'id': result['id'], 'version': result['version']}
     else:
         target = {key: arguments[key] for key in ('type', 'id', 'versionId', 'postId', 'draftId', 'materialId')

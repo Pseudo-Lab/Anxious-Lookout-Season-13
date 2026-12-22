@@ -150,6 +150,20 @@ def relation(value):
     require(value['source']['id'] != value['target']['id'])
 
 
+def comment(value):
+    """#137: a comment write. A retry answers with the comment as it is now, so only its shape and id are evidence."""
+    common(value)
+    identity(value['postId'])
+    timestamp(value['createdAt'])
+    timestamp(value['updatedAt'])
+    text(value['body'], 2000, nonempty=True)
+    require(value['state'] in {'open', 'resolved'} and (value['resolved'] is not None) == (value['state'] == 'resolved'))
+    require(value['position']['state'] in {'same', 'changed', 'missing'} and isinstance(value['replies'], list))
+    for reply in value['replies']:
+        identity(reply['id'])
+        require(reply['author'] in {'human', 'agent'} and text(reply['body'], 2000, nonempty=True))
+
+
 def success(name, value, arguments=None):
     """Return False for malformed or mismatched evidence; never infer a save.
 
@@ -163,6 +177,10 @@ def success(name, value, arguments=None):
         if name == 'research_archive':
             common(value)
             require(set(value) == {'id', 'archived', 'version'} and value['archived'] is True)
+        elif name.startswith('research_post_comment_'):
+            comment(value)
+            require(body is None or value['id'] == str(UUID(body.commentId)))
+            return True
         elif name.startswith('research_relation_'):
             relation(value)
             if name.endswith('_save'):

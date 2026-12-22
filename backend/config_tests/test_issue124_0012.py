@@ -24,14 +24,14 @@ def test_revision_chain_served_pair_and_no_downgrade():
     assert loaded.revision == '0012_remove_chatbot' and loaded.down_revision == '0011_ui_feedback'
     with pytest.raises(RuntimeError):
         loaded.downgrade()
-    from app.migrate import RESEARCH_REVISIONS, REMOVE_CHATBOT_REVISION, UI_FEEDBACK_REVISION
-    assert CURRENT == REMOVE_CHATBOT_REVISION == RESEARCH_REVISIONS[-1] and REVISIONS == RESEARCH_REVISIONS
-    assert SERVED == (UI_FEEDBACK_REVISION, REMOVE_CHATBOT_REVISION)
+    from app.migrate import POST_COMMENTS_REVISION, RESEARCH_REVISIONS, REMOVE_CHATBOT_REVISION, UI_FEEDBACK_REVISION
+    assert CURRENT == RESEARCH_REVISIONS[-1] and REMOVE_CHATBOT_REVISION == RESEARCH_REVISIONS[-2] and REVISIONS == RESEARCH_REVISIONS
+    assert SERVED == (UI_FEEDBACK_REVISION, REMOVE_CHATBOT_REVISION, POST_COMMENTS_REVISION)  # #137
 
 
 def test_proposal_references_follow_the_marker():
-    assert [proposals_retained(m) for m in REVISIONS] == [False] * 4 + [True] * 6 + [False]
-    for unknown in ('9999_unknown', '0013_future', ''):
+    assert [proposals_retained(m) for m in REVISIONS] == [False] * 4 + [True] * 6 + [False] * 2
+    for unknown in ('9999_unknown', '0014_future', ''):
         with pytest.raises(RuntimeError):
             proposals_retained(unknown)  # #124 review B4 r1: never read as "no proposals"
     from app.post_images import retained

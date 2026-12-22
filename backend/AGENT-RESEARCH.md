@@ -51,6 +51,13 @@ the PAT SKILL.md (`config_tests/test_research_wiki.py`). `research_lint` is a
 read-only operation (PAT READS). Contract:
 `agent-worktree-comm/api-contracts/issue105-research-wiki-v1.1.md`.
 
+`0013_post_comments` (#137, `db/research_0013_post_comments.sql`) adds two tables for
+comments on saved post versions; see POSTS.md. One image serves 0011–0013, so the image is
+deployed first and the migration follows ([infra/hosting/POST-COMMENTS.md](../infra/hosting/POST-COMMENTS.md)).
+Agents get `research_commented_posts`, `research_post_comments`, `research_post_comment_reply`
+and `research_post_comment_resolve`; the rules text is `app/comment_rules.py`, rendered into
+llm.md and verbatim in the PAT SKILL.md. Audit rows hold the comment id and version only.
+
 ## Activation and validation
 
 `POST <basePath>/api/research/agent/v1/{operation}` takes the existing owner

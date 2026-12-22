@@ -11,7 +11,7 @@ from tests.revision import REVISION
 
 @pytest.fixture(scope="session", autouse=True)
 def schema():
-    migrate(REVISION)  # #124: a served revision (0012 by default); isolated migration tests create their own DBs.
+    migrate(REVISION)  # #124: a served revision (0013 by default); isolated migration tests create their own DBs.
 
 
 @pytest.fixture

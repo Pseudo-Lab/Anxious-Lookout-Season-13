@@ -1,0 +1,367 @@
+"""Comments on part of a saved post version (#137): owner-only, never part of a post or a publication.
+
+People start, edit, delete, resolve and reopen comments; agents (PAT) read, reply and resolve. No
+write here touches the post row, its versions or drafts, so saves and publishing never conflict with
+comments. Idempotency records hold only the comment's id (reference/replay): deleting a comment
+removes its text from the database, and an identical retry returns the comment as it is now.
+"""
+from datetime import datetime, timezone
+from typing import Literal
+from uuid import UUID
+
+from fastapi import Request
+from pydantic import Field
+from sqlalchemy import delete, func, select
+
+from . import posts
+from .post_comment_anchors import build, locator, quote_of, refuse
+from .post_models import Post, PostComment, PostCommentReply, PostVersion
+from .research import Expected, Input, fail, parse_id, stamp
+from .writing import conflict
+
+BODY_LIMIT, COMMENT_LIMIT, REPLY_LIMIT, TEXT_LIMIT = 2000, 200, 50, 1_000_000
+
+
+class Point(Input):
+    blockId: str = Field(max_length=36)
+    offset: int = Field(ge=0)
+
+
+class CommentText(Input):
+    body: str
+
+
+class CreateComment(CommentText):
+    versionId: str
+    start: Point
+    end: Point
+    quote: str
+
+
+class ChangeComment(CommentText, Expected):
+    pass
+
+
+class CommentedPosts(Input):
+    limit: int = Field(default=30, ge=1, le=100)
+    cursor: str | None = None
+
+
+class ReadComments(Input):
+    postId: str
+    state: Literal['open', 'all'] = 'open'
+
+
+class ReplyComment(CommentText):
+    mutationId: str
+    commentId: str
+
+
+class ResolveComment(Expected):
+    mutationId: str
+    commentId: str
+    versionId: str | None = Field(default=None, description='The post version that applied this comment.')
+    reply: str | None = Field(default=None, description='Optional reply saved together with the resolution.')
+
+
+def ready(store):
+    from .research_schema_contract import since
+    if not since(posts.ready(store), '0013_post_comments'):
+        fail('not_ready', 'Comments schema is not ready', 503)
+
+
+def limited(reason, message, limit):
+    refuse(reason, message, 'content_limit_exceeded', limit=limit)
+
+
+def clean(body):
+    body = body.strip()
+    if not body: refuse('body_blank', 'Write a comment first')
+    if len(body) > BODY_LIMIT: limited('body_too_long', 'The comment is too long', BODY_LIMIT)
+    return body
+
+
+def by(kind):
+    """The public author label: no credential id or token name (#137 F5)."""
+    return 'agent' if kind == 'pat' else 'human'
+
+
+def replies_of(store, identities):
+    result = {identity: [] for identity in identities}
+    if identities:
+        for row in store.db.scalars(select(PostCommentReply).where(PostCommentReply.comment_id.in_(identities))
+                                    .order_by(PostCommentReply.created_at, PostCommentReply.id)):
+            result[row.comment_id].append(row)
+    return result
+
+
+def values(store, post, rows, head=None):
+    head = head or posts.head(store, post)
+    replies = replies_of(store, [row.id for row in rows])
+    wanted = {row.version_id for row in rows} | {row.resolved_version_id for row in rows if row.resolved_version_id}
+    numbers = dict(store.db.execute(select(PostVersion.id, PostVersion.number).where(PostVersion.id.in_(wanted))).all()) if wanted else {}
+    locate = locator(head.payload['content'])
+    return [{
+        'id': str(row.id), 'postId': str(row.post_id), 'version': row.version,
+        'state': 'resolved' if row.resolved_at else 'open', 'body': row.body,
+        'createdAt': stamp(row.created_at), 'updatedAt': stamp(row.updated_at),
+        'anchor': {'versionId': str(row.version_id), 'versionNumber': numbers[row.version_id],
+                   'start': row.anchor['start'], 'end': row.anchor['end'], 'quote': quote_of(row.anchor)},
+        'position': {'versionId': str(head.id), 'versionNumber': head.number, **locate(row.anchor)},
+        'resolved': {'at': stamp(row.resolved_at), 'by': by(row.resolved_kind),
+                     'versionId': str(row.resolved_version_id) if row.resolved_version_id else None,
+                     'versionNumber': numbers.get(row.resolved_version_id)} if row.resolved_at else None,
+        'replies': [{'id': str(reply.id), 'author': by(reply.author_kind), 'body': reply.body,
+                     'createdAt': stamp(reply.created_at), 'updatedAt': stamp(reply.updated_at)} for reply in replies[row.id]],
+    } for row in rows]
+
+
+def comment_rows(store, post):
+    return store.db.scalars(select(PostComment).where(PostComment.post_id == post.id, PostComment.owner_id == store.owner)
+                            .order_by(PostComment.created_at, PostComment.id)).all()
+
+
+def comment_value(store, row):
+    return values(store, posts.owned(store, row.post_id), [row])[0]
+
+
+def owned_comment(store, identity, post_id=None):
+    query = select(PostComment).where(PostComment.id == parse_id(identity), PostComment.owner_id == store.owner)
+    if post_id is not None: query = query.where(PostComment.post_id == parse_id(post_id))
+    row = store.db.scalar(query)
+    if row is None: fail('not_found', 'Not found', 404)
+    return row
+
+
+def writable(store, identity, post_id=None, expected=None):
+    """The comment of an active post, under the owner's graph lock (which serializes all comment writes)."""
+    row = owned_comment(store, identity, post_id)
+    posts.owned(store, row.post_id, active=True)
+    if expected is not None and row.version != expected: changed(store, row, 'comment_version')
+    return row
+
+
+def changed(store, row, reason):
+    fail('conflict', 'The comment changed; reload before retrying', 409, {'reason': reason, 'current': comment_value(store, row)})
+
+
+def check_text(store, post_id, added):
+    """Bound what one read of a post's comments returns."""
+    rows = store.db.execute(select(PostComment.body, PostComment.anchor).where(PostComment.post_id == post_id)).all()
+    total = sum(len(body) + len(quote_of(anchor)) for body, anchor in rows)
+    total += store.db.scalar(select(func.coalesce(func.sum(func.length(PostCommentReply.body)), 0))
+                             .join(PostComment, PostComment.id == PostCommentReply.comment_id).where(PostComment.post_id == post_id))
+    if total + added > TEXT_LIMIT: limited('text_limit', 'This post has too much comment text', TEXT_LIMIT)
+
+
+def touch(store, row):
+    row.version += 1
+    row.updated_at = datetime.now(timezone.utc)
+    store.db.flush()
+    return comment_value(store, row)
+
+
+def create(store, post_id, body):
+    ready(store); store.graph_lock()
+    text = clean(body.body)
+    post = posts.owned(store, post_id, active=True)
+    version = store.db.scalar(select(PostVersion).where(PostVersion.id == parse_id(body.versionId), PostVersion.post_id == post.id))
+    if version is None: fail('not_found', 'Not found', 404)
+    anchor = build(version.payload['content'], body.start.model_dump(), body.end.model_dump(), body.quote)
+    if store.db.scalar(select(func.count()).select_from(PostComment).where(PostComment.post_id == post.id)) >= COMMENT_LIMIT:
+        limited('comment_limit', 'This post has too many comments', COMMENT_LIMIT)
+    check_text(store, post.id, len(text) + len(body.quote))
+    now = datetime.now(timezone.utc)
+    row = PostComment(owner_id=store.owner, post_id=post.id, version_id=version.id, version=1, anchor=anchor, body=text,
+                      created_at=now, updated_at=now)
+    store.db.add(row); store.db.flush()
+    return comment_value(store, row)
+
+
+def edit(store, post_id, identity, body):
+    ready(store); store.graph_lock()
+    text = clean(body.body)
+    row = writable(store, identity, post_id, body.expectedVersion)
+    check_text(store, row.post_id, len(text) - len(row.body))
+    row.body = text
+    return touch(store, row)
+
+
+def remove(store, post_id, identity, body):
+    ready(store); store.graph_lock()
+    row = writable(store, identity, post_id, body.expectedVersion)
+    store.db.execute(delete(PostCommentReply).where(PostCommentReply.comment_id == row.id))
+    store.db.execute(delete(PostComment).where(PostComment.id == row.id))
+    return {'id': str(parse_id(identity)), 'deleted': True}
+
+
+def add_reply(store, row, text):
+    if store.db.scalar(select(func.count()).select_from(PostCommentReply).where(PostCommentReply.comment_id == row.id)) >= REPLY_LIMIT:
+        limited('reply_limit', 'This comment has too many replies', REPLY_LIMIT)
+    check_text(store, row.post_id, len(text))
+    now = datetime.now(timezone.utc)
+    columns = store.author.columns()
+    store.db.add(PostCommentReply(comment_id=row.id, author_kind=columns['author_kind'], body=text,
+                                  author_credential_id=columns['author_credential_id'], created_at=now, updated_at=now))
+
+
+def reply(store, identity, body, post_id=None):
+    ready(store); store.graph_lock()
+    text = clean(body.body)
+    row = writable(store, identity, post_id)
+    add_reply(store, row, text)
+    return touch(store, row)
+
+
+def change_reply(store, post_id, identity, reply_id, body, discard=False):
+    ready(store); store.graph_lock()
+    text = None if discard else clean(body.body)
+    row = writable(store, identity, post_id, body.expectedVersion)
+    found = store.db.scalar(select(PostCommentReply).where(PostCommentReply.id == parse_id(reply_id), PostCommentReply.comment_id == row.id))
+    if found is None: fail('not_found', 'Not found', 404)
+    if discard:
+        store.db.execute(delete(PostCommentReply).where(PostCommentReply.id == found.id))
+    else:
+        if found.author_kind != 'human': refuse('agent_reply_not_editable', 'An agent reply can only be deleted')
+        check_text(store, row.post_id, len(text) - len(found.body))
+        found.body, found.updated_at = text, datetime.now(timezone.utc)
+    return touch(store, row)
+
+
+def resolve(store, identity, body, post_id=None):
+    ready(store); store.graph_lock()
+    text = getattr(body, 'reply', None)
+    text = clean(text) if text is not None else None
+    row = writable(store, identity, post_id, body.expectedVersion)
+    if row.resolved_at: changed(store, row, 'comment_state')
+    version_id = getattr(body, 'versionId', None)
+    if version_id is not None:
+        version_id = store.db.scalar(select(PostVersion.id).where(PostVersion.id == parse_id(version_id), PostVersion.post_id == row.post_id))
+        if version_id is None: fail('not_found', 'Not found', 404)
+    if text is not None: add_reply(store, row, text)
+    columns = store.author.columns()
+    row.resolved_at, row.resolved_version_id = datetime.now(timezone.utc), version_id
+    row.resolved_kind, row.resolved_credential_id = columns['author_kind'], columns['author_credential_id']
+    return touch(store, row)
+
+
+def reopen(store, post_id, identity, body):
+    ready(store); store.graph_lock()
+    row = writable(store, identity, post_id, body.expectedVersion)
+    if not row.resolved_at: changed(store, row, 'comment_state')
+    row.resolved_at = row.resolved_kind = row.resolved_credential_id = row.resolved_version_id = None
+    return touch(store, row)
+
+
+def listing(store, post_id):
+    ready(store)
+    post = posts.owned(store, post_id)
+    head = posts.head(store, post)
+    return {'latestVersion': {'id': str(head.id), 'number': head.number}, 'items': values(store, post, comment_rows(store, post), head)}
+
+
+# Idempotency without comment text ---------------------------------------------
+
+def reference(result):
+    """What research.idempotency keeps of a comment write: never a body, reply or quote."""
+    return dict(result) if result.get('deleted') else {'commentId': result['id']}
+
+
+def replay(store, stored):
+    """An identical retry runs nothing: it returns the comment as it is now, or 404 once deleted."""
+    return stored if stored.get('deleted') else comment_value(store, owned_comment(store, stored['commentId']))
+
+
+# Agent (PAT) operations --------------------------------------------------------
+
+def commented_posts(store, body):
+    ready(store)
+    open_comments = (PostComment.owner_id == store.owner, PostComment.resolved_at.is_(None))
+    query = select(Post).where(Post.owner_id == store.owner, Post.archived.is_(False),
+                               Post.id.in_(select(PostComment.post_id).where(*open_comments)))
+    page = posts.listing(store, Post, query, lambda row: row, body.limit, body.cursor)
+    counts = {row.post_id: row for row in store.db.execute(
+        select(PostComment.post_id, func.count().label('total'), func.max(PostComment.updated_at).label('latest'))
+        .where(*open_comments, PostComment.post_id.in_([post.id for post in page['items']])).group_by(PostComment.post_id))}
+    def value(post):
+        head = posts.head(store, post)
+        return {'id': str(post.id), 'title': head.payload['title'], 'version': post.version,
+                'latestVersion': {'id': str(head.id), 'number': head.number},
+                'openComments': counts[post.id].total, 'lastCommentAt': stamp(counts[post.id].latest)}
+    return {**page, 'items': [value(post) for post in page['items']]}
+
+
+def read_comments(store, body):
+    """One read holds what a patch save needs: the post's metadata, open comments and their blocks."""
+    from .post_blocks import nodes
+    ready(store)
+    post = posts.owned(store, body.postId)
+    head = posts.head(store, post)
+    rows = [row for row in comment_rows(store, post) if body.state == 'all' or row.resolved_at is None]
+    items = values(store, post, rows, head)
+    wanted = {identity for item in items for identity in item['position']['blockIds']}
+    payload = head.payload
+    return {'post': {'id': str(post.id), 'version': post.version, 'archived': post.archived,
+                     **{key: payload[key] for key in ('title', 'description', 'slug', 'tags', 'coverImageId', 'documentIds')},
+                     'materialIds': payload.get('materialIds', [])},
+            'latestVersion': {'id': str(head.id), 'number': head.number}, 'items': items,
+            'blocks': {node['id']: node for node in nodes(payload['content']) if node['id'] in wanted}}
+
+
+ACTIONS = {'research_post_comment_reply': reply, 'research_post_comment_resolve': resolve}
+READS = {'research_commented_posts': commented_posts, 'research_post_comments': read_comments}
+
+
+def tool(store, name, body, arguments):
+    ready(store)
+    if name in READS: return READS[name](store, body)
+    result, _ = store.mutate(body.mutationId, 'tool:' + name, arguments, lambda: ACTIONS[name](store, body.commentId, body),
+                             reference=reference, replay=lambda stored: replay(store, stored))
+    return result
+
+
+def register(app, authorized, settings, response, write):
+    root = settings.base_path + '/api/research/posts/{identity}/comments'
+
+    def change(request, model, body, action, status=200):
+        with authorized(request, True) as store:
+            ready(store)
+            return write(store, request, model, body, lambda parsed: action(store, parsed), status,
+                         reference=reference, replay=lambda stored: replay(store, stored))
+
+    @app.get(root)
+    def comments(identity: UUID, request: Request):
+        with authorized(request) as store:
+            return response(listing(store, identity))
+
+    @app.post(root)
+    def add(identity: UUID, body: dict, request: Request):
+        return change(request, CreateComment, body, lambda store, parsed: create(store, identity, parsed), 201)
+
+    @app.patch(root + '/{comment_id}')
+    def update(identity: UUID, comment_id: UUID, body: dict, request: Request):
+        return change(request, ChangeComment, body, lambda store, parsed: edit(store, identity, comment_id, parsed))
+
+    @app.delete(root + '/{comment_id}')
+    def discard(identity: UUID, comment_id: UUID, body: dict, request: Request):
+        return change(request, Expected, body, lambda store, parsed: remove(store, identity, comment_id, parsed))
+
+    @app.post(root + '/{comment_id}/resolve')
+    def close(identity: UUID, comment_id: UUID, body: dict, request: Request):
+        return change(request, Expected, body, lambda store, parsed: resolve(store, comment_id, parsed, identity))
+
+    @app.post(root + '/{comment_id}/reopen')
+    def open_again(identity: UUID, comment_id: UUID, body: dict, request: Request):
+        return change(request, Expected, body, lambda store, parsed: reopen(store, identity, comment_id, parsed))
+
+    @app.post(root + '/{comment_id}/replies')
+    def answer(identity: UUID, comment_id: UUID, body: dict, request: Request):
+        return change(request, CommentText, body, lambda store, parsed: reply(store, comment_id, parsed, identity), 201)
+
+    @app.patch(root + '/{comment_id}/replies/{reply_id}')
+    def update_reply(identity: UUID, comment_id: UUID, reply_id: UUID, body: dict, request: Request):
+        return change(request, ChangeComment, body, lambda store, parsed: change_reply(store, identity, comment_id, reply_id, parsed))
+
+    @app.delete(root + '/{comment_id}/replies/{reply_id}')
+    def discard_reply(identity: UUID, comment_id: UUID, reply_id: UUID, body: dict, request: Request):
+        return change(request, Expected, body, lambda store, parsed: change_reply(store, identity, comment_id, reply_id, parsed, True))
