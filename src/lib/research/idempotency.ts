@@ -45,6 +45,38 @@ function settlesRetry(failure: FetchFailure | null): boolean {
   return failure.kind === "http" && failure.status === 409;
 }
 
+/** 시도 하나의 응답으로 그 key를 더 들고 있을 필요가 없어졌는지. unconfirmed: 결과를 모르는 시도가 앞에 있었다. */
+const isDone = (unconfirmed: boolean, failure: FetchFailure | null) => (unconfirmed ? settlesRetry(failure) : failure === null || !isUncertain(failure));
+
+export interface RequestKeys {
+  keyFor: (fingerprint: string, body?: unknown) => string;
+  settle: (key: string, failure: FetchFailure | null) => void;
+}
+
+/**
+ * 여러 요청의 key를 함께 들고 있는 보관함(메모리). 규칙은 useIdempotencyKey와 같다.
+ * 요청을 보낸 컴포넌트가 사라졌다 다시 그려지는 화면에서, 그보다 오래 남는 쪽이 하나 만들어 쓴다.
+ */
+export function createRequestKeys(): RequestKeys {
+  const pending = new Map<string, { key: string; unconfirmed: boolean }>();
+  return {
+    keyFor(fingerprint) {
+      const known = pending.get(fingerprint);
+      if (known) return known.key;
+      const key = uuidV4();
+      pending.set(fingerprint, { key, unconfirmed: false });
+      return key;
+    },
+    settle(key, failure) {
+      for (const [fingerprint, p] of pending) {
+        if (p.key !== key) continue;
+        if (isDone(p.unconfirmed, failure)) pending.delete(fingerprint);
+        else p.unconfirmed = true;
+      }
+    },
+  };
+}
+
 /**
  * 요청 하나(같은 대상·같은 내용)에 Idempotency-Key 하나를 대응시킨다.
  * 결과가 불확실한 실패 뒤 같은 내용을 다시 보내면 같은 key를 재사용해 서버가 중복 처리하지 않게 한다.
@@ -96,7 +128,7 @@ export function useIdempotencyKey(persist?: { accountId: string; scope: string }
     const s = state.current;
     const p = s?.pending;
     if (!s || !p || p.key !== key) return;
-    const done = p.unconfirmed ? settlesRetry(failure) : failure === null || !isUncertain(failure);
+    const done = isDone(p.unconfirmed, failure);
     const [acct, sc] = s.owner ? s.owner.split("\n") : [null, null];
     if (done) {
       s.pending = null;

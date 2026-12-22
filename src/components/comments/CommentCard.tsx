@@ -1,15 +1,13 @@
 "use client";
 
-import { useState } from "react";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
-import type { FetchFailure, FetchResult } from "@/lib/api/client";
+import type { FetchResult } from "@/lib/api/client";
 import { addReply, commentErrorMessage, deleteComment, deleteReply, editComment, editReply, isStale, reasonMessage, setResolved } from "@/lib/comments/api";
 import { draftStatus, startDraft, targetText } from "@/lib/comments/draft";
 import type { CommentReply, PostComment } from "@/lib/comments/types";
 import type { MutationContext } from "@/lib/research/api";
 import { formatDateTime } from "@/lib/research/format";
-import { useMutation } from "@/lib/research/hooks";
 import CommentForm from "./CommentForm";
 import CommentQuote from "./CommentQuote";
 import type { CommentStore } from "./usePostComments";
@@ -36,25 +34,22 @@ export default function CommentCard({
   // 본문의 그 자리로 이동. 표시된 자리가 없으면 넘기지 않는다
   onLocate?: () => void;
 }) {
-  const { run, busy } = useMutation();
-  const [failure, setFailure] = useState<FetchFailure | null>(null);
+  const { busy, failure } = store.requestOf(c.id);
   const draft = store.drafts[c.id] ?? null;
   const status = draft && draftStatus(draft, deleted ? undefined : c);
   // 입력 중에는 다른 동작으로 입력이 닫히거나 댓글 버전이 오르지 않게 한다
   const locked = busy || draft !== null;
 
   async function send<T>(name: string, base: PostComment, fn: (ctx: MutationContext) => Promise<FetchResult<T>>, done: (data: T) => void) {
-    const res = await run(`post-comment:${base.id}:${base.version}:${name}`, fn);
-    if (res.ok) {
-      close();
+    // 응답이 늦게 와서 이 카드가 이미 사라졌어도 결과는 store에 반영된다
+    const res = await store.send(base.id, `post-comment:${base.id}:${base.version}:${name}`, fn);
+    if (res?.ok) {
+      store.setDraft(base.id, null);
       done(res.data);
-    } else {
-      setFailure(res.failure);
-      if (isStale(res.failure)) void store.reload();
-    }
+    } else if (res && isStale(res.failure)) void store.reload();
   }
   function close() {
-    setFailure(null);
+    store.clearFailure(c.id);
     store.setDraft(c.id, null);
   }
   function remove() {
@@ -85,7 +80,7 @@ export default function CommentCard({
           <button
             type="button"
             onClick={() => {
-              setFailure(null);
+              store.clearFailure(c.id);
               store.setDraft(c.id, { ...draft, base: c });
             }}
             className="font-medium text-indigo-600 hover:text-indigo-800"

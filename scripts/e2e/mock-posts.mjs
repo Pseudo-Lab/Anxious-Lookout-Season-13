@@ -328,8 +328,8 @@ function previewOf(owner, p, v, docs) {
 }
 
 // ---- #137 댓글(api-contracts/issue137-post-comments-v1.md) ----
-// 위치 판정은 실제 규칙(문맥 비교)의 단순화다: 당시 블록들이 그대로면 same, 한 블록 원문이 문서에 하나뿐이면 새 위치로 same,
-// 남은 블록이 있으면 changed, 아니면 missing.
+// 위치 판정은 계약 2절의 일부다: 당시 블록들의 글자가 그대로면 same, 남은 블록이 있으면 changed, 아니면 missing.
+// 같은 글자가 다른 블록에 있어도 옮겨 가지 않는다. 문맥 비교로 same이 되는 경우는 흉내 내지 않고 changed/missing으로 둔다.
 
 const comments = new Map(); // id -> { id, postId, version, state, body, createdAt, updatedAt, anchor, resolved, replies[] }
 const reasonFail = (status, code, reason, extra = {}) => fail(status, code, "Comment rejected", { details: { reason, ...extra } });
@@ -351,16 +351,10 @@ function positionOf(p, anchor) {
   const base = { versionId: v.id, versionNumber: v.number };
   const then = textNodes(p.versions.find((x) => x.id === anchor.versionId).content);
   const nowList = textNodes(v.content);
-  const ids = then.slice(then.findIndex((n) => n.id === anchor.start.blockId), then.findIndex((n) => n.id === anchor.end.blockId) + 1).map((n) => n.id);
+  const ids = then.slice(then.findIndex((n) => n.id === anchor.start.blockId), then.findIndex((n) => n.id === anchor.end.blockId) + 1).filter((n) => n.text).map((n) => n.id);
   const textIn = (list, id) => list.find((n) => n.id === id)?.text;
   if (quoteAt(nowList, anchor.start, anchor.end) === anchor.quote && ids.every((id) => textIn(then, id) === textIn(nowList, id)))
     return { state: "same", ...base, start: anchor.start, end: anchor.end, blockIds: ids };
-  const hits = nowList.filter((n) => n.text.includes(anchor.quote));
-  if (hits.length === 1 && hits[0].text.split(anchor.quote).length === 2) {
-    const offset = cp(hits[0].text.slice(0, hits[0].text.indexOf(anchor.quote))).length;
-    const at = (o) => ({ blockId: hits[0].id, offset: o });
-    return { state: "same", ...base, start: at(offset), end: at(offset + cp(anchor.quote).length), blockIds: [hits[0].id] };
-  }
   const left = ids.filter((id) => textIn(nowList, id) !== undefined);
   return { state: left.length ? "changed" : "missing", ...base, start: null, end: null, blockIds: left };
 }

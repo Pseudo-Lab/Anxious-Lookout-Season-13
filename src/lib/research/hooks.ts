@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FetchFailure, FetchResult } from "@/lib/api/client";
 import { useAuth } from "@/hooks/useAuth";
-import { isUncertain, useIdempotencyKey } from "@/lib/research/idempotency";
+import { isUncertain, useIdempotencyKey, type RequestKeys } from "@/lib/research/idempotency";
 import type { MutationContext } from "@/lib/research/api";
 import { loadRequest } from "@/lib/research/pendingStore";
 
@@ -75,6 +75,25 @@ export function useLoad<T>(key: string, loader: () => Promise<FetchResult<T>>) {
   return { result: current?.result ?? null, refreshFailure: current?.refreshFailure ?? null, reload, reloadResult, setResult };
 }
 
+/** 변경 요청 한 번: CSRF nonce와 fingerprint에 맞는 Idempotency-Key를 붙여 보내고, 응답에 따라 key를 정리한다. */
+export async function sendOnce<T>(
+  { csrfToken, refresh }: Pick<ReturnType<typeof useAuth>, "csrfToken" | "refresh">,
+  keys: RequestKeys,
+  fingerprint: string,
+  fn: (ctx: MutationContext) => Promise<FetchResult<T>>,
+  body?: unknown
+): Promise<FetchResult<T>> {
+  if (!csrfToken) return { ok: false, failure: { kind: "http", status: 401, code: "unauthenticated" } };
+  const key = keys.keyFor(fingerprint, body);
+  const result = await fn({ csrfToken, idempotencyKey: key });
+  keys.settle(key, result.ok ? null : result.failure);
+  if (!result.ok && result.failure.kind === "http" && (result.failure.status === 401 || result.failure.code === "csrf_invalid")) {
+    // session이 바뀌었을 수 있다. 상태만 다시 확인하고 자동 재시도는 하지 않는다.
+    void refresh();
+  }
+  return result;
+}
+
 /**
  * 변경 요청 실행기. 현재 session의 CSRF nonce와 요청 내용별 Idempotency-Key를 붙인다.
  * fingerprint는 "같은 요청"을 판별하는 문자열(대상·내용)이다.
@@ -94,19 +113,9 @@ export function useMutation(persistScope?: string) {
       fn: (ctx: MutationContext) => Promise<FetchResult<T>>,
       body?: unknown
     ): Promise<FetchResult<T>> => {
-      if (!csrfToken) {
-        return { ok: false, failure: { kind: "http", status: 401, code: "unauthenticated" } };
-      }
       setBusy(true);
       try {
-        const key = keyFor(fingerprint, body);
-        const result = await fn({ csrfToken, idempotencyKey: key });
-        settle(key, result.ok ? null : result.failure);
-        if (!result.ok && result.failure.kind === "http" && (result.failure.status === 401 || result.failure.code === "csrf_invalid")) {
-          // session이 바뀌었을 수 있다. 상태만 다시 확인하고 자동 재시도는 하지 않는다.
-          void refresh();
-        }
-        return result;
+        return await sendOnce({ csrfToken, refresh }, { keyFor, settle }, fingerprint, fn, body);
       } finally {
         setBusy(false);
       }

@@ -365,8 +365,21 @@ try {
 
   await cardOf(many).getByRole("button", { name: "답글", exact: true }).click();
   await cardOf(many).getByRole("textbox", { name: "답글", exact: true }).fill("실제 서버 답글");
+  // 저장은 됐지만 응답을 잃은 뒤 목록을 오갔다 다시 보낸다: 서버가 같은 요청으로 알아본다
+  const lose = async (r) => {
+    await r.fetch();
+    await r.abort();
+  };
+  await page.route("**/replies", lose);
   await cardOf(many).getByRole("button", { name: "답글 달기" }).click();
-  check("CM3. replied", (await appears(cardOf(many).getByRole("list", { name: "답글" }).getByText("실제 서버 답글"))) && (await commentOf("여러 블록 댓글")).replies[0]?.author === "human");
+  check("CM3. lost response is reported", await appears(cardOf(many).getByRole("alert")));
+  await page.unroute("**/replies", lose);
+  await panel.getByRole("button", { name: /^해결됨/ }).click();
+  await panel.getByRole("button", { name: /^열림/ }).click();
+  await cardOf(many).getByRole("button", { name: "답글 달기" }).click();
+  const shownReply = await appears(cardOf(many).getByRole("list", { name: "답글" }).getByText("실제 서버 답글"));
+  const { replies } = await commentOf("여러 블록 댓글");
+  check("CM3. retried after switching lists: one reply stored", shownReply && replies.length === 1 && replies[0].author === "human", JSON.stringify(replies));
   await cardOf(many).getByRole("button", { name: "해결", exact: true }).click();
   check("CM3. resolved: out of the open list and the body", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many)) === "" && (await commentOf("여러 블록 댓글")).state === "resolved"));
   await panel.getByRole("button", { name: /^해결됨/ }).click();

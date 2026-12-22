@@ -309,6 +309,76 @@ try {
   await cardOf(a).getByRole("button", { name: "취소" }).click();
   check("C7b. the deleted card goes away on cancel", await gone(cardOf(a)));
 
+  // C7c. r2 blocker: 보내는 중이거나 응답을 잃은 뒤 목록을 오가도 같은 답글·댓글이 두 번 저장되지 않는다
+  const toggleTabs = async () => {
+    await panel.getByRole("button", { name: /^해결됨/ }).click();
+    await gone(first);
+    await panel.getByRole("button", { name: /^열림/ }).click();
+    await first.waitFor();
+  };
+  const keys = [];
+  page.on("request", (r) => r.method() === "POST" && /\/(replies|comments)$/.test(r.url()) && keys.push(r.headers()["idempotency-key"]));
+  const newReply = first.getByRole("textbox", { name: "답글", exact: true });
+  const submitReply = first.getByRole("button", { name: "답글 달기" });
+  const repliesOf = async (text) => (await stored(c1)).replies.filter((r) => r.body === text).length;
+
+  let release;
+  const held = new Promise((r) => (release = r));
+  const hold = async (r) => {
+    await held;
+    await r.continue();
+  };
+  await page.route("**/replies", hold);
+  await first.getByRole("button", { name: "답글", exact: true }).click();
+  await newReply.fill("보류 답글");
+  await submitReply.click();
+  await toggleTabs();
+  check("C7c. still sending after switching lists: no second submit, edit or cancel", (await newReply.inputValue()) === "보류 답글" && (await submitReply.isDisabled()) && !(await newReply.isEditable()) && (await first.getByRole("button", { name: "취소" }).isDisabled()));
+  await newReply.press("Control+Enter");
+  const other = cardOf(c2).getByLabel("댓글 수정");
+  await cardOf(c2).getByRole("button", { name: "수정", exact: true }).click();
+  await other.fill("그 사이 시작한 입력");
+  release();
+  check("C7c. the late response closes only its own form", (await gone(newReply)) && (await other.inputValue()) === "그 사이 시작한 입력");
+  await page.waitForTimeout(300);
+  check("C7c. sent once, stored once", keys.length === 1 && (await repliesOf("보류 답글")) === 1, `${keys.length} requests, ${await repliesOf("보류 답글")} stored`);
+  await cardOf(c2).getByRole("button", { name: "취소" }).click();
+  await page.unroute("**/replies", hold);
+
+  // 서버는 저장했지만 응답을 잃음
+  const lose = async (r) => {
+    if (r.request().method() !== "POST") return r.continue();
+    await r.fetch();
+    await r.abort();
+  };
+  keys.length = 0;
+  await page.route("**/replies", lose);
+  await first.getByRole("button", { name: "답글", exact: true }).click();
+  await newReply.fill("유실 답글");
+  await submitReply.click();
+  check("C7c. a lost response is reported and the input kept", (await appears(first.getByRole("alert"))) && (await repliesOf("유실 답글")) === 1);
+  await page.unroute("**/replies", lose);
+  await toggleTabs();
+  check("C7c. the failure and input are still there after switching lists", (await first.getByRole("alert").count()) === 1 && (await newReply.inputValue()) === "유실 답글");
+  await submitReply.click();
+  check("C7c. the retry uses the same key and stores nothing twice", (await gone(newReply)) && keys.length === 2 && keys[0] === keys[1] && (await repliesOf("유실 답글")) === 1, `${keys.join(" ")}, ${await repliesOf("유실 답글")} stored`);
+
+  keys.length = 0;
+  await page.route("**/comments", lose);
+  const lost = async () => {
+    await leaf(P1.id).selectText();
+    await pick.click();
+    await composer.getByLabel("댓글").fill("유실 댓글");
+    await composer.getByRole("button", { name: "댓글 달기" }).click();
+  };
+  await lost();
+  await composer.getByRole("alert").waitFor();
+  await page.unroute("**/comments", lose);
+  await composer.getByRole("button", { name: "취소" }).click();
+  await gone(composer);
+  await lost();
+  check("C7c. a lost new comment written again after cancelling is stored once", (await appears(card("유실 댓글"))) && keys.length === 2 && keys[0] === keys[1] && (await listed(post.id)).filter((c) => c.body === "유실 댓글").length === 1, keys.join(" "));
+
   // C8. 새 버전: 그대로·바뀜·찾을 수 없음, 이전 버전에서 달기
   const v1 = post.latestVersion;
   const changedP3 = { ...P3, runs: [run("완전히 다른 내용.")] };

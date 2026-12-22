@@ -49,6 +49,8 @@ export default function CommentForm({
       <textarea
         ref={box}
         value={body}
+        // 보내는 동안 고친 글자가 저장 응답과 함께 사라지지 않게 한다
+        readOnly={busy}
         onChange={(e) => {
           setBody(e.target.value);
           onChange?.(e.target.value);
@@ -56,7 +58,7 @@ export default function CommentForm({
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) e.currentTarget.form?.requestSubmit();
-          else if (e.key === "Escape" && body.trim() === original.trim()) onCancel();
+          else if (e.key === "Escape" && !busy && body.trim() === original.trim()) onCancel();
         }}
         rows={3}
         aria-label={label}
@@ -69,7 +71,7 @@ export default function CommentForm({
             {length.toLocaleString()} / {COMMENT_LIMITS.body.toLocaleString()}
           </span>
         )}
-        <button type="button" onClick={onCancel} className="text-stone-500 hover:text-stone-800">
+        <button type="button" onClick={onCancel} disabled={busy} className="text-stone-500 hover:text-stone-800 disabled:opacity-50">
           취소
         </button>
         <button type="submit" disabled={!ready} className="rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-50">

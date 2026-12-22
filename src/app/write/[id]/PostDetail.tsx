@@ -248,6 +248,7 @@ export default function PostDetail({ id }: { id: string }) {
           key={`${target.versionId}:${target.start.blockId}:${target.start.offset}:${target.end.blockId}:${target.end.offset}`}
           postId={p.id}
           target={target}
+          store={comments}
           onClose={() => setTarget(null)}
           onCreated={(c) => {
             setTarget(null);
