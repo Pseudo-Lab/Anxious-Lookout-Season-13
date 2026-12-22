@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listComments } from "@/lib/comments/api";
+import type { CommentDraft, CommentDrafts } from "@/lib/comments/draft";
 import type { PostComment, PostCommentList } from "@/lib/comments/types";
 import { useLoad } from "@/lib/research/hooks";
 
@@ -33,6 +34,19 @@ export function usePostComments(postId: string) {
   );
   const remove = useCallback((id: string) => update((items) => items.filter((c) => c.id !== id)), [update]);
 
-  return { list: result?.ok ? result.data : null, failure: result && !result.ok ? result.failure : refreshFailure, reload, put, remove };
+  // 카드가 다시 그려지거나 목록에서 빠져도 입력을 잃지 않게 여기 둔다(댓글마다 하나)
+  const [drafts, setDrafts] = useState<CommentDrafts>({});
+  const setDraft = useCallback(
+    (id: string, draft: CommentDraft | null) =>
+      setDrafts((prev) => {
+        if (draft) return { ...prev, [id]: draft };
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      }),
+    []
+  );
+
+  return { list: result?.ok ? result.data : null, failure: result && !result.ok ? result.failure : refreshFailure, reload, put, remove, drafts, setDraft };
 }
 export type CommentStore = ReturnType<typeof usePostComments>;

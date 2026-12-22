@@ -1,6 +1,7 @@
 // #137 댓글 응답 해석과 버전별 표시 선택(api-contracts/issue137-post-comments-v1.md).
 import { describe, expect, it } from "vitest";
 import { commentErrorMessage, isStale, parseComment, parseCommentList } from "./api";
+import { cardsFor, draftStatus, startDraft } from "./draft";
 import { marksFor } from "./marks";
 import type { PostComment } from "./types";
 
@@ -53,6 +54,37 @@ describe("marksFor", () => {
   });
   it("leaves out resolved comments", () => {
     expect(ids([parsed({ state: "resolved", resolved: { at: "t", by: "human", versionId: null, versionNumber: null } })], "v2")).toEqual([]);
+  });
+});
+
+describe("drafts", () => {
+  const reply = (id: string, body: string) => ({ id, author: "human", body, createdAt: "t", updatedAt: "t" });
+  const base = parsed({ replies: [reply("r1", "첫 답글")] });
+  const resolved = { state: "resolved", resolved: { at: "t", by: "human", versionId: null, versionNumber: null } };
+  it("keeps the version it started from when the list is read again", () => {
+    const draft = startDraft(base, "body");
+    expect([draft.text, draft.base.version, draftStatus(draft, base)]).toEqual(["내용", 1, "ready"]);
+    expect(draftStatus(draft, parsed({ version: 2, body: "다른 탭" }))).toBe("changed");
+    expect(draftStatus({ ...draft, base: parsed({ version: 2 }) }, parsed({ version: 2 }))).toBe("ready");
+  });
+  it("does the same for editing a reply, and notices a deleted one", () => {
+    const draft = startDraft(base, "edit-reply", "r1");
+    expect(draft.text).toBe("첫 답글");
+    expect(draftStatus(draft, parsed({ version: 2, replies: [reply("r1", "다른 탭")] }))).toBe("changed");
+    expect(draftStatus(draft, parsed({ version: 2 }))).toBe("deleted");
+  });
+  it("a new reply needs only the comment to exist", () => {
+    expect(draftStatus(startDraft(base, "reply"), parsed({ version: 5 }))).toBe("ready");
+    expect(draftStatus(startDraft(base, "reply"), undefined)).toBe("deleted");
+  });
+  it("keeps a card with input in its list when it was resolved or deleted elsewhere", () => {
+    const drafts = { c1: startDraft(base, "body") };
+    const elsewhere = [parsed({ version: 2, ...resolved }), parsed({ id: "c2" })];
+    expect(cardsFor(elsewhere, drafts, "open").map((x) => x.comment.id)).toEqual(["c1", "c2"]);
+    expect(cardsFor(elsewhere, drafts, "resolved")).toEqual([]);
+    expect(cardsFor(elsewhere, {}, "resolved").map((x) => x.comment.id)).toEqual(["c1"]);
+    expect(cardsFor([], drafts, "open")).toEqual([{ comment: base, deleted: true }]);
+    expect(cardsFor([], drafts, "resolved")).toEqual([]);
   });
 });
 

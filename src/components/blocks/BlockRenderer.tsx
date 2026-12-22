@@ -140,7 +140,12 @@ function wrap(node: ReactNode, mark: Mark, key: number, cellBg?: string): ReactN
 
 function Runs({ runs, cellBg, segments }: { runs: Run[]; cellBg?: string; segments: Segment[] }) {
   // run마다 leaf 안에서 시작하는 위치(UTF-16)
-  const bases = runs.map((_, i) => runs.slice(0, i).reduce((n, r) => n + r.text.length, 0));
+  const bases: number[] = [];
+  let length = 0;
+  for (const run of runs) {
+    bases.push(length);
+    length += run.text.length;
+  }
   return (
     <>
       {runs.map((run, i) => {

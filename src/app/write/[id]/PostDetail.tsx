@@ -150,7 +150,9 @@ export default function PostDetail({ id }: { id: string }) {
     bodyDiff: (before, after) => <BodyDiff before={textOf(before).content} after={textOf(after).content} beforeTitle={before.title} afterTitle={after.title} />,
   };
 
-  const sideBySide = items.length > 0 && !editing;
+  // 쓰던 입력이 있으면 마지막 댓글이 다른 곳에서 삭제돼도 모음을 닫지 않는다
+  const hasPanel = items.length > 0 || Object.keys(comments.drafts).length > 0;
+  const sideBySide = hasPanel && !editing;
   return (
     // 댓글이 있으면 넓은 화면에서 댓글 모음을 본문 오른쪽에 붙여 둔다(편집 중에는 아래로 내린다)
     <article
@@ -226,11 +228,11 @@ export default function PostDetail({ id }: { id: string }) {
         </section>
       )}
 
-      {(items.length > 0 || comments.failure) && (
+      {(hasPanel || comments.failure) && (
         <aside className={sideBySide ? "lg:col-start-2 lg:row-span-4 lg:row-start-1" : undefined}>
           <div className={sideBySide ? "space-y-3 lg:sticky lg:top-[calc(var(--site-header-height,4.5rem)+1rem)] lg:max-h-[calc(100vh-var(--site-header-height,4.5rem)-2rem)] lg:overflow-y-auto lg:p-1" : "space-y-3"}>
             {comments.failure && <ErrorNotice failure={comments.failure} prefix="댓글을 불러오지 못했습니다." describe={commentErrorMessage} />}
-            {items.length > 0 && <CommentPanel items={items} store={comments} tab={tab} onTab={setTab} activeIds={activeIds} readOnly={p.archived} onLocate={locate} />}
+            {hasPanel && <CommentPanel items={items} store={comments} tab={tab} onTab={setTab} activeIds={activeIds} readOnly={p.archived} onLocate={locate} />}
           </div>
         </aside>
       )}

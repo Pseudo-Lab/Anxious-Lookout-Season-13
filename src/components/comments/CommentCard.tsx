@@ -2,13 +2,16 @@
 
 import { useState } from "react";
 import ErrorNotice from "@/components/research/ErrorNotice";
+import Notice from "@/components/research/Notice";
 import type { FetchFailure, FetchResult } from "@/lib/api/client";
-import { addReply, commentErrorMessage, deleteComment, deleteReply, editComment, editReply, isStale, setResolved } from "@/lib/comments/api";
+import { addReply, commentErrorMessage, deleteComment, deleteReply, editComment, editReply, isStale, reasonMessage, setResolved } from "@/lib/comments/api";
+import { draftStatus, startDraft, targetText } from "@/lib/comments/draft";
 import type { CommentReply, PostComment } from "@/lib/comments/types";
 import type { MutationContext } from "@/lib/research/api";
 import { formatDateTime } from "@/lib/research/format";
 import { useMutation } from "@/lib/research/hooks";
 import CommentForm from "./CommentForm";
+import CommentQuote from "./CommentQuote";
 import type { CommentStore } from "./usePostComments";
 
 export const cardId = (commentId: string) => `comment-${commentId}`;
@@ -16,16 +19,17 @@ export const cardId = (commentId: string) => `comment-${commentId}`;
 const POSITION_LABEL = { same: null, changed: "내용이 바뀜", missing: "위치를 찾을 수 없음" } as const;
 const action = "text-stone-500 hover:text-stone-800 disabled:opacity-50";
 
-type Editing = { kind: "body" } | { kind: "reply" } | { kind: "edit-reply"; id: string } | null;
-
 export default function CommentCard({
   comment: c,
+  deleted,
   store,
   active,
   readOnly,
   onLocate,
 }: {
   comment: PostComment;
+  // 입력하는 사이 다른 곳에서 삭제됨. 입력만 남겨 보인다
+  deleted: boolean;
   store: CommentStore;
   active: boolean;
   readOnly: boolean;
@@ -33,31 +37,80 @@ export default function CommentCard({
   onLocate?: () => void;
 }) {
   const { run, busy } = useMutation();
-  const [editing, setEditing] = useState<Editing>(null);
   const [failure, setFailure] = useState<FetchFailure | null>(null);
+  const draft = store.drafts[c.id] ?? null;
+  const status = draft && draftStatus(draft, deleted ? undefined : c);
+  // 입력 중에는 다른 동작으로 입력이 닫히거나 댓글 버전이 오르지 않게 한다
+  const locked = busy || draft !== null;
 
-  async function send<T>(name: string, fn: (ctx: MutationContext) => Promise<FetchResult<T>>, done: (data: T) => void) {
-    const res = await run(`post-comment:${c.id}:${c.version}:${name}`, fn);
+  async function send<T>(name: string, base: PostComment, fn: (ctx: MutationContext) => Promise<FetchResult<T>>, done: (data: T) => void) {
+    const res = await run(`post-comment:${base.id}:${base.version}:${name}`, fn);
     if (res.ok) {
-      setFailure(null);
-      setEditing(null);
+      close();
       done(res.data);
     } else {
       setFailure(res.failure);
       if (isStale(res.failure)) void store.reload();
     }
   }
-  const change = (name: string, fn: (ctx: MutationContext) => Promise<FetchResult<PostComment>>) => void send(name, fn, store.put);
+  function close() {
+    setFailure(null);
+    store.setDraft(c.id, null);
+  }
   function remove() {
     const replies = c.replies.length > 0 ? ` 답글 ${c.replies.length}개도 함께 삭제됩니다.` : "";
-    if (window.confirm(`이 댓글을 삭제할까요?${replies}`)) void send("delete", (ctx) => deleteComment(c, ctx), () => store.remove(c.id));
+    if (window.confirm(`이 댓글을 삭제할까요?${replies}`)) void send("delete", c, (ctx) => deleteComment(c, ctx), () => store.remove(c.id));
   }
   function removeReply(r: CommentReply) {
-    if (window.confirm("이 답글을 삭제할까요?")) change(`reply-delete:${r.id}`, (ctx) => deleteReply(c, r.id, ctx));
+    if (window.confirm("이 답글을 삭제할까요?")) void send(`reply-delete:${r.id}`, c, (ctx) => deleteReply(c, r.id, ctx), store.put);
+  }
+  function save(text: string) {
+    if (!draft) return;
+    const { kind, replyId = "", base } = draft;
+    void send(
+      `${kind}:${replyId}:${text}`,
+      base,
+      (ctx) => (kind === "body" ? editComment(base, text, ctx) : kind === "reply" ? addReply(base, text, ctx) : editReply(base, replyId, text, ctx)),
+      store.put
+    );
   }
 
+  const now = draft && !deleted ? targetText(draft, c) : null;
+  const form = draft && (
+    <div className="space-y-2">
+      {status === "changed" && (
+        <>
+          <Notice tone="warn">{reasonMessage("comment_version")}</Notice>
+          {now !== targetText(draft, draft.base) && <blockquote className="whitespace-pre-wrap break-words border-l-2 border-stone-300 pl-3 text-stone-900">{now}</blockquote>}
+          <button
+            type="button"
+            onClick={() => {
+              setFailure(null);
+              store.setDraft(c.id, { ...draft, base: c });
+            }}
+            className="font-medium text-indigo-600 hover:text-indigo-800"
+          >
+            이어서 수정
+          </button>
+        </>
+      )}
+      {status === "deleted" && <Notice tone="warn">{deleted ? "삭제된 댓글입니다." : "삭제된 답글입니다."}</Notice>}
+      <CommentForm
+        // 바뀐 내용을 확인하면 입력을 유지한 채 다시 초점을 준다
+        key={draft.base.version}
+        label={{ body: "댓글 수정", reply: "답글", "edit-reply": "답글 수정" }[draft.kind]}
+        submitLabel={draft.kind === "reply" ? "답글 달기" : "저장"}
+        initial={draft.text}
+        original={targetText(draft, draft.base) ?? ""}
+        busy={busy}
+        blocked={status !== "ready"}
+        onChange={(text) => store.setDraft(c.id, { ...draft, text })}
+        onSubmit={save}
+        onCancel={close}
+      />
+    </div>
+  );
   const position = POSITION_LABEL[c.position.state];
-  const quote = <span className="line-clamp-3 whitespace-pre-line break-words">{c.anchor.quote}</span>;
   return (
     <li
       id={cardId(c.id)}
@@ -70,19 +123,11 @@ export default function CommentCard({
           v{c.anchor.versionNumber}
           {position && <span className="font-medium text-amber-800"> · {position}</span>}
         </p>
-        <blockquote className="border-l-2 border-amber-600 pl-3 text-stone-600">
-          {onLocate ? (
-            <button type="button" onClick={onLocate} title="본문에서 보기" className="block w-full text-left hover:text-stone-900">
-              {quote}
-            </button>
-          ) : (
-            quote
-          )}
-        </blockquote>
+        <CommentQuote text={c.anchor.quote} onLocate={onLocate} />
       </div>
 
-      {editing?.kind === "body" ? (
-        <CommentForm label="댓글 수정" submitLabel="저장" initial={c.body} busy={busy} onSubmit={(body) => change(`edit:${body}`, (ctx) => editComment(c, body, ctx))} onCancel={() => setEditing(null)} />
+      {draft?.kind === "body" ? (
+        form
       ) : (
         <div className="space-y-1">
           <p className="whitespace-pre-wrap break-words text-stone-900">{c.body}</p>
@@ -92,10 +137,10 @@ export default function CommentCard({
             </time>
             {!readOnly && (
               <>
-                <button type="button" onClick={() => setEditing({ kind: "body" })} disabled={busy} className={action}>
+                <button type="button" onClick={() => store.setDraft(c.id, startDraft(c, "body"))} disabled={locked} className={action}>
                   수정
                 </button>
-                <button type="button" onClick={remove} disabled={busy} className={action}>
+                <button type="button" onClick={remove} disabled={locked} className={action}>
                   삭제
                 </button>
               </>
@@ -108,15 +153,8 @@ export default function CommentCard({
         <ul aria-label="답글" className="space-y-3 border-l border-stone-200 pl-3">
           {c.replies.map((r) => (
             <li key={r.id} className="space-y-1">
-              {editing?.kind === "edit-reply" && editing.id === r.id ? (
-                <CommentForm
-                  label="답글 수정"
-                  submitLabel="저장"
-                  initial={r.body}
-                  busy={busy}
-                  onSubmit={(body) => change(`reply-edit:${r.id}:${body}`, (ctx) => editReply(c, r.id, body, ctx))}
-                  onCancel={() => setEditing(null)}
-                />
+              {draft?.kind === "edit-reply" && draft.replyId === r.id ? (
+                form
               ) : (
                 <>
                   <p className="whitespace-pre-wrap break-words text-stone-900">{r.body}</p>
@@ -128,11 +166,11 @@ export default function CommentCard({
                     {!readOnly && (
                       <>
                         {r.author === "human" && (
-                          <button type="button" onClick={() => setEditing({ kind: "edit-reply", id: r.id })} disabled={busy} aria-label="답글 수정" className={action}>
+                          <button type="button" onClick={() => store.setDraft(c.id, startDraft(c, "edit-reply", r.id))} disabled={locked} aria-label="답글 수정" className={action}>
                             수정
                           </button>
                         )}
-                        <button type="button" onClick={() => removeReply(r)} disabled={busy} aria-label="답글 삭제" className={action}>
+                        <button type="button" onClick={() => removeReply(r)} disabled={locked} aria-label="답글 삭제" className={action}>
                           삭제
                         </button>
                       </>
@@ -144,6 +182,7 @@ export default function CommentCard({
           ))}
         </ul>
       )}
+      {draft?.kind === "edit-reply" && !c.replies.some((r) => r.id === draft.replyId) && form}
 
       {c.resolved && (
         <p className="text-xs text-emerald-800">
@@ -151,25 +190,24 @@ export default function CommentCard({
           {c.resolved.versionNumber !== null && ` · v${c.resolved.versionNumber}`} · {formatDateTime(c.resolved.at)}
         </p>
       )}
-      {failure && <ErrorNotice failure={failure} describe={commentErrorMessage} />}
-      {!readOnly &&
-        (editing?.kind === "reply" ? (
-          <CommentForm label="답글" submitLabel="답글 달기" busy={busy} onSubmit={(body) => change(`reply:${body}`, (ctx) => addReply(c, body, ctx))} onCancel={() => setEditing(null)} />
-        ) : (
-          <div className="flex gap-4 font-medium">
-            <button type="button" onClick={() => setEditing({ kind: "reply" })} disabled={busy} className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50">
-              답글
-            </button>
-            <button
-              type="button"
-              onClick={() => change(c.state === "open" ? "resolve" : "reopen", (ctx) => setResolved(c, c.state === "open", ctx))}
-              disabled={busy}
-              className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
-            >
-              {c.state === "open" ? "해결" : "다시 열기"}
-            </button>
-          </div>
-        ))}
+      {failure && !(isStale(failure) && status && status !== "ready") && <ErrorNotice failure={failure} describe={commentErrorMessage} />}
+      {draft?.kind === "reply"
+        ? form
+        : !readOnly && (
+            <div className="flex gap-4 font-medium">
+              <button type="button" onClick={() => store.setDraft(c.id, startDraft(c, "reply"))} disabled={locked} className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50">
+                답글
+              </button>
+              <button
+                type="button"
+                onClick={() => void send(c.state === "open" ? "resolve" : "reopen", c, (ctx) => setResolved(c, c.state === "open", ctx), store.put)}
+                disabled={locked}
+                className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+              >
+                {c.state === "open" ? "해결" : "다시 열기"}
+              </button>
+            </div>
+          )}
     </li>
   );
 }

@@ -38,7 +38,10 @@ const LIST = { id: uuid(), type: "list", ordered: false, items: [{ id: uuid(), b
 const CODE = { id: uuid(), type: "code", text: "const a = 1;\nconst b = 2;", language: "javascript" };
 const TABLE = { id: uuid(), type: "table", rows: [{ id: uuid(), header: false, cells: [{ id: uuid(), align: "left", blocks: [cellPara("왼쪽 칸")] }, { id: uuid(), align: "left", blocks: [cellPara("오른쪽 칸")] }] }] };
 const content = (blocks) => ({ format: "post-blocks", version: 1, blocks });
-const FIRST = [P1, P2, P3, LIST, CODE, TABLE];
+// r1: 긴 원문. 공백 두 개와 줄바꿈도 그대로 보여야 한다
+const LONG_TEXT = `${"서울 예산  부산 예산 ".repeat(50)}\n마지막`;
+const LONG = para(run(LONG_TEXT));
+const FIRST = [P1, P2, P3, LIST, CODE, TABLE, LONG];
 
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -157,6 +160,10 @@ try {
   await pick.click();
   const table = await write(post.id, "표 댓글");
   check("C2. table cells", table.anchor.quote === "왼쪽 칸\n오른쪽", JSON.stringify(table.anchor.quote));
+  await leaf(LONG.id).selectText();
+  await pick.click();
+  const long = await write(post.id, "긴 원문 댓글");
+  check("C2. long quote saved whole", long.anchor.quote === LONG_TEXT);
 
   // C3. 표시된 글자 안에서 드래그: 기존 댓글이 열리지 않고, 겹친 댓글을 각각 연다
   await page.reload();
@@ -234,10 +241,73 @@ try {
   await first.getByLabel("댓글 수정").fill("보존할 입력");
   await first.getByRole("button", { name: "저장" }).click();
   check("C7. a stale edit is refused, input kept, new reply loaded", (await appears(first.getByText("댓글이 그사이 바뀌었습니다", { exact: false }))) && (await first.getByLabel("댓글 수정").inputValue()) === "보존할 입력" && (await appears(first.getByText("에이전트가 고쳤습니다"))));
+  check("C7. saving waits until the change is seen", await first.getByRole("button", { name: "저장" }).isDisabled());
+  await first.getByRole("button", { name: "이어서 수정" }).click();
+  check("C7. going on keeps the input and focuses it", await until(() => first.getByLabel("댓글 수정").evaluate((el) => el === document.activeElement && el.value === "보존할 입력")));
   await first.getByRole("button", { name: "저장" }).click();
   check("C7. saving again works", await until(async () => (await listed(post.id)).find((c) => c.id === c1.id).body === "보존할 입력"));
   const reply = first.getByRole("list", { name: "답글" }).locator("li", { hasText: "에이전트가 고쳤습니다" });
   check("C7. agent reply: labelled 에이전트, can be deleted but not edited", (await appears(reply.getByText("에이전트", { exact: true }))) && (await reply.getByRole("button", { name: "답글 수정" }).count()) === 0 && (await reply.getByRole("button", { name: "답글 삭제" }).count()) === 1);
+
+  // C7b. r1 blocker: 다른 카드의 409로 목록을 다시 읽어도, 수정 중이던 카드가 다른 탭의 변경을 덮어쓰지 않는다
+  const cardOf = (c) => panel.locator(`#comment-${c.id}`);
+  const stored = async (c) => (await listed(post.id)).find((x) => x.id === c.id);
+  const elsewhere = async (c, method, action, data = {}) => api.send(method, `/research/posts/${post.id}/comments/${c.id}${action}`, { expectedVersion: (await stored(c)).version, ...data });
+  const stale = (c) => cardOf(c).getByText("댓글이 그사이 바뀌었습니다", { exact: false });
+  const [a, b] = [over, linked];
+  const patches = [];
+  page.on("request", (r) => r.method() === "PATCH" && patches.push(r.postDataJSON()));
+  const input = cardOf(a).getByLabel("댓글 수정");
+  await cardOf(a).getByRole("button", { name: "수정", exact: true }).click();
+  await input.fill("이 탭의 입력");
+  const startedAt = (await stored(a)).version;
+  await elsewhere(a, "PATCH", "", { body: "다른 탭의 내용" });
+  await elsewhere(b, "POST", "/resolve");
+  await cardOf(b).getByRole("button", { name: "해결", exact: true }).click();
+  check("C7b. the other tab's text is shown and the input kept", (await appears(cardOf(a).getByText("다른 탭의 내용", { exact: true }))) && (await appears(stale(a))) && (await input.inputValue()) === "이 탭의 입력");
+  await input.press("Control+Enter");
+  await page.waitForTimeout(300);
+  check("C7b. nothing is overwritten before it is seen", patches.length === 0 && (await cardOf(a).getByRole("button", { name: "저장" }).isDisabled()) && (await stored(a)).body === "다른 탭의 내용", JSON.stringify(patches));
+  await cardOf(a).getByRole("button", { name: "이어서 수정" }).click();
+  await cardOf(a).getByRole("button", { name: "저장" }).click();
+  check("C7b. saved on the version that was seen", (await until(async () => (await stored(a)).body === "이 탭의 입력")) && patches.length === 1 && patches[0].expectedVersion === startedAt + 1, JSON.stringify(patches));
+
+  // 답글 수정도 같다: 시작한 버전으로 보내 거절되고, 확인한 뒤 저장된다. 삭제된 답글은 입력만 남는다
+  await cardOf(a).getByRole("button", { name: "답글", exact: true }).click();
+  await cardOf(a).getByRole("textbox", { name: "답글", exact: true }).fill("처음 답글");
+  await cardOf(a).getByRole("button", { name: "답글 달기" }).click();
+  await cardOf(a).getByRole("button", { name: "답글 수정" }).click();
+  const replyInput = cardOf(a).getByRole("textbox", { name: "답글 수정" });
+  await replyInput.fill("이 탭의 답글");
+  const { version: replyAt, replies: [mineReply] } = await stored(a);
+  await elsewhere(a, "PATCH", `/replies/${mineReply.id}`, { body: "다른 탭의 답글" });
+  await cardOf(a).getByRole("button", { name: "저장" }).click();
+  check("C7b. a stale reply edit is refused, both texts shown", (await appears(stale(a))) && (await appears(cardOf(a).getByText("다른 탭의 답글", { exact: true }))) && (await replyInput.inputValue()) === "이 탭의 답글" && patches.at(-1).expectedVersion === replyAt && (await stored(a)).replies[0].body === "다른 탭의 답글");
+  await cardOf(a).getByRole("button", { name: "이어서 수정" }).click();
+  await cardOf(a).getByRole("button", { name: "저장" }).click();
+  check("C7b. the reply is saved after it is seen", await until(async () => (await stored(a)).replies[0].body === "이 탭의 답글"));
+  await cardOf(a).getByRole("button", { name: "답글 수정" }).click();
+  await replyInput.fill("남길 답글");
+  await elsewhere(a, "DELETE", `/replies/${mineReply.id}`);
+  await cardOf(a).getByRole("button", { name: "저장" }).click();
+  check("C7b. reply deleted elsewhere: input kept, cannot be saved", (await appears(cardOf(a).getByText("삭제된 답글입니다."))) && (await replyInput.inputValue()) === "남길 답글" && (await cardOf(a).getByRole("button", { name: "저장" }).isDisabled()));
+  await cardOf(a).getByRole("button", { name: "취소" }).click();
+
+  // 다른 탭에서 해결·삭제: 입력하던 카드가 사라지지 않는다
+  await cardOf(a).getByRole("button", { name: "수정", exact: true }).click();
+  await input.fill("남길 입력");
+  await elsewhere(a, "POST", "/resolve");
+  await cardOf(a).getByRole("button", { name: "저장" }).click();
+  check("C7b. resolved elsewhere: the card and input stay", (await appears(stale(a))) && (await input.inputValue()) === "남길 입력");
+  await panel.getByRole("button", { name: /^해결됨/ }).click();
+  await panel.getByRole("button", { name: /^열림/ }).click();
+  check("C7b. input survives switching lists", (await input.inputValue()) === "남길 입력");
+  await elsewhere(a, "DELETE", "");
+  await cardOf(a).getByRole("button", { name: "이어서 수정" }).click();
+  await cardOf(a).getByRole("button", { name: "저장" }).click();
+  check("C7b. deleted elsewhere: input kept, cannot be saved", (await appears(cardOf(a).getByText("삭제된 댓글입니다."))) && (await input.inputValue()) === "남길 입력" && (await cardOf(a).getByRole("button", { name: "저장" }).isDisabled()));
+  await cardOf(a).getByRole("button", { name: "취소" }).click();
+  check("C7b. the deleted card goes away on cancel", await gone(cardOf(a)));
 
   // C8. 새 버전: 그대로·바뀜·찾을 수 없음, 이전 버전에서 달기
   const v1 = post.latestVersion;
@@ -248,6 +318,23 @@ try {
   check("C8. unchanged block keeps its mark", clean(await markText(c1.id)) === clean(c1Quote));
   check("C8. changed: labelled with version and quote, block marked", (await appears(card("여러 블록 댓글").getByText("내용이 바뀜"))) && (await card("여러 블록 댓글").innerText()).includes("v1") && (await markText(c2.id)) === "완전히 다른 내용.", await markText(c2.id));
   check("C8. missing: labelled, quote kept, no link to the body", (await appears(card("표 댓글").getByText("위치를 찾을 수 없음"))) && (await card("표 댓글").innerText()).includes("왼쪽 칸") && (await card("표 댓글").getByTitle("본문에서 보기").count()) === 0);
+  // r1 major: 위치가 사라진 긴 원문을 마지막 글자까지 볼 수 있다
+  const quote = cardOf(long).locator("[data-quote]");
+  const cut = () => quote.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+  const toggle = cardOf(long).getByRole("button", { name: "펼치기" });
+  check("C8. a long missing quote starts folded", (await appears(cardOf(long).getByText("위치를 찾을 수 없음"))) && (await appears(toggle)) && (await cut()));
+  check("C8. a short quote has nothing to unfold", (await cardOf(table).getByRole("button", { name: "펼치기" }).count()) === 0);
+  await toggle.click();
+  const whole = await quote.evaluate((el) => {
+    const r = document.createRange();
+    r.setStart(el.firstChild, el.firstChild.length - 1);
+    r.setEnd(el.firstChild, el.firstChild.length);
+    const [last, box] = [r.getBoundingClientRect(), el.getBoundingClientRect()];
+    return { text: el.innerText, inside: last.height > 0 && last.bottom <= box.bottom + 1 };
+  });
+  check("C8. unfolded: every character with its spaces and line break", !(await cut()) && whole.inside && whole.text === LONG_TEXT, JSON.stringify({ inside: whole.inside, length: whole.text.length, want: LONG_TEXT.length }));
+  await cardOf(long).getByRole("button", { name: "접기" }).click();
+  check("C8. folded again", (await appears(toggle)) && (await cut()));
   await main.getByRole("button", { name: /^v1 / }).click();
   const old = main.locator("#version-history .post-body");
   await old.waitFor();

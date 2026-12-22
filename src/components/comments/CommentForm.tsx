@@ -9,17 +9,22 @@ export default function CommentForm({
   label,
   submitLabel,
   initial = "",
+  original = initial,
   busy,
   blocked = false,
+  onChange,
   onSubmit,
   onCancel,
 }: {
   label: string;
   submitLabel: string;
   initial?: string;
+  // 지금 저장된 글자. 입력이 이것과 같으면 저장할 것이 없다
+  original?: string;
   busy: boolean;
   // 입력과 상관없이 저장할 수 없는 상태(선택 범위가 상한을 넘음 등)
   blocked?: boolean;
+  onChange?: (body: string) => void;
   onSubmit: (body: string) => void;
   onCancel: () => void;
 }) {
@@ -32,7 +37,7 @@ export default function CommentForm({
   }, []);
   const length = codePointLength(body.trim());
   const over = length > COMMENT_LIMITS.body;
-  const ready = !busy && !blocked && !over && length > 0 && body.trim() !== initial.trim();
+  const ready = !busy && !blocked && !over && length > 0 && body.trim() !== original.trim();
   return (
     <form
       className="space-y-2"
@@ -44,11 +49,14 @@ export default function CommentForm({
       <textarea
         ref={box}
         value={body}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={(e) => {
+          setBody(e.target.value);
+          onChange?.(e.target.value);
+        }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) e.currentTarget.form?.requestSubmit();
-          else if (e.key === "Escape" && body.trim() === initial.trim()) onCancel();
+          else if (e.key === "Escape" && body.trim() === original.trim()) onCancel();
         }}
         rows={3}
         aria-label={label}

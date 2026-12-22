@@ -1,5 +1,6 @@
 "use client";
 
+import { cardsFor } from "@/lib/comments/draft";
 import type { PostComment } from "@/lib/comments/types";
 import CommentCard from "./CommentCard";
 import type { CommentStore } from "./usePostComments";
@@ -29,7 +30,6 @@ export default function CommentPanel({
   // 본문에 표시된 자리로 이동한다. 그 댓글의 자리가 없으면 undefined
   onLocate: (c: PostComment) => (() => void) | undefined;
 }) {
-  const shown = items.filter((c) => c.state === tab);
   return (
     <section aria-label="댓글" className="space-y-3">
       <div className="flex items-center gap-3">
@@ -49,8 +49,16 @@ export default function CommentPanel({
         </div>
       </div>
       <ul className="space-y-3">
-        {shown.map((c) => (
-          <CommentCard key={c.id} comment={c} store={store} active={activeIds.includes(c.id)} readOnly={readOnly} onLocate={onLocate(c)} />
+        {cardsFor(items, store.drafts, tab).map(({ comment: c, deleted }) => (
+          <CommentCard
+            key={c.id}
+            comment={c}
+            deleted={deleted}
+            store={store}
+            active={activeIds.includes(c.id)}
+            readOnly={readOnly || deleted}
+            onLocate={deleted ? undefined : onLocate(c)}
+          />
         ))}
       </ul>
     </section>
