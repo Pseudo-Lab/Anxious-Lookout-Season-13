@@ -80,7 +80,11 @@ const listed = async (id) => (await api.get(`/research/posts/${id}/comments`)).i
 const composer = page.getByRole("region", { name: "새 댓글" });
 const panel = page.getByRole("region", { name: "댓글", exact: true });
 const pick = main.getByRole("button", { name: "댓글 달기", exact: true });
-const card = (text) => panel.locator(".comment-card", { hasText: text });
+const card = (text, root = panel) => root.locator(".comment-card", { hasText: text });
+// #139 버전 기록에서 펼친 v1의 댓글 모음과 본문
+const oldPanel = page.getByRole("region", { name: "v1 댓글", exact: true });
+const old = main.locator("#version-history .post-body");
+const v1Row = main.getByRole("button", { name: /^v1 / });
 const body = main.locator(".post-body").first();
 const leaf = (id, root = body) => root.locator(`[data-leaf="${id}"]`);
 const markText = (id, root = body) => root.locator(`mark[data-comments~="${id}"]`).evaluateAll((els) => els.map((e) => e.innerText).join("|"));
@@ -114,10 +118,10 @@ async function drag(fromId, from, toId, to) {
   await page.mouse.up();
 }
 /** 작성 창에 입력하고 저장한 뒤, 새 댓글을 API에서 읽어 돌려준다. */
-async function write(postId, text) {
+async function write(postId, text, root = panel) {
   await composer.getByLabel("댓글").fill(text);
   await composer.getByRole("button", { name: "댓글 달기" }).click();
-  await card(text).waitFor({ timeout: 8000 });
+  await card(text, root).waitFor({ timeout: 8000 });
   return (await listed(postId)).find((c) => c.body === text);
 }
 
@@ -379,21 +383,69 @@ try {
   await lost();
   check("C7c. a lost new comment written again after cancelling is stored once", (await appears(card("유실 댓글"))) && keys.length === 2 && keys[0] === keys[1] && (await listed(post.id)).filter((c) => c.body === "유실 댓글").length === 1, keys.join(" "));
 
-  // C8. 새 버전: 그대로·바뀜·찾을 수 없음, 이전 버전에서 달기
+  // C8. 새 버전(#139): 댓글은 단 버전에만 보인다. 쓰던 입력은 남아 원래 버전에 저장된다
   const v1 = post.latestVersion;
-  const changedP3 = { ...P3, runs: [run("완전히 다른 내용.")] };
-  post = await save([para(run("앞에 넣은 문단.")), P1, P2, changedP3], post);
+  await first.getByRole("button", { name: "답글", exact: true }).click();
+  await newReply.fill("v1에 쓰던 답글");
+  await leaf(P3.id).selectText();
+  await pick.click();
+  await composer.getByLabel("댓글").fill("v1에 쓰던 댓글");
+  post = await save([para(run("앞에 넣은 문단.")), P1, P2, { ...P3, runs: [run("완전히 다른 내용.")] }], post);
+  // 작성 창이 화면 아래를 덮으므로 키보드로 누른다. 이 응답으로 화면이 v2를 알게 된다
+  await cardOf(c2).getByRole("button", { name: "해결", exact: true }).press("Enter");
+  const toV2 = main.getByRole("button", { name: "v2 보기" });
+  check("C8. a new version is announced, the one being read stays", (await appears(toV2)) && (await body.innerText()).includes("셋째 문단은") && (await card("표 댓글").count()) === 1);
+  await toV2.press("Enter");
+  check("C8. v2 has no v1 comments in the body", (await appears(body.getByText("앞에 넣은 문단."))) && (await body.locator("mark, .comment-button").count()) === 0);
+  check("C8. v2 lists only the card being written in, with its version", (await panel.locator(".comment-card").count()) === 1 && (await first.getByText("v1", { exact: true }).count()) === 1 && (await panel.getByRole("button", { name: "열림 0" }).count()) === 1, await panel.innerText().catch(() => "no panel"));
+  check("C8. both inputs survive the new version", (await newReply.inputValue()) === "v1에 쓰던 답글" && (await composer.getByLabel("댓글").inputValue()) === "v1에 쓰던 댓글");
+  await newReply.press("Control+Enter");
+  const focusedCard = (c) => until(() => page.evaluate((id) => document.activeElement?.id === `comment-${id}`, c.id));
+  check("C8. the reply is saved on the v1 comment and shown there", (await focusedCard(c1)) && (await appears(card("v1에 쓰던 답글", oldPanel))) && (await repliesOf("v1에 쓰던 답글")) === 1);
+  check("C8. nothing of v1 is left beside v2", await gone(panel));
+  const late = await write(post.id, "v1에 쓰던 댓글", oldPanel);
+  check("C8. the comment is saved on v1", late.anchor.versionId === v1.id && late.anchor.quote === "셋째 문단은 나중에 고친다." && (await focusedCard(late)) && (await panel.count()) === 0, JSON.stringify(late.anchor));
+
   await open();
-  await first.waitFor();
-  check("C8. unchanged block keeps its mark", clean(await markText(c1.id)) === clean(c1Quote));
-  check("C8. changed: labelled with version and quote, block marked", (await appears(card("여러 블록 댓글").getByText("내용이 바뀜"))) && (await card("여러 블록 댓글").innerText()).includes("v1") && (await markText(c2.id)) === "완전히 다른 내용.", await markText(c2.id));
-  check("C8. missing: labelled, quote kept, no link to the body", (await appears(card("표 댓글").getByText("위치를 찾을 수 없음"))) && (await card("표 댓글").innerText()).includes("왼쪽 칸") && (await card("표 댓글").getByTitle("본문에서 보기").count()) === 0);
-  // r1 major: 위치가 사라진 긴 원문을 마지막 글자까지 볼 수 있다
-  const quote = cardOf(long).locator("[data-quote]");
+  const openOnV1 = async () => (await listed(post.id)).filter((c) => c.state === "open" && c.anchor.versionId === v1.id).length;
+  const counted = (n) => until(async () => (await v1Row.innerText()).includes(`열린 댓글 ${n}`));
+  const n = await openOnV1();
+  check("C8. v2 after reload: no comments, v1 row shows its open count", (await counted(n)) && (await panel.count()) === 0 && (await body.locator("mark").count()) === 0 && (await main.getByRole("button", { name: /^v2 / }).getByText("열린 댓글").count()) === 0, await v1Row.innerText());
+  await v1Row.click();
+  await oldPanel.waitFor();
+  check("C8. v1 shows its comments where they were written", (await oldPanel.locator(".comment-card").count()) === n && (await markText(table.id, old)) === "왼쪽 칸|오른쪽" && clean(await markText(c1.id, old)) === clean(c1Quote), await markText(table.id, old));
+  check("C8. v1 keeps replies", (await appears(card("v1에 쓰던 답글", oldPanel).getByText("에이전트가 고쳤습니다"))));
+  const boxes = [await old.boundingBox(), await oldPanel.boundingBox()];
+  check("C8. wide screen: v1 comments beside the v1 body", boxes[1].x >= boxes[0].x + boxes[0].width, JSON.stringify(boxes));
+  await card("표 댓글", oldPanel).getByTitle("본문에서 보기").click();
+  check("C8. the quote leads to the v1 body", await until(() => old.locator(`[data-comment-end~="${table.id}"]`).evaluate((el) => el === document.activeElement)));
+  await old.locator(`mark[data-comments~="${table.id}"]`).first().click();
+  check("C8. a v1 mark opens the v1 card", (await focusedCard(table)) && (await oldPanel.locator(`#comment-${table.id}[data-active]`).count()) === 1);
+  await oldPanel.getByRole("button", { name: /^해결됨/ }).click();
+  check("C8. v1 keeps the resolved state", await appears(card("여러 블록 댓글", oldPanel).getByText(/^해결 · /)));
+  await card("여러 블록 댓글", oldPanel).getByRole("button", { name: "다시 열기" }).click();
+  check("C8. reopening counts it again", await counted(n + 1));
+  await oldPanel.getByRole("button", { name: /^열림/ }).click();
+  await card("여러 블록 댓글", oldPanel).getByRole("button", { name: "해결", exact: true }).click();
+  check("C8. resolving takes it off the count and the v1 body", (await counted(n)) && (await until(async () => (await old.locator(`mark[data-comments~="${c2.id}"]`).count()) === 0)));
+
+  // v1을 접어도 쓰던 입력은 보이는 곳에 남고, 다시 펼치면 돌아간다
+  const kept = "접어도 남을 입력";
+  await card("표 댓글", oldPanel).getByRole("button", { name: "답글", exact: true }).click();
+  await card("표 댓글", oldPanel).getByRole("textbox", { name: "답글", exact: true }).fill(kept);
+  await v1Row.click();
+  check("C8. closing v1 keeps the input in sight", (await appears(cardOf(table))) && (await cardOf(table).getByRole("textbox", { name: "답글", exact: true }).inputValue()) === kept && (await oldPanel.count()) === 0);
+  await v1Row.click();
+  check("C8. opening v1 takes it back, once", (await appears(card("표 댓글", oldPanel))) && (await card("표 댓글", oldPanel).getByRole("textbox", { name: "답글", exact: true }).inputValue()) === kept && (await gone(panel)) && (await page.locator(`#comment-${table.id}`).count()) === 1);
+  await card("표 댓글", oldPanel).getByRole("button", { name: "취소" }).click();
+
+  // r1 major: 긴 원문을 마지막 글자까지 볼 수 있다
+  const longCard = card("긴 원문 댓글", oldPanel);
+  const quote = longCard.locator("[data-quote]");
   const cut = () => quote.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
-  const toggle = cardOf(long).getByRole("button", { name: "펼치기" });
-  check("C8. a long missing quote starts folded", (await appears(cardOf(long).getByText("위치를 찾을 수 없음"))) && (await appears(toggle)) && (await cut()));
-  check("C8. a short quote has nothing to unfold", (await cardOf(table).getByRole("button", { name: "펼치기" }).count()) === 0);
+  const toggle = longCard.getByRole("button", { name: "펼치기" });
+  check("C8. a long quote starts folded", (await appears(toggle)) && (await cut()));
+  check("C8. a short quote has nothing to unfold", (await card("표 댓글", oldPanel).getByRole("button", { name: "펼치기" }).count()) === 0);
   await toggle.click();
   const whole = await quote.evaluate((el) => {
     const r = document.createRange();
@@ -403,16 +455,13 @@ try {
     return { text: el.innerText, inside: last.height > 0 && last.bottom <= box.bottom + 1 };
   });
   check("C8. unfolded: every character with its spaces and line break", !(await cut()) && whole.inside && whole.text === LONG_TEXT, JSON.stringify({ inside: whole.inside, length: whole.text.length, want: LONG_TEXT.length }));
-  await cardOf(long).getByRole("button", { name: "접기" }).click();
+  await longCard.getByRole("button", { name: "접기" }).click();
   check("C8. folded again", (await appears(toggle)) && (await cut()));
-  await main.getByRole("button", { name: /^v1 / }).click();
-  const old = main.locator("#version-history .post-body");
-  await old.waitFor();
-  check("C8. the old version shows the comments written on it", (await markText(table.id, old)) === "왼쪽 칸|오른쪽", await markText(table.id, old));
+
   await leaf(LIST.items[0].blocks[0].id, old).selectText();
   await pick.click();
-  const onOld = await write(post.id, "이전 버전 댓글");
-  check("C8. commenting on the old version", onOld.anchor.versionId === v1.id && onOld.anchor.quote === "목록 항목", JSON.stringify(onOld.anchor));
+  const onOld = await write(post.id, "이전 버전 댓글", oldPanel);
+  check("C8. commenting on the old version: only there", onOld.anchor.versionId === v1.id && onOld.anchor.quote === "목록 항목" && (await counted(n + 1)) && (await panel.count()) === 0, JSON.stringify(onOld.anchor));
 
   // C9. 발행 중·발행 취소 뒤에도 달 수 있고 공개 화면·미리보기에는 없다. 댓글은 글 버전을 올리지 않는다
   const before = (await api.get(`/research/posts/${post.id}`)).version;
@@ -426,7 +475,7 @@ try {
   await leaf(P2.id).selectText();
   await pick.click();
   const live = await write(post.id, "발행 중 댓글");
-  check("C9. comment while published", live.position.state === "same" && live.anchor.versionNumber === 2);
+  check("C9. comment while published: v2 lists only its own", live.anchor.versionNumber === 2 && (await panel.locator(".comment-card").count()) === 1);
   check("C9. comments do not change the post version", (await api.get(`/research/posts/${post.id}`)).version === before + 1);
   const slug = (await api.get(`/research/posts/${post.id}`)).publication.slug;
   const visitor = await (await browser.newContext()).newPage();
@@ -450,11 +499,12 @@ try {
   // C10. 에이전트 해결: 반영한 버전
   await fetch(`${ORIGIN}/__mock/agent-comment?id=${c1.id}&resolve=1&reply=done`);
   await page.reload();
-  await panel.getByRole("button", { name: /^해결됨/ }).click();
-  check("C10. resolved by the agent with the version", await appears(first.getByText(/해결 · 에이전트 · v2/)));
+  await v1Row.click();
+  await oldPanel.getByRole("button", { name: /^해결됨/ }).click();
+  check("C10. resolved on v1 by the agent, with the version that applied it", await appears(oldPanel.locator(`#comment-${c1.id}`).getByText(/해결 · 에이전트 · v2/)));
+  check("C10. each version has its own list", (await panel.getByRole("button", { name: /^열림/ }).getAttribute("aria-pressed")) === "true" && (await card("발행 중 댓글").count()) === 1);
 
   // C11. 상한, 저장 실패
-  await panel.getByRole("button", { name: /^열림/ }).click();
   await leaf(P1.id).selectText();
   await pick.click();
   await composer.getByLabel("댓글").fill("가".repeat(2001));
@@ -486,6 +536,11 @@ try {
   await touchComposer.getByLabel("댓글").fill("터치 댓글");
   await touchComposer.getByRole("button", { name: "댓글 달기" }).tap();
   check("C13. touch: tap the button, write, saved", await appears(touch.locator(".comment-card", { hasText: "터치 댓글" })));
+  await touch.getByRole("button", { name: /^v1 / }).tap();
+  const touchOld = [touch.locator("#version-history .post-body"), touch.getByRole("region", { name: "v1 댓글", exact: true })];
+  await touchOld[1].waitFor();
+  const [above, below] = await Promise.all(touchOld.map((l) => l.boundingBox()));
+  check("C13. narrow screen: v1 comments under the v1 body", below.y >= above.y + above.height, JSON.stringify([above, below]));
   check("C13. narrow screen does not scroll sideways", await touch.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
   await phone.close();
 

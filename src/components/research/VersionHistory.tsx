@@ -27,6 +27,8 @@ export interface VersionSource<V extends VersionLike> {
   // 본문 표시·비교를 바꾼다(#32 글은 블록 문서). 없으면 Markdown 본문으로 다룬다(자료·문서).
   body?: (v: V) => ReactNode;
   bodyDiff?: (before: V, after: V) => ReactNode;
+  // 목록의 제목 옆 표시(#139 글의 버전별 열린 댓글 수)
+  badge?: (versionId: string) => ReactNode;
 }
 interface VersionLike {
   id: string;
@@ -131,13 +133,20 @@ export function VersionHistoryView<V extends VersionLike>({
   source,
   latestVersionId,
   onRestore,
+  opened,
+  onOpened,
 }: {
   source: VersionSource<V>;
   latestVersionId: string;
   onRestore?: (v: V) => void;
+  // 펼친 버전을 밖에서 정할 때(#139). onOpened가 없으면 이 화면이 스스로 관리한다
+  opened?: string | null;
+  onOpened?: (versionId: string | null) => void;
 }) {
   const list = usePagedList(`${source.key}:${latestVersionId}`, (cursor) => source.list(cursor));
-  const [open, setOpen] = useState<string | null>(null);
+  const [ownOpen, setOwnOpen] = useState<string | null>(null);
+  const open = onOpened ? (opened ?? null) : ownOpen;
+  const setOpen = onOpened ?? setOwnOpen;
   // 비교: 기준(이전)과 대상(이후) 버전 ID. 목록은 최신순이다.
   const [compare, setCompare] = useState<{ before: string; after: string } | null>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -236,6 +245,7 @@ export function VersionHistoryView<V extends VersionLike>({
                 {v.id === latestVersionId && (
                   <span className="ml-2 inline-block rounded-full bg-indigo-50 px-2 py-0.5 align-middle text-xs font-medium text-indigo-700">현재</span>
                 )}
+                {source.badge?.(v.id)}
               </span>
               <span className="shrink-0 text-xs text-stone-500">{formatDateTime(v.createdAt)}</span>
             </button>

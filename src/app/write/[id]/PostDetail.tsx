@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FetchFailure } from "@/lib/api/client";
 import Link from "next/link";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
@@ -17,8 +17,11 @@ import CommentableBody, { type CommentTarget } from "@/components/comments/Comme
 import { cardId } from "@/components/comments/CommentCard";
 import CommentComposer from "@/components/comments/CommentComposer";
 import CommentPanel, { type CommentTab } from "@/components/comments/CommentPanel";
+import OldVersionComments from "@/components/comments/OldVersionComments";
 import { usePostComments } from "@/components/comments/usePostComments";
 import { commentErrorMessage } from "@/lib/comments/api";
+import { strayCards } from "@/lib/comments/draft";
+import { commentsOn, openCount } from "@/lib/comments/marks";
 import type { PostComment } from "@/lib/comments/types";
 import { VersionHistoryView, type VersionSource } from "@/components/research/VersionHistory";
 import PostEditor from "@/components/posts/PostEditor";
@@ -73,32 +76,29 @@ export default function PostDetail({ id }: { id: string }) {
   const comments = usePostComments(id);
   const [target, setTarget] = useState<CommentTarget | null>(null);
   const [activeIds, setActiveIds] = useState<string[]>([]);
-  const [tab, setTab] = useState<CommentTab>("open");
-  const latestBody = useRef<HTMLDivElement>(null);
-  // 댓글 모음에서 초점을 옮길 카드. 목록에 그려진 뒤에 옮긴다
+  // 버전마다 댓글 모음이 따로 있다(#139)
+  const [tabs, setTabs] = useState<Readonly<Record<string, CommentTab>>>({});
+  const setTab = useCallback((versionId: string, tab: CommentTab) => setTabs((prev) => ({ ...prev, [versionId]: tab })), []);
+  // 버전 기록에서 펼친 버전과, 그중 본문을 불러와 댓글이 실제로 보이는 이전 버전
+  const [openVersion, setOpenVersion] = useState<string | null>(null);
+  const [oldShown, setOldShown] = useState<string | null>(null);
+  const latestId = result?.ok ? result.data.latestVersion.id : null;
+  // 저장 응답은 화면의 버전이 바뀐 뒤에 올 수 있어, 그때의 화면을 여기서 읽는다
+  const shownVersions = useRef<(string | null)[]>([]);
+  useEffect(() => {
+    shownVersions.current = [latestId, oldShown];
+  }, [latestId, oldShown]);
+  // 초점을 옮길 카드. 이전 버전이면 그 버전이 펼쳐진 뒤에 한 번 옮긴다
   const [focusCard, setFocusCard] = useState<{ id: string } | null>(null);
+  const focused = useRef<{ id: string } | null>(null);
   useEffect(() => {
-    if (focusCard) document.getElementById(cardId(focusCard.id))?.focus();
-  }, [focusCard]);
+    if (!focusCard || focused.current === focusCard) return;
+    const el = document.getElementById(cardId(focusCard.id));
+    if (!el) return;
+    focused.current = focusCard;
+    el.focus();
+  }, [focusCard, oldShown]);
 
-  // 댓글 위치는 최신 버전 기준이다. 화면의 글과 기준이 다르면 뒤처진 쪽을 한 번 다시 읽는다(편집 중에는 글을 바꾸지 않는다).
-  const shown = result?.ok ? result.data.latestVersion : null;
-  const based = comments.list?.latestVersion ?? null;
-  const synced = useRef("");
-  const reloadComments = comments.reload;
-  useEffect(() => {
-    if (!shown || !based || shown.id === based.id) return;
-    const pair = `${shown.id}:${based.id}`;
-    if (synced.current === pair) return;
-    if (based.number > shown.number) {
-      if (editing) return;
-      synced.current = pair;
-      void reload();
-    } else {
-      synced.current = pair;
-      void reloadComments();
-    }
-  }, [shown, based, editing, reload, reloadComments]);
   // #119 A3: 공개 글 탭(글 제목만)과 구분되게 "· 내 글"
   useDocumentTitle(result?.ok ? `${result.data.latestVersion.title || "(제목 없음)"} · 내 글` : null);
 
@@ -121,23 +121,51 @@ export default function PostDetail({ id }: { id: string }) {
   }
 
   const items = comments.list?.items ?? NO_COMMENTS;
-  function openComments(ids: string[]) {
-    setTab("open");
+  const isShown = (versionId: string) => shownVersions.current.includes(versionId);
+  function openComments(versionId: string, ids: string[], tab: CommentTab = "open") {
+    setTab(versionId, tab);
     setActiveIds(ids);
     setFocusCard({ id: ids[0] });
+    if (!isShown(versionId)) setOpenVersion(versionId);
+  }
+  // 화면에 없는 버전의 댓글에 저장했으면, 사라진 것처럼 보이지 않게 그 버전을 펼쳐 보인다
+  function showSaved(c: PostComment) {
+    if (!isShown(c.anchor.versionId)) openComments(c.anchor.versionId, [c.id], c.state);
   }
   function locate(c: PostComment) {
-    if (editing || c.state !== "open" || c.position.versionId !== v.id || c.position.state === "missing") return undefined;
+    const { versionId } = c.anchor;
+    if (c.state !== "open" || !(versionId === v.id ? !editing : versionId === oldShown)) return undefined;
     return () => {
       setActiveIds([c.id]);
-      latestBody.current?.querySelector<HTMLElement>(`[data-comment-end~="${CSS.escape(c.id)}"]`)?.focus();
+      document.querySelector<HTMLElement>(`[data-version="${CSS.escape(versionId)}"] [data-comment-end~="${CSS.escape(c.id)}"]`)?.focus();
     };
   }
   // 목록을 받은 뒤에만 새 댓글을 단다. 작성 중에는 다른 글자를 골라도 대상을 바꾸지 않는다
   const start = comments.list && !p.archived && !target ? setTarget : undefined;
   const commentable = (version: PostVersion) => (
-    <CommentableBody content={version.content} versionId={version.id} comments={items} activeIds={activeIds} onOpen={openComments} onStart={start} />
+    <CommentableBody
+      content={version.content}
+      versionId={version.id}
+      comments={items}
+      activeIds={activeIds}
+      onOpen={(ids) => openComments(version.id, ids)}
+      onStart={start}
+    />
   );
+  // 쓰던 입력이 있으면 마지막 댓글이 다른 곳에서 삭제돼도 모음을 닫지 않는다
+  const hasCards = (versionId: string) => commentsOn(items, versionId).length > 0 || Object.values(comments.drafts).some((d) => d.base.anchor.versionId === versionId);
+  const panelProps = (versionId: string) => ({
+    items,
+    versionId,
+    store: comments,
+    tab: tabs[versionId] ?? "open",
+    onTab: (tab: CommentTab) => setTab(versionId, tab),
+    activeIds,
+    readOnly: p.archived,
+    onLocate: locate,
+    onSaved: showSaved,
+  });
+  const stray = strayCards(items, comments.drafts, oldShown ? [v.id, oldShown] : [v.id]);
 
   const source: VersionSource<PostVersion> = {
     key: `post:${p.id}`,
@@ -146,13 +174,31 @@ export default function PostDetail({ id }: { id: string }) {
     meta: versionMeta,
     metaDiff: (before, after) => <PostMetaDiff before={before} after={after} />,
     ownImages: true,
-    body: commentable,
+    body: (version) =>
+      version.id === v.id ? (
+        commentable(version)
+      ) : (
+        <OldVersionComments
+          versionId={version.id}
+          onShow={setOldShown}
+          panel={hasCards(version.id) ? <CommentPanel {...panelProps(version.id)} oldNumber={version.number} /> : null}
+        >
+          {commentable(version)}
+        </OldVersionComments>
+      ),
+    badge: (versionId) => {
+      const count = openCount(items, versionId);
+      return count > 0 && <span className="ml-2 inline-block rounded-full bg-amber-50 px-2 py-0.5 align-middle text-xs font-medium text-amber-800">열린 댓글 {count}</span>;
+    },
     bodyDiff: (before, after) => <BodyDiff before={textOf(before).content} after={textOf(after).content} beforeTitle={before.title} afterTitle={after.title} />,
   };
 
-  // 쓰던 입력이 있으면 마지막 댓글이 다른 곳에서 삭제돼도 모음을 닫지 않는다
-  const hasPanel = items.length > 0 || Object.keys(comments.drafts).length > 0;
-  const sideBySide = hasPanel && !editing;
+  const hasPanel = hasCards(v.id) || stray.length > 0;
+  // 펼친 이전 버전에 댓글이 있으면 버전 기록이 페이지 폭을 모두 쓴다
+  const wideHistory = !editing && oldShown !== null && hasCards(oldShown);
+  const sideBySide = !editing && (hasPanel || wideHistory);
+  const sideColumn = `lg:col-start-2 lg:row-start-1 ${wideHistory ? "lg:row-span-3" : "lg:row-span-4"}`;
+  const newer = comments.list && comments.list.latestVersion.number > v.number ? comments.list.latestVersion : null;
   return (
     // 댓글이 있으면 넓은 화면에서 댓글 모음을 본문 오른쪽에 붙여 둔다(편집 중에는 아래로 내린다)
     <article
@@ -180,6 +226,15 @@ export default function PostDetail({ id }: { id: string }) {
         <p className="text-xs text-stone-500">
           v{v.number} · 수정 {formatDateTime(p.updatedAt)}
         </p>
+        {/* 읽거나 쓰던 버전을 말없이 바꾸지 않는다(#139) */}
+        {newer && !editing && (
+          <Notice tone="info">
+            새 버전이 저장되었습니다.{" "}
+            <button type="button" onClick={() => void reload()} className="font-medium text-indigo-600 hover:text-indigo-800">
+              v{newer.number} 보기
+            </button>
+          </Notice>
+        )}
         {!p.archived && !editing && (
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
             <button onClick={() => void openEditor()} disabled={opening} className="text-sm font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50">
@@ -224,25 +279,32 @@ export default function PostDetail({ id }: { id: string }) {
               ))}
             </div>
           )}
-          <div ref={latestBody}>{commentable(v)}</div>
+          {commentable(v)}
         </section>
       )}
 
       {(hasPanel || comments.failure) && (
-        <aside className={sideBySide ? "lg:col-start-2 lg:row-span-4 lg:row-start-1" : undefined}>
+        <aside className={sideBySide ? sideColumn : undefined}>
           <div className={sideBySide ? "space-y-3 lg:sticky lg:top-[calc(var(--site-header-height,4.5rem)+1rem)] lg:max-h-[calc(100vh-var(--site-header-height,4.5rem)-2rem)] lg:overflow-y-auto lg:p-1" : "space-y-3"}>
             {comments.failure && <ErrorNotice failure={comments.failure} prefix="댓글을 불러오지 못했습니다." describe={commentErrorMessage} />}
-            {hasPanel && <CommentPanel items={items} store={comments} tab={tab} onTab={setTab} activeIds={activeIds} readOnly={p.archived} onLocate={locate} />}
+            {hasPanel && <CommentPanel {...panelProps(v.id)} stray={stray} />}
           </div>
         </aside>
       )}
 
+      {/* 최신 버전에 댓글이 없어도 본문이 오른쪽 자리까지 넓어지지 않게 한다 */}
+      {wideHistory && !hasPanel && !comments.failure && <div className={`hidden lg:block ${sideColumn}`} />}
+
       <PublishPanel post={p} onChanged={reload} />
-      <VersionHistoryView
-        source={source}
-        latestVersionId={v.id}
-        onRestore={!p.archived && !editing ? (old) => void openEditor(textOf(old)) : undefined}
-      />
+      <div className={wideHistory ? "lg:col-span-2" : undefined}>
+        <VersionHistoryView
+          source={source}
+          latestVersionId={v.id}
+          onRestore={!p.archived && !editing ? (old) => void openEditor(textOf(old)) : undefined}
+          opened={openVersion}
+          onOpened={setOpenVersion}
+        />
+      </div>
       {target && (
         <CommentComposer
           key={`${target.versionId}:${target.start.blockId}:${target.start.offset}:${target.end.blockId}:${target.end.offset}`}
@@ -253,7 +315,7 @@ export default function PostDetail({ id }: { id: string }) {
           onCreated={(c) => {
             setTarget(null);
             comments.put(c);
-            openComments([c.id]);
+            openComments(c.anchor.versionId, [c.id]);
           }}
         />
       )}

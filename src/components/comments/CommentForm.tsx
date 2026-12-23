@@ -12,6 +12,7 @@ export default function CommentForm({
   original = initial,
   busy,
   blocked = false,
+  takeFocus,
   onChange,
   onSubmit,
   onCancel,
@@ -24,16 +25,20 @@ export default function CommentForm({
   busy: boolean;
   // 입력과 상관없이 저장할 수 없는 상태(선택 범위가 상한을 넘음 등)
   blocked?: boolean;
+  // 그려질 때 초점을 받을지. 없으면 받는다
+  takeFocus?: () => boolean;
   onChange?: (body: string) => void;
   onSubmit: (body: string) => void;
   onCancel: () => void;
 }) {
   const [body, setBody] = useState(initial);
   const box = useRef<HTMLTextAreaElement>(null);
+  const wantsFocus = useRef(takeFocus);
   useEffect(() => {
     const el = box.current;
-    el?.focus();
-    el?.setSelectionRange(el.value.length, el.value.length);
+    if (!el || wantsFocus.current?.() === false) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
   }, []);
   const length = codePointLength(body.trim());
   const over = length > COMMENT_LIMITS.body;
