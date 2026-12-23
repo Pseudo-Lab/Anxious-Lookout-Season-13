@@ -99,6 +99,19 @@ export default function PostDetail({ id }: { id: string }) {
     el.focus();
   }, [focusCard, oldShown]);
 
+  // 화면의 글이 다른 버전으로 바뀌면(v2 보기, 직접 저장, 발행 등) 그 사이 다른 곳에서 바뀐 댓글도 다시 읽는다(#139).
+  // 처음에는 댓글을 글보다 먼저 읽어 기준 버전이 뒤처졌을 때만 읽는다.
+  const shownNumber = result?.ok ? result.data.latestVersion.number : 0;
+  const basedNumber = comments.list?.latestVersion.number ?? null;
+  const syncedId = useRef<string | null>(null);
+  const reloadComments = comments.reload;
+  useEffect(() => {
+    if (!latestId || syncedId.current === latestId) return;
+    if (syncedId.current === null && basedNumber === null) return;
+    const changed = syncedId.current !== null || shownNumber > basedNumber!;
+    syncedId.current = latestId;
+    if (changed) void reloadComments();
+  }, [latestId, shownNumber, basedNumber, reloadComments]);
   // #119 A3: 공개 글 탭(글 제목만)과 구분되게 "· 내 글"
   useDocumentTitle(result?.ok ? `${result.data.latestVersion.title || "(제목 없음)"} · 내 글` : null);
 

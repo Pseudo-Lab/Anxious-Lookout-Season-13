@@ -394,7 +394,25 @@ try {
   // 작성 창이 화면 아래를 덮으므로 키보드로 누른다. 이 응답으로 화면이 v2를 알게 된다
   await cardOf(c2).getByRole("button", { name: "해결", exact: true }).press("Enter");
   const toV2 = main.getByRole("button", { name: "v2 보기" });
+  const openOnV1 = async () => (await listed(post.id)).filter((c) => c.state === "open" && c.anchor.versionId === v1.id).length;
+  const counted = (n) => until(async () => (await v1Row.innerText()).includes(`열린 댓글 ${n}`));
   check("C8. a new version is announced, the one being read stays", (await appears(toV2)) && (await body.innerText()).includes("셋째 문단은") && (await card("표 댓글").count()) === 1);
+  // 그 사이 다른 탭: v1 댓글에 답글·해결, v2에 새 댓글. 넘어갈 때 다시 읽는 응답은 답글을 저장한 뒤에 오게 붙잡는다
+  const away = (await listed(post.id)).find((c) => c.body === "유실 댓글");
+  await api.send("POST", `/research/posts/${post.id}/comments/${away.id}/replies`, { body: "다른 탭의 v1 답글" });
+  await elsewhere(away, "POST", "/resolve");
+  await api.send("POST", `/research/posts/${post.id}/comments`, { versionId: post.latestVersion.id, start: { blockId: P2.id, offset: 0 }, end: { blockId: P2.id, offset: 2 }, quote: "둘째", body: "다른 탭의 v2 댓글" });
+  let reads = 0;
+  let releaseRead;
+  const heldRead = new Promise((r) => (releaseRead = r));
+  const holdRead = async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    reads++;
+    const response = await r.fetch();
+    await heldRead;
+    await r.fulfill({ response });
+  };
+  await page.route("**/comments", holdRead);
   await toV2.press("Enter");
   check("C8. v2 has no v1 comments in the body", (await appears(body.getByText("앞에 넣은 문단."))) && (await body.locator("mark, .comment-button").count()) === 0);
   check("C8. v2 lists only the card being written in, with its version", (await panel.locator(".comment-card").count()) === 1 && (await first.getByText("v1", { exact: true }).count()) === 1 && (await panel.getByRole("button", { name: "열림 0" }).count()) === 1, await panel.innerText().catch(() => "no panel"));
@@ -403,12 +421,22 @@ try {
   const focusedCard = (c) => until(() => page.evaluate((id) => document.activeElement?.id === `comment-${id}`, c.id));
   check("C8. the reply is saved on the v1 comment and shown there", (await focusedCard(c1)) && (await appears(card("v1에 쓰던 답글", oldPanel))) && (await repliesOf("v1에 쓰던 답글")) === 1);
   check("C8. nothing of v1 is left beside v2", await gone(panel));
+  check("C8. the list is being read again", await until(async () => reads === 1), `${reads} reads`);
+  releaseRead();
+  const onV2 = card("다른 탭의 v2 댓글");
+  check("C8. comments written on v2 elsewhere appear without a page reload", (await appears(onV2)) && (await appears(body.locator("mark"))));
+  check("C8. v1 changes made elsewhere are read too, own reply kept", (await counted(await openOnV1())) && (await gone(card("유실 댓글", oldPanel))) && (await appears(card("v1에 쓰던 답글", oldPanel))), await v1Row.innerText());
+  await oldPanel.getByRole("button", { name: /^해결됨/ }).click();
+  check("C8. the comment resolved elsewhere has its reply", await appears(card("유실 댓글", oldPanel).getByText("다른 탭의 v1 답글")));
+  await oldPanel.getByRole("button", { name: /^열림/ }).click();
+  await page.unroute("**/comments", holdRead);
+  check("C8. the new comment being written is still there", (await composer.getByLabel("댓글").inputValue()) === "v1에 쓰던 댓글");
+  await onV2.getByRole("button", { name: "삭제", exact: true }).press("Enter");
+  await gone(panel);
   const late = await write(post.id, "v1에 쓰던 댓글", oldPanel);
   check("C8. the comment is saved on v1", late.anchor.versionId === v1.id && late.anchor.quote === "셋째 문단은 나중에 고친다." && (await focusedCard(late)) && (await panel.count()) === 0, JSON.stringify(late.anchor));
 
   await open();
-  const openOnV1 = async () => (await listed(post.id)).filter((c) => c.state === "open" && c.anchor.versionId === v1.id).length;
-  const counted = (n) => until(async () => (await v1Row.innerText()).includes(`열린 댓글 ${n}`));
   const n = await openOnV1();
   check("C8. v2 after reload: no comments, v1 row shows its open count", (await counted(n)) && (await panel.count()) === 0 && (await body.locator("mark").count()) === 0 && (await main.getByRole("button", { name: /^v2 / }).getByText("열린 댓글").count()) === 0, await v1Row.innerText());
   await v1Row.click();

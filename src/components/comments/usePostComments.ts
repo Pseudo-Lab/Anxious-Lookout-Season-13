@@ -1,15 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listComments } from "@/lib/comments/api";
 import type { CommentDraft, CommentDrafts } from "@/lib/comments/draft";
+import { createReread, putComment } from "@/lib/comments/list";
 import type { PostComment, PostCommentList } from "@/lib/comments/types";
 import { useLoad } from "@/lib/research/hooks";
 import { useCommentRequests } from "./useCommentRequests";
 
 /** 글 하나의 모든 버전의 댓글(#137). 쓰기 응답은 목록에 바로 반영한다. 버전별로 나누는 것은 화면이 한다(#139). */
 export function usePostComments(postId: string) {
-  const { result, refreshFailure, reload, setResult } = useLoad(`post-comments:${postId}`, () => listComments(postId));
+  const { result, refreshFailure, reloadResult, setResult } = useLoad(`post-comments:${postId}`, () => listComments(postId));
+  const reload = useMemo(() => createReread(reloadResult), [reloadResult]);
   // 요청 둘이 겹쳐 끝나도 앞 결과를 잃지 않게 마지막 목록을 기억한다
   const list = useRef<PostCommentList | null>(null);
   useEffect(() => {
@@ -25,15 +27,7 @@ export function usePostComments(postId: string) {
     },
     [setResult]
   );
-  const put = useCallback(
-    (comment: PostComment) =>
-      update(({ latestVersion, items }) => ({
-        // 그 사이 새 버전이 저장됐으면 화면이 알 수 있게 한다
-        latestVersion: comment.position.versionNumber > latestVersion.number ? { id: comment.position.versionId, number: comment.position.versionNumber } : latestVersion,
-        items: items.some((c) => c.id === comment.id) ? items.map((c) => (c.id === comment.id ? comment : c)) : [...items, comment],
-      })),
-    [update]
-  );
+  const put = useCallback((comment: PostComment) => update((prev) => putComment(prev, comment)), [update]);
   const remove = useCallback((id: string) => update((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== id) })), [update]);
 
   const requests = useCommentRequests();
