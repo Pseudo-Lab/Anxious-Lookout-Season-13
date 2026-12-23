@@ -22,6 +22,7 @@ export default function CommentComposer({
   postId: string;
   target: CommentTarget;
   store: CommentStore;
+  // 저장한 뒤. 목록에는 이미 반영했다
   onCreated: (comment: PostComment) => void;
   onClose: () => void;
 }) {
@@ -31,8 +32,11 @@ export default function CommentComposer({
   async function save(body: string) {
     const { versionId, start, end, quote } = target;
     const input = { versionId, start, end, quote, body };
+    const mark = store.readMark();
     const res = await store.send(SCOPE, `post-comment:create:${postId}:${JSON.stringify(input)}`, (ctx) => createComment(postId, input, ctx));
-    if (res?.ok) onCreated(res.data);
+    if (!res?.ok) return;
+    store.add(res.data, mark);
+    onCreated(res.data);
   }
   return (
     <section aria-label="새 댓글" className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-2xl space-y-3 rounded-t-xl bg-white p-4 shadow-2xl ring-1 ring-stone-300">

@@ -88,7 +88,7 @@ export default function PostDetail({ id }: { id: string }) {
   useEffect(() => {
     shownVersions.current = [latestId, oldShown];
   }, [latestId, oldShown]);
-  // 초점을 옮길 카드. 이전 버전이면 그 버전이 펼쳐진 뒤에 한 번 옮긴다
+  // 초점을 옮길 카드. 이전 버전을 펼치거나 목록을 다시 읽는 중이면 카드가 그려진 뒤에 한 번 옮긴다
   const [focusCard, setFocusCard] = useState<{ id: string } | null>(null);
   const focused = useRef<{ id: string } | null>(null);
   useEffect(() => {
@@ -97,7 +97,7 @@ export default function PostDetail({ id }: { id: string }) {
     if (!el) return;
     focused.current = focusCard;
     el.focus();
-  }, [focusCard, oldShown]);
+  }, [focusCard, oldShown, comments.list]);
 
   // 화면의 글이 다른 버전으로 바뀌면(v2 보기, 직접 저장, 발행 등) 그 사이 다른 곳에서 바뀐 댓글도 다시 읽는다(#139).
   // 처음에는 댓글을 글보다 먼저 읽어 기준 버전이 뒤처졌을 때만 읽는다.
@@ -327,7 +327,6 @@ export default function PostDetail({ id }: { id: string }) {
           onClose={() => setTarget(null)}
           onCreated={(c) => {
             setTarget(null);
-            comments.put(c);
             openComments(c.anchor.versionId, [c.id]);
           }}
         />

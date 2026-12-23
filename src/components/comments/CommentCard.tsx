@@ -36,7 +36,7 @@ export default function CommentCard({
   onLocate?: () => void;
   // 다른 버전의 목록에 섞여 보일 때 어느 버전의 댓글인지 알린다(#139)
   showVersion?: boolean;
-  // 입력을 저장한 뒤. 저장하는 사이 이 카드가 사라졌어도 부른다
+  // 입력을 저장한 뒤. 저장하는 사이 이 카드가 화면에서 빠졌어도 부르고, 댓글이 삭제됐으면 부르지 않는다
   onSaved: (comment: PostComment) => void;
 }) {
   const { busy, failure } = store.requestOf(c.id);
@@ -72,8 +72,7 @@ export default function CommentCard({
       base,
       (ctx) => (kind === "body" ? editComment(base, text, ctx) : kind === "reply" ? addReply(base, text, ctx) : editReply(base, replyId, text, ctx)),
       (saved) => {
-        store.put(saved);
-        onSaved(saved);
+        if (store.put(saved)) onSaved(saved);
       }
     );
   }

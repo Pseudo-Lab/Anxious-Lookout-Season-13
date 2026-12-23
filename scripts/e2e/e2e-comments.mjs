@@ -491,6 +491,60 @@ try {
   const onOld = await write(post.id, "이전 버전 댓글", oldPanel);
   check("C8. commenting on the old version: only there", onOld.anchor.versionId === v1.id && onOld.anchor.quote === "목록 항목" && (await counted(n + 1)) && (await panel.count()) === 0, JSON.stringify(onOld.anchor));
 
+  // C8b. 쓰기 응답이 오는 사이 다른 탭에서 그 댓글을 삭제하면, 늦은 응답이 댓글을 되살리지 않는다
+  const holdAnswer = (pattern) => {
+    let free;
+    const answered = new Promise((r) => (free = r));
+    const handler = async (r) => {
+      if (r.request().method() !== "POST") return r.continue();
+      const response = await r.fetch();
+      await answered;
+      await r.fulfill({ response });
+    };
+    return { hold: () => page.route(pattern, handler), free, stop: () => page.unroute(pattern, handler) };
+  };
+  const slowReply = holdAnswer("**/replies");
+  await slowReply.hold();
+  const lateCard = oldPanel.locator(`#comment-${late.id}`);
+  await lateCard.getByRole("button", { name: "답글", exact: true }).click();
+  await lateCard.getByRole("textbox", { name: "답글", exact: true }).fill("늦은 답글");
+  await lateCard.getByRole("button", { name: "답글 달기" }).click();
+  await until(async () => (await stored(late)).replies.length === 1);
+  await elsewhere(late, "DELETE", "");
+  await elsewhere(onOld, "POST", "/resolve");
+  await oldPanel.locator(`#comment-${onOld.id}`).getByRole("button", { name: "해결", exact: true }).click();
+  check("C8b. the deletion is seen while the reply is on its way", (await appears(lateCard.getByText("삭제된 댓글입니다."))) && (await counted(await openOnV1())));
+  slowReply.free();
+  await gone(lateCard);
+  await page.waitForTimeout(500);
+  check("C8b. the late reply does not bring the deleted comment back", (await lateCard.count()) === 0 && (await old.locator(`mark[data-comments~="${late.id}"]`).count()) === 0 && (await counted(await openOnV1())), await v1Row.innerText());
+  await slowReply.stop();
+
+  const slowNew = holdAnswer("**/comments");
+  await slowNew.hold();
+  await leaf(LIST.items[0].blocks[0].id, old).selectText();
+  await pick.click();
+  await composer.getByLabel("댓글").fill("늦은 새 댓글");
+  await composer.getByRole("button", { name: "댓글 달기" }).click();
+  const made = async () => (await listed(post.id)).find((c) => c.body === "늦은 새 댓글");
+  await until(made);
+  await elsewhere(await made(), "DELETE", "");
+  // 다른 카드의 409로 목록을 다시 읽는다(그 목록에는 방금 만든 댓글이 없다)
+  await api.send("POST", `/research/posts/${post.id}/comments/${table.id}/replies`, { body: "버전을 올리는 답글" });
+  await oldPanel.locator(`#comment-${table.id}`).getByRole("button", { name: "해결", exact: true }).press("Enter");
+  await card("표 댓글", oldPanel).getByText("버전을 올리는 답글").waitFor();
+  await page.evaluate((text) => {
+    window.__ghosts = 0;
+    window.__watch = new MutationObserver(() => (window.__ghosts += [...document.querySelectorAll(".comment-card")].filter((e) => e.textContent.includes(text)).length));
+    window.__watch.observe(document.body, { childList: true, subtree: true });
+  }, "늦은 새 댓글");
+  slowNew.free();
+  await gone(composer);
+  await page.waitForTimeout(500);
+  const ghosts = await page.evaluate(() => (window.__watch.disconnect(), window.__ghosts));
+  check("C8b. a new comment deleted before its answer arrives never shows", ghosts === 0 && (await card("늦은 새 댓글", oldPanel).count()) === 0 && (await counted(await openOnV1())), `${ghosts} ghosts, ${await v1Row.innerText()}`);
+  await slowNew.stop();
+
   // C9. 발행 중·발행 취소 뒤에도 달 수 있고 공개 화면·미리보기에는 없다. 댓글은 글 버전을 올리지 않는다
   const before = (await api.get(`/research/posts/${post.id}`)).version;
   await main.getByRole("button", { name: "발행 미리보기" }).click();
