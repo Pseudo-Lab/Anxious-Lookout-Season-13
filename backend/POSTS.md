@@ -259,7 +259,8 @@ Contract: `agent-worktree-comm/api-contracts/issue137-post-comments-v1.md`. Code
 - #139: a comment belongs to `version_id` for good and is not shown on later versions. The owner's list
   returns every version's comments (the screen splits them by `anchor.versionId`), so the limits stay per
   post. `research_post_comments` reads one version (`versionNumber`, default latest); `openVersions` in
-  both agent reads tells which versions still have open comments.
+  both agent reads tells which versions still have open comments. Reading one post's comments takes the
+  owner's graph lock, like every save and comment write, so the post and its comments are from one point in time.
 - Comments and replies are the only research rows deleted for good (DELETE grant on these two
   tables only). `research.idempotency` keeps the comment id instead of the response, so a retry
   returns the comment as it is now, or 404 after deletion. Other operations keep their response.

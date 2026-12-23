@@ -311,7 +311,7 @@ def test_largest_possible_read_fits_the_client(monkeypatch):
     monkeypatch.setattr(post_comments, 'comment_rows', lambda store, post: rows)
     monkeypatch.setattr(post_comments, 'replies_of', lambda store, identities: answers)
     db = SimpleNamespace(execute=lambda query: SimpleNamespace(all=lambda: [(version, 10 ** 6)]))
-    read = post_comments.read_comments(SimpleNamespace(db=db), post_comments.ReadComments(postId=str(version), state='all'))
+    read = post_comments.read_comments(SimpleNamespace(db=db, graph_lock=lambda: None), post_comments.ReadComments(postId=str(version), state='all'))
     assert len(read['items']) == count and len(read['blocks']) == PIECE_LIMIT and read['items'][0]['position']['state'] == 'same'
     # The blocks may grow to the whole document limit; count what this document leaves unused, and one id key per block.
     unused = 1048576 - len(encoded(doc)) + 2000 * 40
@@ -376,7 +376,8 @@ def versions(monkeypatch):
     monkeypatch.setattr(post_comments, 'comment_rows', lambda store, post: rows)
     monkeypatch.setattr(post_comments, 'replies_of', lambda store, identities: {identity: [] for identity in identities})
     def read(**arguments):
-        return post_comments.read_comments(SimpleNamespace(db=SimpleNamespace(execute=execute)), post_comments.ReadComments(postId=node(), **arguments))
+        store = SimpleNamespace(db=SimpleNamespace(execute=execute), graph_lock=lambda: None)
+        return post_comments.read_comments(store, post_comments.ReadComments(postId=node(), **arguments))
     return SimpleNamespace(read=read, ids=ids, target=target)
 
 
@@ -398,6 +399,23 @@ def test_agent_reads_an_older_version_against_the_latest_text(versions):
     assert list(read['blocks']) == [versions.target] and read['post']['version'] == 7
     assert [value['body'] for value in versions.read(versionNumber=1, state='all')['items']] == ['v1 열림', 'v1 해결됨']
     assert [value['body'] for value in versions.read(versionNumber=2, state='all')['items']] == ['v2 열림']
+
+
+def test_reads_take_the_owner_lock_before_the_post(monkeypatch):
+    """#139 r1: a save between reading the post and its comments mixed two versions."""
+    from app import post_comments
+    steps = []
+    def owned(*_):
+        steps.append('post')
+        raise LookupError
+    monkeypatch.setattr(post_comments, 'ready', lambda store: None)
+    monkeypatch.setattr(post_comments.posts, 'owned', owned)
+    store = SimpleNamespace(graph_lock=lambda: steps.append('lock'))
+    for read in (lambda: post_comments.listing(store, node()),
+                 lambda: post_comments.read_comments(store, post_comments.ReadComments(postId=node()))):
+        steps.clear()
+        with pytest.raises(LookupError): read()
+        assert steps == ['lock', 'post']
 
 
 def test_unknown_or_invalid_version_number(versions):

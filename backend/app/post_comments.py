@@ -268,6 +268,7 @@ def reopen(store, post_id, identity, body):
 
 def listing(store, post_id):
     ready(store)
+    store.graph_lock()  # one point in time, see read_comments
     post = posts.owned(store, post_id)
     head = posts.head(store, post)
     return {'latestVersion': {'id': str(head.id), 'number': head.number}, 'items': values(store, post, comment_rows(store, post), head)}
@@ -316,10 +317,15 @@ def commented_posts(store, body):
 
 def read_comments(store, body):
     """The comments made on one version, with what a patch save of the latest version needs: the post's
-    metadata, each comment's place there and the blocks at those places."""
+    metadata, each comment's place there and the blocks at those places.
+
+    Every save and every comment write takes the owner's graph lock, so under it the post, its latest
+    version, the comments and their replies are from one point in time. Without it a version saved between
+    these reads made a comment on another version look like one on the latest (#139 r1)."""
     from collections import Counter
     from .post_blocks import nodes
     ready(store)
+    store.graph_lock()
     post = posts.owned(store, body.postId)
     head = posts.head(store, post)
     made_on = (head.id, head.number)

@@ -355,9 +355,73 @@ def test_comments_stay_on_the_version_they_were_made_on(pat_client, admin):
     assert listed() == [(2, 1, [(2, 1), (1, 2)])]
     assert call(client, token, 'research_post_comments', {'postId': post['id'], 'versionNumber': 3}).status_code == 404
     assert call(client, token, 'research_post_comments', {'postId': post['id'], 'versionNumber': 0}).status_code == 422
-    with admin.connect() as db:
-        targets = db.execute(text("SELECT summary->'target'->>'versionId' FROM research.pat_audit WHERE operation='research_post_comments'")).scalars().all()
-    assert {post['latestVersion']['id'], latest['latestVersion']['id']} <= set(targets)
+    # The audit row of one read of v1, made while v2 is the latest, names v1.
+    audited = text("SELECT id::text,summary->'target'->>'versionId' FROM research.pat_audit WHERE operation='research_post_comments' AND status='succeeded'")
+    with admin.connect() as db: before = dict(db.execute(audited).all())
+    assert read(versionNumber=1)['latestVersion']['number'] == 2
+    with admin.connect() as db: after = dict(db.execute(audited).all())
+    assert [target for identity, target in after.items() if identity not in before] == [post['latestVersion']['id']]
+
+
+@needs_comments
+@pytest.mark.parametrize('reader', ['default', 'explicit', 'human'])
+@pytest.mark.parametrize('late', [1, 2])
+def test_a_save_during_a_read_does_not_mix_versions(pat_client, admin, reader, late):
+    """#139 r1: pause a read right after it loaded the latest version; v2 and a comment on v1 or v2 are saved meanwhile."""
+    import threading
+    import time
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    client = pat_client
+    _, auth = identity(client, admin)
+    token = issue(client, auth)['token']
+    post = saved_post(client, auth, paragraph('읽는 중에 바뀌는 글입니다.'))
+    first = comment(client, auth, post, '읽는 중')
+    draft = make_draft(client, auth, post, content=post['latestVersion']['content'], title='v2')
+    paused, resume = threading.Event(), threading.Event()
+
+    def pause(connection, cursor, statement, parameters, context, many):
+        if paused.is_set() or 'FROM research.post_versions' not in statement or 'post_versions.payload' not in statement: return
+        paused.set()
+        resume.wait(10)
+
+    def read():
+        if reader == 'human': return client.get(path(post))
+        return call(client, token, 'research_post_comments', {'postId': post['id'], **({'versionNumber': 2} if reader == 'explicit' else {})})
+
+    def save():
+        latest = commit(client, auth, draft, expectedVersion=1)
+        return comment(client, auth, post if late == 1 else latest, '바뀌는 글')
+
+    def blocked():
+        with admin.connect() as db:
+            return db.execute(text("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted")).scalar_one() > 0
+
+    event.listen(Engine, 'after_cursor_execute', pause)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                reading = pool.submit(read)
+                assert paused.wait(5)
+                saving = pool.submit(save)
+                end = time.monotonic() + 5
+                while not saving.done() and not blocked():
+                    assert time.monotonic() < end, 'the save neither finished nor waits for the read'
+                    time.sleep(0.02)
+            finally: resume.set()
+            result, added = reading.result(15), saving.result(15)
+    finally: event.remove(Engine, 'after_cursor_execute', pause)
+    if reader == 'explicit':
+        assert result.status_code == 404, result.text  # v2 did not exist when this read began
+    else:
+        value = result.json()
+        assert result.status_code == 200 and value['latestVersion']['number'] == 1, result.text
+        assert [item['id'] for item in value['items']] == [first['id']]
+        if reader == 'default': assert [(entry['number'], entry['openComments']) for entry in value['openVersions']] == [(1, 1)]
+    # Read again: v2 is the latest and the added comment is on its own version only.
+    value = call(client, token, 'research_post_comments', {'postId': post['id']}).json()
+    assert value['latestVersion']['number'] == 2 and [item['id'] for item in value['items']] == ([added['id']] if late == 2 else [])
+    assert [item['id'] for item in client.get(path(post)).json()['items']] == [first['id'], added['id']]
 
 
 @needs_comments
