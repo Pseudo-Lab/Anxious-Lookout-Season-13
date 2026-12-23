@@ -9,6 +9,8 @@
 | before #137 | `0011`, `0012`. **Not ready on `0013`** |
 | #137 | `0011`, `0012`, `0013`. Before 0013 only the comment API answers 503 |
 
+Use an image with #139 (comments per version) or later, so comments open with that behavior from the start.
+
 `$K` is `k3s kubectl -n m2-hosting`; `$W` is a private 0700 directory of this run.
 
 1. **Read only:** the marker (`SELECT version_num FROM research.alembic_version`) is `0012_remove_chatbot`. Anything else stops the run. Record the current api and web image references.

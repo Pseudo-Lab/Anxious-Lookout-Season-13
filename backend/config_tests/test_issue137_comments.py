@@ -330,13 +330,82 @@ def test_commented_posts_is_one_statement(monkeypatch):
     from app import post_comments
     monkeypatch.setattr(post_comments, 'ready', lambda store: None)
     now, statements = datetime(2026, 12, 22, tzinfo=timezone.utc), []
-    rows = [SimpleNamespace(id=uuid.uuid4(), updated_at=now, version=4, head=uuid.uuid4(), number=2, title='글', total=3, latest=now) for _ in range(3)]
+    rows = [SimpleNamespace(id=uuid.uuid4(), updated_at=now, version=4, head=uuid.uuid4(), number=2, title='글', latest=now,
+                            versions=[{'id': node(), 'number': number, 'openComments': count} for number, count in opened])
+            for opened in ([(2, 3), (1, 4)], [(1, 5)], [(2, 1)])]
     db = SimpleNamespace(execute=lambda statement: statements.append(str(statement.compile(dialect=postgresql.dialect()))) or SimpleNamespace(all=lambda: rows))
     page = post_comments.commented_posts(SimpleNamespace(db=db, owner=uuid.uuid4()), post_comments.CommentedPosts(limit=2))
     assert len(statements) == 1 and 'count(*)' in statements[0] and 'JOIN research.post_versions' in statements[0]
+    assert 'GROUP BY research.post_comments.post_id, research.post_comments.version_id' in statements[0]
+    assert "jsonb_build_object('id', " in statements[0] and '.number DESC)' in statements[0]
     assert [item['id'] for item in page['items']] == [str(row.id) for row in rows[:2]] and page['nextCursor']
     assert page['items'][0] == {'id': str(rows[0].id), 'title': '글', 'version': 4, 'latestVersion': {'id': str(rows[0].head), 'number': 2},
-                                'openComments': 3, 'lastCommentAt': '2026-12-22T00:00:00Z'}
+                                'openComments': 3, 'openVersions': rows[0].versions, 'lastCommentAt': '2026-12-22T00:00:00Z'}
+    # Open comments left on v1 only: still listed, and told apart from comments on the latest version.
+    assert page['items'][1]['openComments'] == 0 and page['items'][1]['openVersions'] == rows[1].versions
+
+
+# One version at a time (#139) ---------------------------------------------------------
+
+@pytest.fixture
+def versions(monkeypatch):
+    """A post at v3 with comments on v1 (open, resolved) and v2 (open); read(**arguments) is the agent's read."""
+    from datetime import datetime, timezone
+    from sqlalchemy.dialects import postgresql
+    from app import post_comments
+    now, target = datetime(2026, 12, 23, tzinfo=timezone.utc), node()
+    ids = {number: uuid.uuid4() for number in (1, 2, 3)}
+    first = document(paragraph('처음 문장입니다.', target))
+    latest = document(paragraph('처음 문장입니다.', target), paragraph('v3에서 더한 문단'))
+    def row(number, body, resolved=False):
+        return SimpleNamespace(id=uuid.uuid4(), post_id=uuid.uuid4(), version=1, version_id=ids[number], anchor=select(first, 0, '처음'), body=body,
+                               resolved_at=now if resolved else None, resolved_kind='human' if resolved else None, resolved_version_id=None,
+                               created_at=now, updated_at=now)
+    rows = [row(1, 'v1 열림'), row(1, 'v1 해결됨', True), row(2, 'v2 열림')]
+    payload = {'title': 't', 'description': '', 'slug': 's', 'tags': [], 'coverImageId': None, 'documentIds': [], 'content': latest}
+
+    def execute(query):
+        parameters = query.compile(dialect=postgresql.dialect()).params
+        number = parameters.get('number_1')
+        found = [(identity, value) for value, identity in ids.items() if number in (None, value)]
+        return SimpleNamespace(all=lambda: found, one_or_none=lambda: found[0] if found else None)
+
+    monkeypatch.setattr(post_comments, 'ready', lambda store: None)
+    monkeypatch.setattr(post_comments.posts, 'owned', lambda *_: SimpleNamespace(id=uuid.uuid4(), version=7, archived=False))
+    monkeypatch.setattr(post_comments.posts, 'head', lambda *_: SimpleNamespace(id=ids[3], number=3, payload=payload))
+    monkeypatch.setattr(post_comments, 'comment_rows', lambda store, post: rows)
+    monkeypatch.setattr(post_comments, 'replies_of', lambda store, identities: {identity: [] for identity in identities})
+    def read(**arguments):
+        return post_comments.read_comments(SimpleNamespace(db=SimpleNamespace(execute=execute)), post_comments.ReadComments(postId=node(), **arguments))
+    return SimpleNamespace(read=read, ids=ids, target=target)
+
+
+def test_agent_reads_the_latest_version_unless_told(versions):
+    opened = [{'id': str(versions.ids[2]), 'number': 2, 'openComments': 1}, {'id': str(versions.ids[1]), 'number': 1, 'openComments': 1}]
+    for arguments in ({}, {'versionNumber': 3}, {'state': 'all'}):
+        read = versions.read(**arguments)
+        assert read['items'] == [] and read['blocks'] == {} and read['openVersions'] == opened
+        assert read['anchorVersion'] == read['latestVersion'] == {'id': str(versions.ids[3]), 'number': 3}
+
+
+def test_agent_reads_an_older_version_against_the_latest_text(versions):
+    read = versions.read(versionNumber=1)
+    item, = read['items']
+    assert item['body'] == 'v1 열림' and item['anchor']['versionNumber'] == 1
+    assert read['anchorVersion'] == {'id': str(versions.ids[1]), 'number': 1} and read['latestVersion']['number'] == 3
+    # What a fix needs is about the latest version: the place, the blocks and post.version.
+    assert item['position'] == {**item['position'], 'state': 'same', 'versionNumber': 3, 'blockIds': [versions.target]}
+    assert list(read['blocks']) == [versions.target] and read['post']['version'] == 7
+    assert [value['body'] for value in versions.read(versionNumber=1, state='all')['items']] == ['v1 열림', 'v1 해결됨']
+    assert [value['body'] for value in versions.read(versionNumber=2, state='all')['items']] == ['v2 열림']
+
+
+def test_unknown_or_invalid_version_number(versions):
+    from pydantic import ValidationError
+    with pytest.raises(ResearchError) as error: versions.read(versionNumber=4)
+    assert (error.value.code, error.value.status) == ('not_found', 404)
+    for value in (0, -1, 2 ** 31, '1', 1.5, True):
+        with pytest.raises(ValidationError): versions.read(versionNumber=value)
 
 
 # Idempotency without comment text -------------------------------------------------
@@ -419,6 +488,8 @@ def test_audit_receipt_has_no_comment_text():
     assert safe['target'] == {'type': 'post_comment', 'id': value['id'], 'version': 3} and 'SECRET' not in json.dumps(safe)
     read = receipt('research_post_comments', {'items': [value], 'latestVersion': {'id': node(), 'number': 1}}, {'postId': node()}, node())
     assert read['count'] == 1 and 'SECRET' not in json.dumps(read)
+    older = {'items': [], 'latestVersion': {'id': node(), 'number': 2}, 'anchorVersion': {'id': node(), 'number': 1}}
+    assert receipt('research_post_comments', older, {'postId': node()}, node())['target']['versionId'] == older['anchorVersion']['id']
     assert without_version_authors(value) == value  # the reply label "agent" is not a version author
     # A retry answers with the comment as it is now (here: reopened, reply deleted).
     receipt('research_post_comment_resolve', {**value, 'state': 'open', 'resolved': None, 'replies': []}, arguments, node())

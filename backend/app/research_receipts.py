@@ -42,7 +42,8 @@ def receipt(name, result, arguments, request_id, *, code=None):
             else:
                 target[key] = str(uuid.UUID(item))
         value['target'] = target
-        latest = result.get('latestVersion') if isinstance(result, dict) else None
+        # anchorVersion: the version a comment read was about, which may be older than the latest (#139).
+        latest = (result.get('anchorVersion') or result.get('latestVersion')) if isinstance(result, dict) else None
         if isinstance(latest, dict) and isinstance(latest.get('id'), str):
             value['target']['versionId'] = str(uuid.UUID(latest['id']))
         if isinstance(result, dict) and type(result.get('version')) is int and result['version'] > 0:

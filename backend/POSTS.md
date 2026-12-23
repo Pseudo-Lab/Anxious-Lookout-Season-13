@@ -253,8 +253,13 @@ Contract: `agent-worktree-comm/api-contracts/issue137-post-comments-v1.md`. Code
 - Comments live in their own tables and routes. No post, draft, preview, publication or public
   serializer reads them, and no comment write touches the post row or its version.
 - An anchor stores the selected pieces, digests of the text around them and up to 32 code points of
-  nearby text. The position on the latest version is computed on every read, never stored. The quote
+  nearby text. The position on the latest version is computed on every read, never stored; agents use it
+  to apply an older version's comment, screens show `anchor` on its own version only. The quote
   alone is never evidence of its place: `find()` in `post_comment_anchors.py` holds the rule.
+- #139: a comment belongs to `version_id` for good and is not shown on later versions. The owner's list
+  returns every version's comments (the screen splits them by `anchor.versionId`), so the limits stay per
+  post. `research_post_comments` reads one version (`versionNumber`, default latest); `openVersions` in
+  both agent reads tells which versions still have open comments.
 - Comments and replies are the only research rows deleted for good (DELETE grant on these two
   tables only). `research.idempotency` keeps the comment id instead of the response, so a retry
   returns the comment as it is now, or 404 after deletion. Other operations keep their response.

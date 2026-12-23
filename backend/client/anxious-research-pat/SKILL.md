@@ -141,10 +141,19 @@ schema (`pat-client.py ... schema research_post_save`).
 The owner selects part of a saved post and comments on it. Agents read comments,
 reply and resolve; they cannot start, edit, delete or reopen them.
 
-1. `research_commented_posts` lists the posts with open comments. For one post,
-   `research_post_comments` `{"postId":ID}` returns its open comments, `post`
-   (the metadata and `version` that research_post_save needs) and `blocks` (the
-   current block of every id in `position.blockIds`).
+A comment belongs to the post version it was made on and stays there, open or
+resolved. A new version starts without comments.
+
+1. `research_commented_posts` lists the posts with open comments on any version.
+   `openComments` counts the latest version only; `openVersions` lists each version
+   (`number`) that has open ones. For one post, `research_post_comments`
+   `{"postId":ID}` returns the open comments of the latest version. When the user
+   names a version ("the comments on v1"), add `"versionNumber":1`. Comments that
+   were already on an older version when you started: tell the user which versions
+   have them, and handle them only when asked.
+   The result also has `post` (the metadata and `version` that research_post_save
+   needs) and `blocks` (the latest block of every id in `position.blockIds`).
+   These and `position` are about the latest version also when you read an older one.
 2. `position` says where the selected text is on the latest version:
    - `same`: `anchor.quote` is still there, from `start` to `end` (a block id and
      an offset in Unicode code points of that block's text; end is exclusive).
@@ -162,6 +171,11 @@ reply and resolve; they cannot start, edit, delete or reopen them.
    `version` as expectedVersion, `versionId` = the saved version, and an optional
    `reply` saying what changed. Use `research_post_comment_reply` to answer
    without resolving. Resolve only what you actually handled.
+6. Finish the comments you started with. Your own save makes a new version, so those
+   you have not handled yet are now on an older one; they are still your task. Read
+   them again with `versionNumber` = the `anchorVersion.number` of your first read
+   (without it you get the new version's comments, usually none), then fix them on
+   the new latest version, reply and resolve as above.
 
 A 409 with `details.reason` `comment_version` means the owner changed the comment
 after you read it: read `details.current` before deciding again. `comment_state`

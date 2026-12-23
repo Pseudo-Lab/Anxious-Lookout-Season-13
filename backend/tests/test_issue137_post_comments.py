@@ -289,8 +289,10 @@ def test_agent_finds_reads_patches_replies_and_resolves(pat_client, admin):
     assert (value['resolved']['by'], value['resolved']['versionNumber'], value['position']['state']) == ('agent', 2, 'changed')
     shown = client.get(path(post)).text
     assert 'SECRET-TOKEN-NAME' not in shown and credential['credential']['id'] not in shown
-    assert call(client, token, 'research_post_comments', {'postId': post['id']}).json()['items'] == []
-    assert len(call(client, token, 'research_post_comments', {'postId': post['id'], 'state': 'all'}).json()['items']) == 1
+    read = {'postId': post['id'], 'versionNumber': 1}
+    assert call(client, token, 'research_post_comments', read).json()['items'] == []
+    assert len(call(client, token, 'research_post_comments', {**read, 'state': 'all'}).json()['items']) == 1
+    assert call(client, token, 'research_post_comments', {'postId': post['id'], 'state': 'all'}).json()['items'] == []
     assert call(client, token, 'research_commented_posts', {}).json()['items'] == []
     one = path(post, made['id'])
     agent_reply = value['replies'][0]['id']
@@ -307,6 +309,87 @@ def test_agent_finds_reads_patches_replies_and_resolves(pat_client, admin):
     assert SECRET not in json.dumps([dict(row._mapping) for row in audit]) and '고칠 문장' not in json.dumps([row.summary for row in audit], ensure_ascii=False)
     for name in ('research_post_comment_create', 'research_post_comment_delete', 'research_post_comment_reopen'):
         assert call(client, token, name, {}).status_code == 403
+
+
+@needs_comments
+def test_comments_stay_on_the_version_they_were_made_on(pat_client, admin):
+    client = pat_client
+    _, auth = identity(client, admin)
+    token = issue(client, auth)['token']
+    post = saved_post(client, auth, paragraph('첫 버전의 문장입니다.'))
+    first, second = comment(client, auth, post, '첫 버전'), comment(client, auth, post, '문장')
+    send(client, auth, 'POST', path(post, second['id'], 'replies'), {'body': '답글'}, 201)
+    send(client, auth, 'POST', path(post, second['id'], 'resolve'), {'expectedVersion': 2})
+
+    def read(**arguments):
+        result = call(client, token, 'research_post_comments', {'postId': post['id'], **arguments})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    def listed():
+        return [(item['latestVersion']['number'], item['openComments'], [(entry['number'], entry['openComments']) for entry in item['openVersions']])
+                for item in call(client, token, 'research_commented_posts', {}).json()['items']]
+
+    assert listed() == [(1, 1, [(1, 1)])] and [item['id'] for item in read()['items']] == [first['id']]
+    # The same content saved again (a title change) is a new version without comments.
+    latest = commit(client, auth, make_draft(client, auth, post, content=post['latestVersion']['content'], title='제목만 고침'), expectedVersion=1)
+    assert listed() == [(2, 0, [(1, 1)])]
+    default = read(state='all')
+    assert default['items'] == [] and default['anchorVersion'] == default['latestVersion'] == {'id': latest['latestVersion']['id'], 'number': 2}
+    assert default['openVersions'] == [{'id': post['latestVersion']['id'], 'number': 1, 'openComments': 1}]
+    older = read(versionNumber=1, state='all')
+    assert [item['id'] for item in older['items']] == [first['id'], second['id']]
+    assert older['anchorVersion']['number'] == 1 and older['items'][0]['position']['versionNumber'] == 2 and older['blocks']
+    # The owner still gets every version's comments, each on its own version, with replies and state.
+    everything = client.get(path(post)).json()
+    assert [(item['anchor']['versionNumber'], item['state'], len(item['replies'])) for item in everything['items']] == [(1, 'open', 0), (1, 'resolved', 1)]
+    # Writes on v1 after v2: a new comment, a reply, resolve and reopen.
+    late, on_latest = comment(client, auth, post, '버전의', body='늦은 댓글'), comment(client, auth, latest, '첫 버전')
+    send(client, auth, 'POST', path(post, first['id'], 'replies'), {'body': 'v2 뒤의 답글'}, 201)
+    assert listed() == [(2, 1, [(2, 1), (1, 2)])]
+    assert [item['id'] for item in read()['items']] == [on_latest['id']]
+    assert [item['id'] for item in read(versionNumber=1)['items']] == [first['id'], late['id']]
+    send(client, auth, 'POST', path(post, first['id'], 'resolve'), {'expectedVersion': 2})
+    assert listed() == [(2, 1, [(2, 1), (1, 1)])]
+    send(client, auth, 'POST', path(post, first['id'], 'reopen'), {'expectedVersion': 3})
+    assert listed() == [(2, 1, [(2, 1), (1, 2)])]
+    assert call(client, token, 'research_post_comments', {'postId': post['id'], 'versionNumber': 3}).status_code == 404
+    assert call(client, token, 'research_post_comments', {'postId': post['id'], 'versionNumber': 0}).status_code == 422
+    with admin.connect() as db:
+        targets = db.execute(text("SELECT summary->'target'->>'versionId' FROM research.pat_audit WHERE operation='research_post_comments'")).scalars().all()
+    assert {post['latestVersion']['id'], latest['latestVersion']['id']} <= set(targets)
+
+
+@needs_comments
+def test_agent_finishes_the_comments_of_v1_over_several_saves(pat_client, admin):
+    """The agent's own first save leaves the remaining comments on an older version; it handles them all."""
+    client = pat_client
+    _, auth = identity(client, admin)
+    token = issue(client, auth)['token']
+    post = saved_post(client, auth, *[paragraph(str(index) + '번 문장은 고칠 곳입니다.') for index in range(3)])
+    made = [comment(client, auth, post, str(index) + '번 문장', block=index) for index in range(3)]
+    for index, expected in enumerate(made):
+        read = call(client, token, 'research_post_comments', {'postId': post['id'], 'versionNumber': 1}).json()
+        assert [item['id'] for item in read['items']] == [item['id'] for item in made[index:]]
+        assert read['latestVersion']['number'] == index + 1 and read['anchorVersion']['number'] == 1
+        item, meta = read['items'][0], read['post']
+        assert item['id'] == expected['id'] and item['position']['state'] == 'same'
+        target, = item['position']['blockIds']
+        block = {**read['blocks'][target], 'runs': [{'text': str(index) + '번 고친 문장', 'marks': []}]}
+        saved = call(client, token, 'research_post_save', {
+            **{key: meta[key] for key in ('title', 'description', 'slug', 'tags', 'coverImageId', 'documentIds', 'materialIds')},
+            'postId': meta['id'], 'expectedVersion': meta['version'], 'mutationId': node(),
+            'contentInput': {'format': 'post-block-patch', 'operations': [{'op': 'replace', 'id': target, 'block': block}]}})
+        assert saved.status_code == 200, saved.text
+        done = call(client, token, 'research_post_comment_resolve', {'mutationId': node(), 'commentId': item['id'], 'expectedVersion': item['version'],
+                    'versionId': saved.json()['latestVersion']['id'], 'reply': '고쳤습니다'})
+        assert done.status_code == 200, done.text
+        assert (done.json()['anchor']['versionNumber'], done.json()['resolved']['versionNumber']) == (1, index + 2)
+    assert call(client, token, 'research_commented_posts', {}).json()['items'] == []
+    items = client.get(path(post)).json()['items']
+    assert [(item['anchor']['versionNumber'], item['state'], len(item['replies'])) for item in items] == [(1, 'resolved', 1)] * 3
+    texts = [block['runs'][0]['text'] for block in current(client, post)['latestVersion']['content']['blocks']]
+    assert texts == [str(index) + '번 고친 문장' for index in range(3)]
 
 
 @needs_comments
