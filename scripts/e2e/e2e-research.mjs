@@ -1468,9 +1468,15 @@ let docEUrl;
 
 // A. #106 자료 첨부(PDF)와 쪽 참조
 {
+  const actx = await newPage();
+  await login(actx.page);
+  const page = actx.page;
+  const main = page.locator("main");
+  const api = apiClient(page);
   const pdf = (text) => Buffer.from(`%PDF-1.4\n${text}\nstartxref\n9\n%%EOF\n`);
   const file = (name, text, mimeType = "application/pdf") => ({ name, mimeType, buffer: pdf(text) });
   const mat = await api.send("POST", "/research/materials", { title: "첨부 자료", sourceUrl: "https://example.com/att", collectedAt: "2026-12-24T00:00:00Z", contentKind: "summary", content: "앞 문장 끝 문장" });
+  check("A1. setup: material created", mat.status === 201, String(mat.status));
   const matUrl = U(`/research/material/${mat.body.id}/`);
   const list = () => api.get(`/research/materials/${mat.body.id}/attachments`);
   const uploads = async () => (await mockCalls()).filter((c) => c.method === "POST" && c.path === `/research/materials/${mat.body.id}/attachments`);
@@ -1542,7 +1548,8 @@ let docEUrl;
   // 본문 참조(자료): 커서 자리에 넣는다
   const v2 = (await list()).items.find((a) => a.fileName === "논문 1.pdf" && a.version === 2);
   await main.getByRole("button", { name: "내용 수정" }).click();
-  const box = main.getByLabel("내용", { exact: true });
+  // label이 textarea를 감싸 칸의 글까지 label 글자로 세므로, 정확한 이름은 역할로 찾는다.
+  const box = main.getByRole("textbox", { name: "내용", exact: true });
   await box.click();
   await box.evaluate((t) => t.setSelectionRange(5, 5));
   await main.getByRole("button", { name: "첨부파일 쪽 참조 넣기" }).click();
@@ -1651,6 +1658,7 @@ let docEUrl;
   await page.goto(matUrl);
   await main.getByText("보관한 자료입니다.").waitFor();
   check("A13. archived: files can be downloaded and deleted, not uploaded", (await appears(rows.getByRole("link", { name: "a.pdf v1 내려받기" }))) && (await rows.getByRole("button", { name: "a.pdf v1 삭제" }).isVisible()) && (await panel.getByLabel(/^PDF 파일/).count()) === 0);
+  await actx.context.close();
 }
 
 // R10. 다른 사용자: 타인 ID는 404로 숨김
