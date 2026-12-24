@@ -563,6 +563,13 @@ def test_a_search_finds_a_published_post_by_its_public_text_only(client, admin):
         return value['total']
     assert [search(q) for q in ('p.12', '찾을글 p.12 끝', '찾을글', '보통링크')] == [3, 3, 4, 1]
     assert [search(q) for q in ('숨긴이름', attached, '%2D')] == [0, 0, 0]
+    slugs, cursor = [], None
+    for _ in range(3):
+        value = client.get('/api/public/posts', params={'q': 'p.12', 'limit': 1, **({'cursor': cursor} if cursor else {})}).json()
+        slugs += [item['slug'] for item in value['items']]
+        cursor = value['nextCursor']
+        assert value['total'] == 3
+    assert sorted(slugs) == ['post-0', 'post-1', 'post-2'] and cursor is None
 
 
 @needs_attachments
