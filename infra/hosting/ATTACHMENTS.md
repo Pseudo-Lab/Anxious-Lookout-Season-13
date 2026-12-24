@@ -26,7 +26,8 @@ turns them on. B can wait as long as needed.
 6. **0014:** `REVISION=0014_material_attachments API_IMAGE=<new api ref> bash infra/hosting/render-migration.sh | $K apply -f -`;
    wait for Job `research-alembic-0014`. It is one transaction with `lock_timeout` 10 s. A failed Job changed nothing: read its
    log, delete the Job, and run it again after the cause is clear.
-7. **Checks at 0014:** the marker, `/api/health` 200, a material opens; its attachment section says uploads are not available.
+7. **Checks at 0014:** the marker, `/api/health` 200, a material opens and shows **no** attachment
+   section (the web hides it while attachments are off), and the editors have no button for page references.
 
 **After 0014 the earlier images cannot serve the database.** Fix problems with a new 0014-compatible image; never downgrade.
 
@@ -84,20 +85,29 @@ name and the policy. If it fails, stop: `status 403` is the key, region or polic
 Traefik ends a request whose body takes longer than the entrypoint's `readTimeout`. The documented default is 60 s, so a line
 slower than about 2.8 Mbps can never upload 20 MiB, and the screen shows only a lost connection. The API itself allows 300 s.
 
+**First find the entrypoint that serves the API.** In production it is `websecure`: IngressRoute `hosting-root-https-v1` (#7,
+`infra/k3s/PARITY.md` "m2-hosting public routing"). `web` there only redirects to HTTPS and has no `/api` route, so a change of
+`web` would interrupt every service and help nobody. `render.sh` describes another setup (HTTP on `web`); do not go by it.
+
 ```sh
+# Read only. Take the entrypoint of the route whose match has PathPrefix(`/api/`) without a leading "!".
+$K get ingressroutes.traefik.io -o custom-columns='NAME:.metadata.name,ENTRYPOINTS:.spec.entryPoints,MATCH:.spec.routes[*].match'
+# Read only. The current limits.
 /usr/local/bin/k3s kubectl -n kube-system get deployment traefik -o jsonpath='{.spec.template.spec.containers[0].args}'
 /usr/local/bin/k3s kubectl -n kube-system get helmchartconfig traefik -o yaml
 ```
 
-No `respondingTimeouts.readTimeout` in the arguments means the default. To raise it, add this argument to `additionalArguments` in
-the `valuesContent` of the HelmChartConfig, keeping everything that is already there:
+Look for `respondingTimeouts.readTimeout` of that entrypoint, in any letter case; without it the default applies. If the first command
+shows another entrypoint than `websecure`, stop and update this page. To raise the limit, add this argument to `additionalArguments`
+in the `valuesContent` of the HelmChartConfig, keeping everything that is already there:
 
 ```
---entryPoints.web.transport.respondingTimeouts.readTimeout=300s
+--entryPoints.websecure.transport.respondingTimeouts.readTimeout=300s
 ```
 
-**Scope:** `web` is shared by every service on this cluster. The change restarts Traefik (a short interruption for all of them) and lets
-slow clients hold a connection longer. It needs its own approval. Leaving it at 60 s is possible; then tell users about slow lines.
+**Scope:** `websecure` is shared by every HTTPS service on this cluster. The change restarts Traefik (a short interruption for all
+services, HTTP included) and lets slow clients hold an HTTPS connection longer. It needs its own approval. Leaving it at 60 s is
+possible; then tell users about slow lines.
 
 ### B4. Switch on
 
@@ -111,10 +121,13 @@ slow clients hold a connection longer. It needs its own approval. Leaving it at 
    `$K exec deploy/api -- python -m ops.attachment_inventory`: exit 0, `objects` equal to `ledger`.
 
 **Limits:** `ATTACHMENT_TOTAL_BYTES` (default 10,000,000,000) is the total of all originals, uploads in progress and files waiting for
-deletion included. `ATTACHMENT_TEXT_TOTAL_BYTES` limits the page texts in the database. Change them with the same patch.
+deletion included. Change it with the same patch. `ATTACHMENT_TEXT_TOTAL_BYTES` limits the page texts in the
+database; the renderer leaves it at the default of the code (`backend/app/attachment_store.py`).
 
-**Switch off:** `bash infra/hosting/render-attachments.sh disable`, applied the same way. Lists and names stay visible; upload and
-download are refused; deleting still works and its files wait for the next cleanup. Nothing is lost.
+**Switch off:** `bash infra/hosting/render-attachments.sh disable`, applied the same way. No data is lost, but
+**users lose sight of it:** the web hides the whole attachment section, so nobody can see the list, download or delete there until
+attachments are on again. Tell them before switching off. The API still lists names and accepts a deletion; the file then stays in the
+bucket until attachments are on and the next cleanup runs.
 
 ## C. Regular work (weekly)
 

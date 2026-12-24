@@ -128,6 +128,11 @@ Agents upload, read and register text; only the owner deletes.
   call (pat-client.py sends at most 1,000,000), so split Korean text below 300,000
   characters. Register a page without text as "". Read it back with
   `research_attachment_text`, following `nextPage`.
+- Send `pageCount`, the number of pages of the whole PDF, from the first registration
+  on. A file whose text was registered only in part is no longer in the `withoutText`
+  list: also look for `textPages` below `pageCount` in the full list, see which page
+  numbers `research_attachment_text` returns, and register the missing ones. If
+  `pageCount` is null, count the pages of the file and send it with the next save.
 - A page number is always the position in the PDF file (the first sheet is 1), not the
   number printed on the page.
 - Cite a page in a material or document as `[p.12](attachment:ATTACHMENT_ID#page=12)`.
