@@ -8,7 +8,7 @@ import { usePagedList } from "@/lib/research/usePagedList";
 import { CONTENT_KIND_LABELS, type ItemType, type Page, type Version } from "@/lib/research/types";
 import { formatDateTime } from "@/lib/research/format";
 import ErrorNotice from "@/components/research/ErrorNotice";
-import SafeMarkdown from "@/components/research/SafeMarkdown";
+import OwnerMarkdown from "@/components/research/OwnerMarkdown";
 import TextDiff from "@/components/research/TextDiff";
 import { BibliographyLine, SummaryLine } from "@/components/research/WikiMeta";
 
@@ -57,7 +57,7 @@ function VersionBody<V extends VersionLike>({
     <div className="space-y-3 rounded-lg bg-stone-50 p-4">
       <p className="font-medium text-stone-900">{v.title}</p>
       {source.meta?.(v)}
-      {source.body ? source.body(v) : <SafeMarkdown content={markdownOf(v)} ownImages={source.ownImages} />}
+      {source.body ? source.body(v) : <OwnerMarkdown content={markdownOf(v)} ownImages={source.ownImages} />}
       {onRestore && (
         // 되돌리기 = 이 내용을 편집기에 불러와 새 버전으로 저장. 원래 버전·공개본은 지우거나 바꾸지 않는다.
         <button onClick={() => onRestore(v)} className="text-sm font-medium text-indigo-600 hover:text-indigo-800">

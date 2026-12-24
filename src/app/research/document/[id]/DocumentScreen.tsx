@@ -17,7 +17,7 @@ import Notice from "@/components/research/Notice";
 import DocumentEditor, { type EditorSeed } from "@/components/research/DocumentEditor";
 import PublicationPanel from "@/components/research/PublicationPanel";
 import RelationPanel from "@/components/research/RelationPanel";
-import SafeMarkdown from "@/components/research/SafeMarkdown";
+import OwnerMarkdown from "@/components/research/OwnerMarkdown";
 import VersionHistory from "@/components/research/VersionHistory";
 import { SummaryLine } from "@/components/research/WikiMeta";
 
@@ -92,7 +92,7 @@ function DocumentDetail({ id }: { id: string }) {
       ) : (
         <>
           {refreshFailure && <ErrorNotice failure={refreshFailure} prefix="최신 상태를 불러오지 못했습니다. 마지막으로 받은 내용을 표시합니다." />}
-          <SafeMarkdown content={d.content} />
+          <OwnerMarkdown content={d.content} />
         </>
       )}
 

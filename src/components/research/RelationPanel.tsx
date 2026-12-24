@@ -12,12 +12,14 @@ import {
   updateRelation,
   type RelationInput,
 } from "@/lib/research/api";
-import { checkEvidence, evidencePayload, nextDraftKey, savedPayload, toDraft, type EvidenceDraft } from "@/lib/research/wikiInput";
+import { checkEvidence, emptyDraft, evidencePayload, savedPayload, toDraft, type EvidenceDraft } from "@/lib/research/wikiInput";
 import { useLoad, useMutation } from "@/lib/research/hooks";
 import { usePagedList } from "@/lib/research/usePagedList";
 import { groupRelations, kindChoices, kindOf, legacyName, readsAsSource, relationLabel, type RelationKind, type RelationKinds } from "@/lib/research/relationKinds";
 import { formatDateTime } from "@/lib/research/format";
 import { ITEM_TYPE_LABELS, LIMITS, type Endpoint, type ItemType, type Relation } from "@/lib/research/types";
+import { AttachmentLink } from "@/components/research/AttachmentLink";
+import { EvidenceAttachmentPicker } from "@/components/research/AttachmentPicker";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import { CharCount } from "@/components/research/ItemForms";
 import { documentPath, materialPath } from "@/lib/routes";
@@ -117,7 +119,7 @@ function EvidenceEditor({
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={r.itemId}
-                onChange={(e) => set(r.key, { itemId: e.target.value, versionId: "", versionNumber: undefined })}
+                onChange={(e) => set(r.key, { itemId: e.target.value, versionId: "", versionNumber: undefined, attachmentId: "", page: "", savedAttachment: undefined })}
                 aria-label={`근거 ${i + 1} 항목`}
                 className={`${fieldClass} min-w-0 max-w-full`}
               >
@@ -146,6 +148,17 @@ function EvidenceEditor({
                 빼기
               </button>
             </div>
+            {target?.item.type === "material" && (
+              <EvidenceAttachmentPicker
+                key={`attachment:${target.item.id}`}
+                materialId={target.item.id}
+                id={r.attachmentId}
+                page={r.page}
+                saved={r.savedAttachment}
+                label={`근거 ${i + 1} `}
+                onChange={(patch) => set(r.key, patch)}
+              />
+            )}
             <div className="flex items-center gap-2">
               <input
                 value={r.locator}
@@ -173,7 +186,7 @@ function EvidenceEditor({
       <button
         type="button"
         disabled={disabled || rows.length >= LIMITS.evidence || endpoints.length === 0}
-        onClick={() => setRows((rs) => [...rs, { key: nextDraftKey(), itemId: endpoints[0].item.id, versionId: "", locator: "", quote: "" }])}
+        onClick={() => setRows((rs) => [...rs, emptyDraft(endpoints[0].item.id)])}
         className="text-xs font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
       >
         + 근거 위치 추가
@@ -194,6 +207,14 @@ function EvidenceList({ rel, self }: { rel: Relation; self: Endpoint }) {
       {rel.evidence.map((e, i) => (
         <li key={i} className="text-xs text-stone-500">
           <span className="text-stone-900">{titleOf(e.itemId)}</span> v{e.versionNumber}
+          {e.attachment && (
+            <>
+              {" · "}
+              <AttachmentLink attachment={e.attachment}>
+                {e.attachment.fileName} v{e.attachment.version} p.{e.attachment.page}
+              </AttachmentLink>
+            </>
+          )}
           {e.locator && <span> · {e.locator}</span>}
           {e.quote && <q className="mt-0.5 block whitespace-pre-wrap text-stone-900">{e.quote}</q>}
         </li>

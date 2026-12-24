@@ -1466,6 +1466,171 @@ let docEUrl;
   await page.context().close();
 }
 
+// A. #106 자료 첨부(PDF)와 쪽 참조
+{
+  const pdf = (text) => Buffer.from(`%PDF-1.4\n${text}\nstartxref\n9\n%%EOF\n`);
+  const file = (name, text, mimeType = "application/pdf") => ({ name, mimeType, buffer: pdf(text) });
+  const mat = await api.send("POST", "/research/materials", { title: "첨부 자료", sourceUrl: "https://example.com/att", collectedAt: "2026-12-24T00:00:00Z", contentKind: "summary", content: "앞 문장 끝 문장" });
+  const matUrl = U(`/research/material/${mat.body.id}/`);
+  const list = () => api.get(`/research/materials/${mat.body.id}/attachments`);
+  const uploads = async () => (await mockCalls()).filter((c) => c.method === "POST" && c.path === `/research/materials/${mat.body.id}/attachments`);
+  const panel = main.getByRole("region", { name: "첨부파일" });
+  const rows = panel.getByRole("list", { name: "첨부파일 목록" });
+  const queue = panel.getByRole("list", { name: "올리는 파일" });
+  const put = async (files, source) => {
+    await panel.getByLabel(/^PDF 파일/).setInputFiles(files);
+    if (source) await panel.getByLabel("파일 출처 (선택)").fill(source);
+    await panel.getByRole("button", { name: "올리기", exact: true }).click();
+  };
+  const download = async (link) => {
+    const [d] = await Promise.all([page.waitForEvent("download", { timeout: 8000 }), link.click()]);
+    const chunks = [];
+    for await (const c of await d.createReadStream()) chunks.push(c);
+    return { name: d.suggestedFilename(), text: Buffer.concat(chunks).toString("latin1") };
+  };
+
+  await page.goto(matUrl);
+  check("A1. attachment section shown on a material", await appears(panel.getByRole("heading", { name: "첨부파일" })));
+  await put(file("논문 1.pdf", "one"), "10.1234/abc");
+  check("A1. uploaded file listed", await appears(rows.getByText("논문 1.pdf", { exact: true })));
+  check("A1. DOI source opens through doi.org", (await rows.getByRole("link", { name: "10.1234/abc" }).getAttribute("href")) === "https://doi.org/10.1234/abc");
+  check("A1. form is cleared", (await panel.getByLabel("파일 출처 (선택)").inputValue()) === "" && (await queue.count()) === 0);
+
+  await put(file("논문 1.pdf", "two"));
+  check("A2. same name becomes v2 and v1 is folded", (await appears(rows.getByRole("button", { name: "논문 1.pdf v2 삭제" }))) && (await appears(rows.getByText("이전 버전 1개"))) && !(await rows.getByRole("button", { name: "논문 1.pdf v1 삭제" }).isVisible()));
+  await put(file("다른 이름.pdf", "one"));
+  check("A2. same content points at the existing file", (await appears(panel.getByText("이미 있는 파일입니다: 논문 1.pdf v1"))) && (await list()).items.length === 2);
+  check("A2. the existing older version is unfolded", await appears(rows.getByRole("button", { name: "논문 1.pdf v1 삭제" })));
+
+  const before = (await uploads()).length;
+  await put([file("a.pdf", "a"), file("메모.txt", "t", "text/plain"), { name: "잘림.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n") }, file("b.pdf", "b")]);
+  check("A3. good files of a mixed choice are stored", (await appears(rows.getByText("a.pdf", { exact: true }))) && (await appears(rows.getByText("b.pdf", { exact: true }))));
+  check("A3. each refused file says why", (await appears(queue.getByRole("listitem").filter({ hasText: "메모.txt" }).getByText("PDF 파일만", { exact: false }))) && (await appears(queue.getByRole("listitem").filter({ hasText: "잘림.pdf" }).getByText("손상", { exact: false }))));
+  check("A3. a file that is not a PDF is never sent", (await uploads()).length === before + 3, String((await uploads()).length - before));
+  await queue.getByRole("button", { name: "메모.txt 목록에서 빼기" }).click();
+  await queue.getByRole("button", { name: "잘림.pdf 목록에서 빼기" }).click();
+  check("A3. removed from the queue", (await queue.count()) === 0);
+
+  await setMock("attachmentFault=busy");
+  await put(file("busy.pdf", "busy"));
+  check("A4. busy upload is sent again by itself", await appears(rows.getByText("busy.pdf", { exact: true })));
+  const busyKeys = (await uploads()).slice(-2).map((c) => c.idempotencyKey);
+  check("A4. with the same key", busyKeys[0] === busyKeys[1], busyKeys.join(" "));
+
+  await setMock("attachmentFault=drop");
+  await put(file("drop.pdf", "drop"));
+  check("A5. lost response is reported as unknown", await appears(queue.getByText("확인하지 못했습니다", { exact: false })));
+  await queue.getByRole("button", { name: "drop.pdf 다시 시도" }).click();
+  check("A5. retry finds the stored file, as a new one", (await appears(rows.getByText("drop.pdf", { exact: true }))) && (await panel.getByText("이미 있는 파일입니다", { exact: false }).count()) === 0);
+  const dropKeys = (await uploads()).slice(-2).map((c) => c.idempotencyKey);
+  check("A5. retry used the same key, stored once", dropKeys[0] === dropKeys[1] && (await list()).items.filter((a) => a.fileName === "drop.pdf").length === 1);
+
+  const got = await download(rows.getByRole("link", { name: "논문 1.pdf v2 내려받기" }));
+  check("A6. download keeps the name and the bytes", got.name === "논문 1.pdf" && got.text === pdf("two").toString("latin1"), got.name);
+
+  // 본문 참조(자료): 커서 자리에 넣는다
+  const v2 = (await list()).items.find((a) => a.fileName === "논문 1.pdf" && a.version === 2);
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  const box = main.getByLabel("내용", { exact: true });
+  await box.click();
+  await box.evaluate((t) => t.setSelectionRange(5, 5));
+  await main.getByRole("button", { name: "첨부파일 쪽 참조 넣기" }).click();
+  await main.getByLabel("참조할 첨부파일").selectOption({ label: "논문 1.pdf v2" });
+  await main.getByLabel("참조할 쪽").fill("12");
+  await main.getByLabel("참조할 쪽").press("Enter");
+  check("A7. reference goes in at the cursor, page only", (await box.inputValue()) === `앞 문장 [p.12](attachment:${v2.id}#page=12)끝 문장`, await box.inputValue());
+  check("A7. Enter in the page field does not save the form", await main.getByRole("button", { name: "새 버전으로 저장" }).isVisible());
+  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor();
+  const bodyRef = main.locator(".prose").first().getByRole("link", { name: "p.12" });
+  check("A7. reference in the saved text is a link", await appears(bodyRef));
+  check("A7. it downloads that version", (await download(bodyRef)).text === pdf("two").toString("latin1"));
+
+  // 문서: 자료를 먼저 고르고, 공개할 때는 쪽 번호만 남는다
+  const doc = await api.send("POST", "/research/documents", { title: "첨부 문서", content: "본문 " });
+  const docUrl = U(`/research/document/${doc.body.id}/`);
+  await page.goto(docUrl);
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await main.getByRole("button", { name: "첨부파일 쪽 참조 넣기" }).click();
+  await main.getByRole("combobox", { name: "참조할 자료 찾기" }).fill("첨부 자료");
+  await main.getByRole("option", { name: "첨부 자료", exact: true }).click();
+  await main.getByLabel("참조할 첨부파일").selectOption({ label: "논문 1.pdf v2" });
+  await main.getByLabel("참조할 쪽").fill("3");
+  await main.getByRole("button", { name: "커서 자리에 넣기" }).click();
+  check("A8. untouched text: reference goes to the end", (await main.getByLabel("본문", { exact: true }).inputValue()) === `본문 [p.3](attachment:${v2.id}#page=3)`);
+  check("A8. preview shows it as a link", await appears(main.getByRole("region", { name: "미리보기" }).getByRole("link", { name: "p.3" })));
+  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor();
+  check("A8. saved document links the page", await appears(main.locator(".prose").first().getByRole("link", { name: "p.3" })));
+  const pv = await api.get(`/research/documents/${doc.body.id}/publication-preview`);
+  await api.send("POST", `/research/documents/${doc.body.id}/publications`, { versionId: pv.versionId, expectedVersion: pv.expectedVersion, previewToken: pv.previewToken });
+  {
+    const visitor = await newPage();
+    await visitor.page.goto(U(`/public/document/${doc.body.id}/`));
+    const vm = visitor.page.locator("main");
+    check("A8. public page shows only the page number", (await appears(vm.getByText("본문 p.3"))) && (await vm.getByRole("link", { name: "p.3" }).count()) === 0 && !(await visitor.page.content()).includes(v2.id));
+    await visitor.context.close();
+  }
+
+  // 관계 근거: 첨부와 쪽만으로 충분하다
+  await page.goto(docUrl);
+  await main.getByRole("combobox", { name: "연결할 자료 찾기" }).fill("첨부 자료");
+  await main.getByRole("option", { name: "첨부 자료", exact: true }).click();
+  await main.getByLabel("관계 유형").selectOption("supports");
+  await main.getByLabel("연결한 이유").fill("첨부 근거");
+  await main.getByRole("button", { name: "+ 근거 위치 추가" }).click();
+  check("A9. no attachment choice for the document side", (await main.getByLabel("근거 1 첨부파일").count()) === 0);
+  await main.getByLabel("근거 1 항목").selectOption({ label: "대상: 첨부 자료" });
+  await main.getByLabel("근거 1 버전").locator("option", { hasText: "(최신)" }).waitFor({ state: "attached" });
+  await main.getByLabel("근거 1 첨부파일").selectOption({ label: "논문 1.pdf v2" });
+  await main.getByRole("button", { name: "관계 추가" }).click();
+  check("A9. page is asked for", await appears(main.getByText("첨부파일의 쪽을", { exact: false })));
+  await main.getByLabel("근거 1 쪽").fill("7");
+  const post = page.waitForRequest(isRelationPost);
+  await main.getByRole("button", { name: "관계 추가" }).click();
+  const sent = (await post).postDataJSON().evidence[0];
+  check("A9. evidence sends the attachment and page", JSON.stringify(sent.attachment) === JSON.stringify({ id: v2.id, page: 7 }) && sent.locator === null, JSON.stringify(sent));
+  const evidence = main.getByRole("list", { name: "근거 위치" });
+  check("A9. evidence links the file and page", await appears(evidence.getByRole("link", { name: "논문 1.pdf v2 p.7" })));
+
+  // 저장소 장애: 나머지는 그대로, 내려받기만 알린다
+  await setMock("attachmentFault=down");
+  await page.goto(matUrl);
+  await rows.getByRole("link", { name: "a.pdf v1 내려받기" }).click();
+  check("A10. store outage is explained in place", await appears(rows.getByText("파일 저장소에 연결할 수 없습니다", { exact: false })));
+  check("A10. the rest of the material still shows", (await appears(main.getByText("앞 문장", { exact: false }))) && (await appears(main.getByRole("heading", { name: "연결된 자료·문서" }))));
+
+  // 삭제: 장애 중에도 되고, 이 화면의 참조와 근거가 바로 따라온다
+  await rows.getByRole("button", { name: "논문 1.pdf v2 삭제" }).click();
+  check("A11. body reference turns into 삭제된 첨부", await appears(main.locator(".prose").first().getByText("p.12 (삭제된 첨부)")));
+  check("A11. evidence turns into 삭제된 첨부", await appears(evidence.getByText("논문 1.pdf v2 p.7 (삭제된 첨부)")));
+  await rows.getByRole("button", { name: "논문 1.pdf v2 삭제" }).waitFor({ state: "detached" });
+  check("A11. older version becomes the shown one", await appears(rows.getByRole("button", { name: "논문 1.pdf v1 삭제" })));
+  await setMock("attachmentFault=");
+  await page.goto(docUrl);
+  check("A11. document with a deleted reference opens", (await appears(main.locator(".prose").first().getByText("p.3 (삭제된 첨부)"))) && (await appears(evidence.getByText("(삭제된 첨부)", { exact: false }))));
+  await main.getByRole("button", { name: "관계 수정: 첨부 자료" }).click();
+  await main.getByLabel("근거 1 인용문").fill("인용을 더함");
+  const patched = page.waitForResponse((r) => r.request().method() === "PATCH" && /\/api\/research\/relations\//.test(new URL(r.url()).pathname));
+  await main.getByRole("button", { name: "저장", exact: true }).click();
+  check("A11. evidence with the deleted file can still be edited", (await patched).status() === 200 && (await appears(evidence.getByText("인용을 더함"))));
+
+  // 기능 꺼짐: 영역이 없고 참조는 글자
+  await setMock("attachments=off");
+  await page.goto(matUrl);
+  await main.getByRole("heading", { name: "연결된 자료·문서" }).waitFor();
+  await page.waitForLoadState("networkidle");
+  check("A12. switched off: no section, references are text", (await panel.count()) === 0 && (await main.locator(".prose").first().getByText("p.12").count()) === 1 && (await main.locator(".prose").first().getByRole("link").count()) === 0);
+  await setMock("attachments=on");
+
+  // 보관한 자료: 올리기만 없다
+  const now = await api.get(`/research/materials/${mat.body.id}`);
+  await api.send("DELETE", `/research/materials/${mat.body.id}`, { expectedVersion: now.version });
+  await page.goto(matUrl);
+  await main.getByText("보관한 자료입니다.").waitFor();
+  check("A13. archived: files can be downloaded and deleted, not uploaded", (await appears(rows.getByRole("link", { name: "a.pdf v1 내려받기" }))) && (await rows.getByRole("button", { name: "a.pdf v1 삭제" }).isVisible()) && (await panel.getByLabel(/^PDF 파일/).count()) === 0);
+}
+
 // R10. 다른 사용자: 타인 ID는 404로 숨김
 {
   const other = await newPage();

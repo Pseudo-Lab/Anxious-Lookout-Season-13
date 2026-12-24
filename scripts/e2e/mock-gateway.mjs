@@ -1,6 +1,7 @@
 // front 검증용 모의 게이트웨이. Traefik처럼 같은 origin에서 `${BASE}/api`는 모의 API(M2 계약 v1 + M3 research)로,
 // 나머지는 Next standalone 서버로 전달한다. 실제 backend/GitHub/DB를 대체하는 테스트 도구일 뿐이다.
 import { agentComment } from "./mock-posts.mjs";
+import { attachmentMode } from "./mock-attachments.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import { handleResearch, researchCounts, researchMode, seedLegacyRelation } from "./mock-research.mjs";
@@ -236,12 +237,13 @@ http
       // expire=1: 모든 로그인 session 만료(서버 측 폐기)
       if (url.searchParams.get("expire") === "1") sessions.clear();
       for (const k of ["access", "publish", "csrf", "postRevision"]) if (url.searchParams.has(k)) researchMode[k] = url.searchParams.get(k);
+      for (const k of ["attachments", "attachmentFault"]) if (url.searchParams.has(k)) attachmentMode[k] = url.searchParams.get(k);
       // #105 legacyRelation=<sourceId>,<targetId>,<kind>,<directed 0|1>: 예전 자유 텍스트 관계를 만든다(응답의 legacyRelationId).
       if (url.searchParams.get("legacyRelation")) {
         const [src, dst, kind, dir] = url.searchParams.get("legacyRelation").split(",");
         return json(res, 200, { legacyRelationId: seedLegacyRelation(src, dst, kind, dir === "1") });
       }
-      return json(res, 200, { ...mode, ...researchMode });
+      return json(res, 200, { ...mode, ...researchMode, ...attachmentMode });
     }
     // #137 agent-comment?id=&reply=&resolve=1: 외부 에이전트의 답글·해결을 흉내 낸다.
     if (url.pathname === "/__mock/agent-comment")

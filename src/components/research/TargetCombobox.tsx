@@ -16,12 +16,15 @@ export default function TargetCombobox({
   value,
   onChange,
   fieldClass,
+  verb = "연결할",
 }: {
   type: ItemType;
   exclude?: { type: ItemType; id: string };
   value: Endpoint | null;
   onChange: (v: Endpoint | null) => void;
   fieldClass: string;
+  // 고르는 까닭("연결할 자료 찾기"의 "연결할")
+  verb?: string;
 }) {
   const id = useId();
   const listId = `${id}-list`;
@@ -76,7 +79,7 @@ export default function TargetCombobox({
   if (value) {
     return (
       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm ring-1 ring-stone-300">
-        <span className="text-stone-600">연결할 {noun}:</span>
+        <span className="text-stone-600">{verb} {noun}:</span>
         <span className="font-medium text-stone-900">{value.title || "(제목 없음)"}</span>
         <button
           type="button"
@@ -92,7 +95,7 @@ export default function TargetCombobox({
   return (
     <div className="relative">
       <label htmlFor={id} className="sr-only">
-        연결할 {noun} 찾기
+        {verb} {noun} 찾기
       </label>
       <input
         id={id}
@@ -110,7 +113,7 @@ export default function TargetCombobox({
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
-        placeholder={`연결할 ${noun}의 제목으로 찾기`}
+        placeholder={`${verb} ${noun}의 제목으로 찾기`}
         autoComplete="off"
         className={`${fieldClass} w-full`}
       />
@@ -140,7 +143,7 @@ export default function TargetCombobox({
         ))}
         {list.loaded && options.length === 0 && (
           <li role="presentation" className="px-3 py-2 text-stone-600">
-            {q ? `‘${q}’에 맞는 ${noun}가 없습니다.` : `연결할 수 있는 ${noun}가 없습니다.`}
+            {q ? `‘${q}’에 맞는 ${noun}가 없습니다.` : `${verb} 수 있는 ${noun}가 없습니다.`}
           </li>
         )}
         {!list.loaded && (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
+import { useDeferredValue, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { FetchFailure } from "@/lib/api/client";
 import { fetchUrlMetadata, urlMetadataError, type DocumentInput, type MaterialInput, type UrlMetadata } from "@/lib/research/api";
 import { useAuth } from "@/hooks/useAuth";
@@ -9,7 +9,8 @@ import { fromLocalInput, toLocalInput } from "@/lib/research/format";
 import { CSL_TYPES, cpLength, cslTypeLabel, fromBibliographyForm, toBibliographyForm, type BibliographyForm } from "@/lib/research/bibliography";
 import { readSummary } from "@/lib/research/wikiInput";
 import ErrorNotice from "@/components/research/ErrorNotice";
-import SafeMarkdown from "@/components/research/SafeMarkdown";
+import { ReferenceInserter, useCaretInsert } from "@/components/research/AttachmentPicker";
+import OwnerMarkdown from "@/components/research/OwnerMarkdown";
 
 export const inputClass = "w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none";
 
@@ -205,6 +206,7 @@ function BibliographyFields({ value, onChange, forceOpen = false }: { value: Bib
 /** 자료 작성·수정 폼. 수정 저장은 새 내용 버전을 만든다. 실패 시 입력을 그대로 유지한다. */
 export function MaterialForm({
   initial,
+  materialId,
   submitLabel,
   busy,
   failure,
@@ -213,6 +215,8 @@ export function MaterialForm({
   onCancel,
 }: {
   initial?: MaterialInput;
+  // 저장된 자료의 ID. 있으면 그 자료의 첨부를 본문에서 가리킬 수 있다(#106).
+  materialId?: string;
   submitLabel: string;
   busy: boolean;
   failure: FetchFailure | null;
@@ -232,6 +236,7 @@ export function MaterialForm({
   const [localError, setLocalError] = useState<string | null>(null);
   const [bibOpen, setBibOpen] = useState(false);
   const autofill = useUrlAutofill();
+  const { box, onFocus, insert } = useCaretInsert(setContent);
 
   // 응답을 기다리는 동안 바뀐 입력을 덮지 않도록, 응답 시점의 최신 값을 ref로 본다(리뷰 round3).
   const latest = useRef({ title, sourceUrl, bibliography });
@@ -346,13 +351,16 @@ export function MaterialForm({
       <BibliographyFields value={bibliography} onChange={setBibliography} forceOpen={bibOpen} />
       <Field label="내용">
         <textarea
+          ref={box}
           value={content}
           onChange={(e) => setContent(e.target.value)}
+          onFocus={onFocus}
           maxLength={LIMITS.content}
           rows={16}
           className={`${inputClass} font-mono`}
         />
       </Field>
+      {materialId && <ReferenceInserter materialId={materialId} onInsert={insert} />}
       {localError && <p role="alert" className="text-sm text-red-700">{localError}</p>}
       {failure && <ErrorNotice failure={failure} prefix="저장하지 못했습니다." />}
       {note && <p role="alert" className="text-sm text-amber-800">{note}</p>}
@@ -365,7 +373,7 @@ type EditorView = "split" | "write" | "preview";
 const VIEW_LABELS: Record<EditorView, string> = { split: "나란히 보기", write: "작성만", preview: "미리보기만" };
 
 /**
- * 문서 본문 편집기: 원문(Markdown) 입력과 미리보기. 미리보기는 저장된 본문과 같은 SafeMarkdown 규칙으로 그린다.
+ * 문서 본문 편집기: 원문(Markdown) 입력과 미리보기. 미리보기는 저장된 본문과 같은 규칙으로 그린다.
  * 넓은 화면에서는 좌우, 좁은 화면에서는 위아래로 놓인다(편집기 폭 기준 container query).
  */
 /** ownImages: 글(#28)의 자체 업로드 이미지를 미리보기에 띄운다(공개 화면과 같은 규칙). */
@@ -374,20 +382,18 @@ export function MarkdownEditor({
   onChange,
   readOnly = false,
   ownImages = false,
-  textareaRef,
 }: {
   value: string;
   onChange: (v: string) => void;
   readOnly?: boolean;
   ownImages?: boolean;
-  // 커서 위치에 내용을 넣을 때(#28 이미지)
-  textareaRef?: Ref<HTMLTextAreaElement>;
 }) {
   const id = useId();
   const [view, setView] = useState<EditorView>("split");
   // 입력은 바로 반영하고 미리보기 렌더는 뒤따른다(긴 문서에서도 타이핑이 밀리지 않게).
   const preview = useDeferredValue(value);
   const previewBox = useRef<HTMLDivElement>(null);
+  const { box, onFocus, insert } = useCaretInsert(onChange);
 
   // 나란히 볼 때 본문 스크롤 위치를 미리보기에 비율로 맞춘다.
   function syncScroll(e: { currentTarget: HTMLTextAreaElement }) {
@@ -422,9 +428,10 @@ export function MarkdownEditor({
         {/* 미리보기만 볼 때도 입력 내용은 그대로 둔다(숨기기만 한다). */}
         <textarea
           id={id}
-          ref={textareaRef}
+          ref={box}
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onFocus={onFocus}
           onScroll={syncScroll}
           maxLength={LIMITS.content}
           rows={20}
@@ -441,12 +448,15 @@ export function MarkdownEditor({
             className="h-[60vh] min-h-64 overflow-auto rounded-lg bg-white px-4 py-3 ring-1 ring-stone-200"
           >
             {preview.trim() ? (
-              <SafeMarkdown content={preview} ownImages={ownImages} />
+              <OwnerMarkdown content={preview} ownImages={ownImages} />
             ) : (
               <p className="text-sm text-stone-500">비어 있음</p>
             )}
           </div>
         )}
+      </div>
+      <div className="mt-2">
+        <ReferenceInserter disabled={readOnly || view === "preview"} onInsert={insert} />
       </div>
     </div>
   );
