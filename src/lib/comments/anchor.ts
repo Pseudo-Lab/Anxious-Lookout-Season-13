@@ -95,6 +95,13 @@ export function slices(list: readonly Leaf[], range: AnchorRange): { leaf: Leaf;
   return valid ? out : null;
 }
 
+/** 끝나는 자리의 문서 순서(같으면 시작하는 자리). 댓글을 본문과 같은 순서로 읽히게 한다(#148). */
+export function byEnd(list: readonly Leaf[]): (a: AnchorRange, b: AnchorRange) => number {
+  const index = new Map(list.map((l, i) => [l.id, i]));
+  const point = (a: Point, b: Point) => (index.get(a.blockId) ?? -1) - (index.get(b.blockId) ?? -1) || a.offset - b.offset;
+  return (a, b) => point(a.end, b.end) || point(a.start, b.start);
+}
+
 /** 범위의 원문: leaf 조각을 줄바꿈 하나로 잇는다. */
 export function quoteOf(list: readonly Leaf[], range: AnchorRange): string | null {
   const parts = slices(list, range);

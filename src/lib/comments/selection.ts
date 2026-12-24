@@ -1,7 +1,7 @@
 // #137 화면 선택(DOM Range) → 댓글 위치. BlockRenderer가 댓글 화면에서만 붙이는 data-leaf 요소를 기준으로 센다.
 // 글자 수는 renderer와 같은 규칙이다: 텍스트 노드는 그 길이, <br>은 줄바꿈 1글자.
 
-import { rangeFromParts, type AnchorRange, type Leaf } from "./anchor";
+import { rangeFromParts, slices, toUtf16, type AnchorRange, type Leaf } from "./anchor";
 
 export const LEAF_ATTR = "data-leaf";
 
@@ -39,6 +39,50 @@ export function offsetInLeaf(leaf: NodeLike, node: NodeLike, offset: number): nu
     before += lengthOf(child);
   }
   return null;
+}
+
+/** leaf의 index번째 글자(UTF-16)가 있는 노드와 그 안의 위치. offsetInLeaf의 반대다. 줄바꿈은 그 <br>이고, 글자가 없으면 null. */
+export function charAt(leaf: NodeLike, index: number): { node: NodeLike; offset: number } | null {
+  if (index < 0 || index >= lengthOf(leaf)) return null;
+  if (leaf.nodeType === TEXT_NODE || leaf.nodeName === "BR") return { node: leaf, offset: index };
+  let left = index;
+  for (let i = 0; i < leaf.childNodes.length; i++) {
+    const n = lengthOf(leaf.childNodes[i]);
+    if (left < n) return charAt(leaf.childNodes[i], left);
+    left -= n;
+  }
+  return null;
+}
+
+/** 저장된 위치 → 화면의 범위(#148). 첫 글자의 앞부터 마지막 글자의 뒤까지다. 본문에 그 글자가 없으면 null. */
+export function rangeOf(root: Element, list: readonly Leaf[], range: AnchorRange): Range | null {
+  const parts = (slices(list, range) ?? []).filter((s) => s.to > s.from);
+  if (parts.length === 0) return null;
+  const [first, last] = [parts[0], parts[parts.length - 1]];
+  const at = ({ leaf }: { leaf: Leaf }, index: number) => {
+    const el = root.querySelector(`[${LEAF_ATTR}="${CSS.escape(leaf.id)}"]`);
+    return el && (charAt(el, index) as { node: Node; offset: number } | null);
+  };
+  const from = at(first, toUtf16(first.leaf.text, first.from));
+  const to = at(last, toUtf16(last.leaf.text, last.to) - 1);
+  if (!from || !to) return null;
+  const out = document.createRange();
+  if (from.node.nodeType === TEXT_NODE) out.setStart(from.node, from.offset);
+  else out.setStartBefore(from.node);
+  if (to.node.nodeType === TEXT_NODE) out.setEnd(to.node, to.offset + 1);
+  else out.setEndAfter(to.node);
+  return out;
+}
+
+/** 범위의 마지막 글자가 있는 줄의 위쪽(화면 좌표). 댓글을 그 줄 옆에 놓는 데 쓴다(#148). */
+export function endTop(root: Element, list: readonly Leaf[], range: AnchorRange): number | null {
+  const whole = rangeOf(root, list, range);
+  if (!whole) return null;
+  const last = whole.cloneRange();
+  if (last.endContainer.nodeType === TEXT_NODE) last.setStart(last.endContainer, last.endOffset - 1);
+  // 줄바꿈이나 접힌 공백으로 끝나면 그 글자의 자리가 없을 수 있다
+  const rect = [...last.getClientRects()].at(-1) ?? [...whole.getClientRects()].at(-1);
+  return rect ? rect.top : null;
 }
 
 /**

@@ -79,7 +79,8 @@ const listed = async (id) => (await api.get(`/research/posts/${id}/comments`)).i
 
 const composer = page.getByRole("region", { name: "새 댓글" });
 const panel = page.getByRole("region", { name: "댓글", exact: true });
-const pick = main.getByRole("button", { name: "댓글 달기", exact: true });
+// 좁은 화면에서만 나오는 버튼. 작성 창의 저장 버튼과 이름이 같다
+const pick = main.locator("[data-version] > button");
 const card = (text, root = panel) => root.locator(".comment-card", { hasText: text });
 // #139 버전 기록에서 펼친 v1의 댓글 모음과 본문
 const oldPanel = page.getByRole("region", { name: "v1 댓글", exact: true });
@@ -143,9 +144,7 @@ try {
   // "😀 이모지와 굵은 글자가\n줄바": 화면 좌표는 <br>을 세지 않으므로 끝이 하나 작다
   await drag(P1.id, 5, P1.id, 21);
   const c1Quote = P1.runs.map((r) => r.text).join("").slice(5, 22);
-  check("C1. a button appears for the selection", await appears(pick));
-  await pick.click();
-  check("C1. the composer shows the selected text", (await composer.locator("blockquote").innerText()).replace(/\s+/g, " ").trim() === c1Quote.replace(/\s+/g, " ").trim(), await composer.innerText());
+  check("C1. the text box appears beside the selection, without a button", (await appears(composer)) && (await pick.count()) === 0);
   const c1 = await write(post.id, "이모지 댓글");
   check("C1. saved with code point offsets and the exact quote", c1.anchor.start.offset === 5 && c1.anchor.quote === c1Quote && c1.anchor.end.offset === 5 + [...c1Quote].length, JSON.stringify(c1.anchor));
   const clean = (s) => s.replace(/[|\s]/g, "");
@@ -156,16 +155,13 @@ try {
 
   // C2. 여러 블록: 셋째 문단 → 목록 → 코드
   await drag(P3.id, 3, CODE.id, 5);
-  await pick.click();
   const c2 = await write(post.id, "여러 블록 댓글");
   check("C2. quote joins blocks with one line break", c2.anchor.quote === "문단은 나중에 고친다.\n목록 항목\nconst", JSON.stringify(c2.anchor.quote));
   check("C2. every block in the range is marked", (await markText(c2.id)) === "문단은 나중에 고친다.|목록 항목|const", await markText(c2.id));
   await drag(TABLE.rows[0].cells[0].blocks[0].id, 0, TABLE.rows[0].cells[1].blocks[0].id, 3);
-  await pick.click();
   const table = await write(post.id, "표 댓글");
   check("C2. table cells", table.anchor.quote === "왼쪽 칸\n오른쪽", JSON.stringify(table.anchor.quote));
   await leaf(LONG.id).selectText();
-  await pick.click();
   const long = await write(post.id, "긴 원문 댓글");
   check("C2. long quote saved whole", long.anchor.quote === LONG_TEXT);
 
@@ -174,8 +170,7 @@ try {
   await card("이모지 댓글").waitFor();
   await drag(P1.id, 11, P1.id, 14);
   await page.waitForTimeout(400);
-  check("C3. dragging inside a mark does not open the old comment", (await panel.locator("[data-active]").count()) === 0 && (await pick.isVisible()));
-  await pick.click();
+  check("C3. dragging inside a mark does not open the old comment", (await panel.locator("[data-active]").count()) === 0 && (await composer.isVisible()));
   const over = await write(post.id, "겹치는 댓글");
   await body.locator(`mark[data-comments~="${c1.id}"][data-comments~="${over.id}"]`).first().click();
   check("C3. clicking the overlap opens both", (await appears(panel.locator(`#comment-${c1.id}[data-active]`))) && (await appears(panel.locator(`#comment-${over.id}[data-active]`))));
@@ -186,7 +181,6 @@ try {
   await context.route("https://example.com/**", (r) => r.fulfill({ contentType: "text/html", body: "ok" }));
   const linkEnd = P2.runs[0].text.length + 5;
   await drag(P2.id, P2.runs[0].text.length - 4, P2.id, linkEnd);
-  await pick.click();
   const linked = await write(post.id, "링크 댓글");
   await page.reload();
   await card("링크 댓글").waitFor();
@@ -194,7 +188,7 @@ try {
   await popup.waitForURL("https://example.com/**").catch(() => {});
   check("C4. clicking marked link text follows the link only", popup.url().startsWith("https://example.com/") && (await panel.locator("[data-active]").count()) === 0);
   await popup.close();
-  await body.locator(`[data-comment-end~="${linked.id}"]`).click();
+  await body.locator(`[data-comment-end~="${linked.id}"]`).press("Enter");
   check("C4. the button after the link opens the comment", (await appears(panel.locator(`#comment-${linked.id}[data-active]`))) && context.pages().length === 1);
 
   // C5. 키보드: 선택 넓히기 → 단축키, 본문 버튼 ↔ 댓글
@@ -371,7 +365,6 @@ try {
   await page.route("**/comments", lose);
   const lost = async () => {
     await leaf(P1.id).selectText();
-    await pick.click();
     await composer.getByLabel("댓글").fill("유실 댓글");
     await composer.getByRole("button", { name: "댓글 달기" }).click();
   };
@@ -388,10 +381,9 @@ try {
   await first.getByRole("button", { name: "답글", exact: true }).click();
   await newReply.fill("v1에 쓰던 답글");
   await leaf(P3.id).selectText();
-  await pick.click();
   await composer.getByLabel("댓글").fill("v1에 쓰던 댓글");
   post = await save([para(run("앞에 넣은 문단.")), P1, P2, { ...P3, runs: [run("완전히 다른 내용.")] }], post);
-  // 작성 창이 화면 아래를 덮으므로 키보드로 누른다. 이 응답으로 화면이 v2를 알게 된다
+  // 이 응답으로 화면이 v2를 알게 된다
   await cardOf(c2).getByRole("button", { name: "해결", exact: true }).press("Enter");
   const toV2 = main.getByRole("button", { name: "v2 보기" });
   const openOnV1 = async () => (await listed(post.id)).filter((c) => c.state === "open" && c.anchor.versionId === v1.id).length;
@@ -487,7 +479,6 @@ try {
   check("C8. folded again", (await appears(toggle)) && (await cut()));
 
   await leaf(LIST.items[0].blocks[0].id, old).selectText();
-  await pick.click();
   const onOld = await write(post.id, "이전 버전 댓글", oldPanel);
   check("C8. commenting on the old version: only there", onOld.anchor.versionId === v1.id && onOld.anchor.quote === "목록 항목" && (await counted(n + 1)) && (await panel.count()) === 0, JSON.stringify(onOld.anchor));
 
@@ -523,7 +514,6 @@ try {
   const slowNew = holdAnswer("**/comments");
   await slowNew.hold();
   await leaf(LIST.items[0].blocks[0].id, old).selectText();
-  await pick.click();
   await composer.getByLabel("댓글").fill("늦은 새 댓글");
   await composer.getByRole("button", { name: "댓글 달기" }).click();
   const made = async () => (await listed(post.id)).find((c) => c.body === "늦은 새 댓글");
@@ -555,7 +545,6 @@ try {
   await until(async () => (await api.get(`/research/posts/${post.id}`)).publication);
   await open();
   await leaf(P2.id).selectText();
-  await pick.click();
   const live = await write(post.id, "발행 중 댓글");
   check("C9. comment while published: v2 lists only its own", live.anchor.versionNumber === 2 && (await panel.locator(".comment-card").count()) === 1);
   check("C9. comments do not change the post version", (await api.get(`/research/posts/${post.id}`)).version === before + 1);
@@ -575,7 +564,6 @@ try {
   await api.send("DELETE", `/research/posts/${post.id}/publication`, { expectedVersion: (await api.get(`/research/posts/${post.id}`)).version });
   await open();
   await leaf(P1.id).selectText();
-  await pick.click();
   check("C9. comment after unpublishing", !!(await write(post.id, "발행 취소 뒤 댓글")));
 
   // C10. 에이전트 해결: 반영한 버전
@@ -588,7 +576,6 @@ try {
 
   // C11. 상한, 저장 실패
   await leaf(P1.id).selectText();
-  await pick.click();
   await composer.getByLabel("댓글").fill("가".repeat(2001));
   check("C11. over 2,000 characters cannot be sent", (await composer.getByRole("button", { name: "댓글 달기" }).isDisabled()) && (await appears(composer.getByText("2,001 / 2,000"))));
   await composer.getByLabel("댓글").fill("실패할 댓글");
@@ -608,11 +595,11 @@ try {
   await page.unroute("**/comments", notReady);
 
   // C13. 터치, 좁은 화면
-  const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true, storageState: await context.storageState() });
+  const phone = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true, storageState: await context.storageState() });
   const touch = await phone.newPage();
   await touch.goto(U(`/write/${post.id}/`));
   await touch.locator(`[data-leaf="${P1.id}"]`).first().selectText();
-  const touchPick = touch.getByRole("button", { name: "댓글 달기", exact: true });
+  const touchPick = touch.locator("[data-version] > button");
   await touchPick.tap();
   const touchComposer = touch.getByRole("region", { name: "새 댓글" });
   await touchComposer.getByLabel("댓글").fill("터치 댓글");
@@ -632,7 +619,221 @@ try {
   await card("발행 중 댓글").waitFor();
   await leaf(P1.id).selectText();
   await page.waitForTimeout(400);
-  check("C14. deleted post: comments readable, nothing to write with", (await pick.count()) === 0 && (await panel.getByRole("button", { name: /^(답글|해결|수정|삭제)$/ }).count()) === 0);
+  check("C14. deleted post: comments readable, nothing to write with", (await pick.count()) === 0 && (await composer.count()) === 0 && (await panel.getByRole("button", { name: /^(답글|해결|수정|삭제)$/ }).count()) === 0);
+
+  // M. #148 본문 옆 댓글: 고르는 대로 마지막 글자 옆에 입력칸, 저장해도 그 자리, 누르면 범위를 칠한다
+  {
+    const words = (k) => Array.from({ length: 60 }, (_, i) => `${k}번 낱말${i}`).join(" ");
+    const [A, B, C, D] = [para(run(words(1))), para(run("색 글자", { marks: [{ color: "#FEF3C7" }] }), run(" 뒤 "), run("코드", { marks: ["code"] }), run(" 끝.")), para(run(words(3))), para(run(words(4)))];
+    const WIDE = { id: uuid(), type: "table", rows: [{ id: uuid(), header: false, cells: Array.from({ length: 14 }, (_, i) => ({ id: uuid(), align: "left", blocks: [cellPara(`넓은 칸 ${i}`)] })) }] };
+    post = await save([A, B, C, WIDE, D]);
+    await open2();
+    async function open2() {
+      await page.goto(U(`/write/${post.id}/`));
+      await leaf(A.id).waitFor();
+      await main.getByRole("button", { name: /^v1 / }).waitFor();
+    }
+    const near = (a, b, by = 3) => Math.abs(a - b) <= by;
+    /** 범위의 마지막 글자가 있는 줄의 위쪽 */
+    const lineOf = (id, end) => leaf(id).evaluate((el, end) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let left = end - 1;
+      for (let n = walk.nextNode(); n; left -= n.length, n = walk.nextNode()) {
+        if (left >= n.length) continue;
+        const r = document.createRange();
+        r.setStart(n, left);
+        r.setEnd(n, left + 1);
+        return r.getBoundingClientRect().top;
+      }
+    }, end);
+    const topOf = (l) => l.evaluate((el) => el.getBoundingClientRect().top);
+    // 저장하면 카드가 보이도록 화면이 조금 움직일 수 있어, 앞뒤를 견줄 때는 문서에서의 위치로 본다
+    const pageTop = (l) => l.evaluate((el) => el.getBoundingClientRect().top + scrollY);
+    /** 문단마다 줄이 나뉜 자리와 화면 위치. 줄바꿈이 하나라도 바뀌면 달라진다 */
+    const layout = () => body.evaluate((el) => JSON.stringify([...el.querySelectorAll("[data-leaf]")].map((l) => {
+      const r = document.createRange();
+      r.selectNodeContents(l);
+      const b = l.getBoundingClientRect();
+      return [Math.round(b.left), Math.round(b.top + scrollY), Math.round(b.width), Math.round(b.height), new Set([...r.getClientRects()].map((x) => Math.round(x.bottom / 6))).size];
+    })));
+    const selected = () => page.evaluate(() => getSelection().toString());
+    const painted = () => page.evaluate(() => [...(CSS.highlights.get("comment-target") ?? [])].map((r) => r.toString()).join("|"));
+    const clear = async () => {
+      await main.locator("h1").click();
+      await gone(composer);
+    };
+
+    // M1. 자리, 초점, 선택
+    const before = await layout();
+    await drag(A.id, 0, A.id, 200);
+    check("M1. the text box appears without a button", (await appears(composer)) && (await pick.count()) === 0);
+    check("M1. it is beside the line of the last character", near(await topOf(composer), await lineOf(A.id, 200)), `${await topOf(composer)} / ${await lineOf(A.id, 200)}`);
+    const [bodyBox, newBox] = [await body.boundingBox(), await composer.boundingBox()];
+    check("M1. it does not cover the text", newBox.x >= bodyBox.x + bodyBox.width);
+    check("M1. it takes neither focus nor selection", (await selected()).length > 100 && !(await composer.evaluate((el) => el.contains(document.activeElement))));
+    const was = (await selected()).length;
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.waitForTimeout(400);
+    check("M1. the selection can still be extended, the box stays", (await selected()).length === was + 1 && (await composer.isVisible()));
+    check("M1. selecting does not move the text", (await layout()) === before);
+    const copied = await selected();
+    await page.keyboard.press("Control+c");
+    await page.keyboard.press("Control+Alt+m");
+    await page.keyboard.press("Control+v");
+    check("M1. the selection can be copied", await until(async () => (await composer.getByLabel("댓글").inputValue()) === copied), await composer.getByLabel("댓글").inputValue());
+    await composer.getByRole("button", { name: "취소" }).click();
+    await drag(C.id, 20, C.id, 60);
+    check("M1. another selection moves the box there", await until(async () => near(await topOf(composer), await lineOf(C.id, 60))));
+    await clear();
+    check("M1. an empty box goes away with the selection", (await composer.count()) === 0);
+
+    // M2. 아래에서 위로, 여러 블록, 본문 오른쪽 밖에서 끝난 드래그
+    const [from, to] = [await edge(C.id, 40, "end"), await edge(A.id, 30, "start", false)];
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 10 });
+    await page.mouse.up();
+    check("M2. dragged upwards over blocks: beside the last character", (await appears(composer)) && near(await topOf(composer), await lineOf(C.id, 40)), `${await topOf(composer)} / ${await lineOf(C.id, 40)}`);
+    await clear();
+    const start = await edge(C.id, 5, "start");
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(bodyBox.x + bodyBox.width + 120, start.y, { steps: 10 });
+    await page.mouse.up();
+    await appears(composer);
+    check("M2. dragging past the right edge selects to the end of the line only", (await selected()).length > 0 && (await selected()).length < words(3).length && near(await topOf(composer), await lineOf(C.id, 5)), await selected());
+    await clear();
+
+    // M3. 쓰는 동안: 대상이 칠해지고, 다른 곳을 골라도 남는다
+    await drag(A.id, 0, A.id, 60);
+    await composer.getByLabel("댓글").click();
+    await page.keyboard.type("쓰던 글");
+    const target = await painted();
+    check("M3. the text being commented on is painted", target.length > 50 && words(1).startsWith(target.slice(0, 20)), target);
+    const place = await pageTop(composer);
+    await drag(C.id, 0, C.id, 30);
+    await page.waitForTimeout(400);
+    check("M3. selecting elsewhere keeps the input, its place and its target", (await composer.getByLabel("댓글").inputValue()) === "쓰던 글" && near(await pageTop(composer), place) && (await painted()) === target);
+    check("M3. writing does not move the text", (await layout()) === before);
+    await composer.getByRole("button", { name: "댓글 달기" }).click();
+    await card("쓰던 글").waitFor();
+    const m1 = (await listed(post.id)).find((c) => c.body === "쓰던 글");
+    const cardAt = (c, root = panel) => root.locator(`#comment-${c.id}`);
+    check("M3. saved where it was written", near(await pageTop(cardAt(m1)), place), `${await pageTop(cardAt(m1))} / ${place}`);
+    check("M3. the first comment does not move the text or its line breaks", (await layout()) === before, `${before} / ${await layout()}`);
+    check("M3. nothing stays painted by the box", (await painted()) === "" && (await composer.count()) === 0);
+
+    // M4. 여러 댓글: 자기 줄 옆, 겹치지 않음, 누른 것이 제자리
+    const add = (from, to, text) => api.send("POST", `/research/posts/${post.id}/comments`, { versionId: post.latestVersion.id, start: { blockId: from[0].id, offset: from[1] }, end: { blockId: to[0].id, offset: to[1] }, quote: from[2], body: text });
+    const slice = (x, a, b) => words(x).slice(a, b);
+    const c3 = await add([C, 0, slice(3, 0, 10)], [C, 10], "셋째 문단 첫째");
+    const c4 = await add([C, 4, slice(3, 4, 12)], [C, 12], "셋째 문단 둘째");
+    const c5 = await add([D, 0, slice(4, 0, 9)], [D, 9], "마지막 문단");
+    const c6 = await add([WIDE.rows[0].cells[13].blocks[0], 0, "넓은"], [WIDE.rows[0].cells[13].blocks[0], 2], "표의 끝 칸");
+    const c7 = await add([B, 0, "색 글자 뒤 코드"], [B, 9], "색과 코드");
+    await open2();
+    await cardAt(c7).waitFor();
+    check("M4. comments start beside their own last character", near(await topOf(cardAt(m1)), await lineOf(A.id, 60)));
+    const boxes = async () => (await panel.locator(".comment-card").evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.top, r.bottom]))).sort((a, b) => a[0] - b[0]);
+    const apart = async () => (await boxes()).every((b, i, all) => i === 0 || b[0] >= all[i - 1][1]);
+    check("M4. they do not overlap", await apart(), JSON.stringify(await boxes()));
+    for (const [c, id, end] of [[c4, C.id, 12], [c3, C.id, 10], [c7, B.id, 9], [c5, D.id, 9]]) {
+      await cardAt(c).locator("p", { hasText: c.body }).click();
+      check(`M4. the clicked comment goes to its own line (${c.body})`, (await until(async () => near(await topOf(cardAt(c)), await lineOf(id, end)))) && (await apart()), `${await topOf(cardAt(c))} / ${await lineOf(id, end)}`);
+    }
+    check("M4. reading order follows the text", JSON.stringify(await panel.locator(".comment-card").evaluateAll((els) => els.map((e) => e.id.slice(8)))) === JSON.stringify([m1, c7, c3, c4, c6, c5].map((c) => c.id)));
+    check("M4. a comment in a wide table does not widen the page", await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+
+    // M5. 강조: 범위 전체, 대비, 옮겨 가기, 풀기
+    const lum = (rgb) => rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const contrast = async (c) => {
+      const all = await body.locator(`mark[data-comments~="${c.id}"]`).evaluateAll((els) => els.map((e) => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor].map((v) => {
+        const g = document.createElement("canvas").getContext("2d");
+        g.fillStyle = v;
+        g.fillRect(0, 0, 1, 1);
+        return [...g.getImageData(0, 0, 1, 1).data];
+      })));
+      return all.length === 0 ? 0 : Math.min(...all.map(([fg, bg]) => (bg[3] < 255 ? 0 : ((a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05))(lum(fg.slice(0, 3)), lum(bg.slice(0, 3))))));
+    };
+    const lit = () => body.locator("mark[data-active]").evaluateAll((els) => [...new Set(els.flatMap((e) => e.dataset.comments.split(" ")))]);
+    await cardAt(c7).locator("p", { hasText: "색과 코드" }).click();
+    for (const scheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(100);
+      const ratio = await contrast(c7);
+      check(`M5. the whole range is painted and readable on coloured text and code (${scheme})`, ratio >= 7 && clean(await markText(c7.id)) === clean("색 글자 뒤 코드"), String(ratio));
+    }
+    await page.emulateMedia({ colorScheme: null });
+    await cardAt(m1).locator("p", { hasText: "쓰던 글" }).click();
+    check("M5. another comment takes the highlight over", JSON.stringify(await lit()) === JSON.stringify([m1.id]));
+    await cardAt(m1).getByRole("button", { name: "답글", exact: true }).click();
+    await cardAt(m1).getByRole("textbox", { name: "답글", exact: true }).fill("대댓글");
+    check("M5. it stays while replying", (await lit()).includes(m1.id));
+    await cardAt(m1).getByRole("button", { name: "답글 달기" }).click();
+    check("M5. the reply is under its comment", await appears(cardAt(m1).getByRole("list", { name: "답글" }).getByText("대댓글")));
+    check("M5. cards make room for the reply", await until(apart));
+    await main.locator("h1").click();
+    check("M5. clicking elsewhere removes the highlight", await until(async () => (await lit()).length === 0));
+    await open2();
+    check("M5. the reply is still there after a reload", await appears(cardAt(m1).getByRole("list", { name: "답글" }).getByText("대댓글")));
+
+    // M6. 해결됨: 자기 글자 옆에 있고, 누르면 범위를 칠한다
+    await cardAt(c4).getByRole("button", { name: "해결", exact: true }).click();
+    await gone(cardAt(c4));
+    await panel.getByRole("button", { name: /^해결됨/ }).click();
+    await cardAt(c4).locator("p", { hasText: "셋째 문단 둘째" }).click();
+    check("M6. a resolved comment is beside its text and paints it", near(await topOf(cardAt(c4)), await lineOf(C.id, 12)) && (await painted()) === slice(3, 4, 12), await painted());
+    await panel.getByRole("button", { name: /^열림/ }).click();
+
+    // M7. 키보드만으로 쓰고 취소. 취소한 선택으로 다시 열리지 않는다
+    const w = await edge(D.id, 0, "start");
+    await page.mouse.dblclick(w.x + 4, w.y);
+    await page.keyboard.press("Control+Alt+m");
+    check("M7. the shortcut goes into the box beside the text", await until(() => composer.getByLabel("댓글").evaluate((el) => el === document.activeElement)));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(400);
+    check("M7. Escape closes an empty box for good", (await composer.count()) === 0);
+
+    // M8. 창이 좁아지고 넓어져도 쓰던 글이 남는다
+    await drag(A.id, 0, A.id, 60);
+    await composer.getByLabel("댓글").fill("옮겨 갈 글");
+    await page.setViewportSize({ width: 800, height: 900 });
+    const low = async () => { const b = await composer.boundingBox(); return b && near(b.y + b.height, 900, 2); };
+    check("M8. narrow: the box moves to the bottom with its text", (await until(low)) && (await composer.getByLabel("댓글").inputValue()) === "옮겨 갈 글");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    check("M8. wide again: beside the text with its text", (await until(async () => near(await topOf(composer), await lineOf(A.id, 60)))) && (await composer.getByLabel("댓글").inputValue()) === "옮겨 갈 글");
+    await composer.getByRole("button", { name: "취소" }).click();
+
+    // M9. 넓은 터치 화면
+    const pad = await browser.newContext({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true, storageState: await context.storageState() });
+    const tablet = await pad.newPage();
+    await tablet.goto(U(`/write/${post.id}/`));
+    await tablet.locator(`[data-leaf="${D.id}"]`).first().selectText();
+    const padComposer = tablet.getByRole("region", { name: "새 댓글" });
+    await padComposer.getByLabel("댓글").tap();
+    await tablet.waitForTimeout(400);
+    check("M9. wide touch screen: tapping the box keeps it", await padComposer.getByLabel("댓글").evaluate((el) => el === document.activeElement).catch(() => false));
+    await padComposer.getByLabel("댓글").fill("태블릿 댓글");
+    await padComposer.getByRole("button", { name: "댓글 달기" }).tap();
+    check("M9. wide touch screen: saved", await appears(tablet.locator(".comment-card", { hasText: "태블릿 댓글" })));
+    await pad.close();
+
+    // M10. 이전 버전: 댓글이 없어도 고르는 대로 옆에서 쓰고, 본문이 움직이지 않는다
+    const first = post;
+    post = await save([D], post);
+    await open2();
+    await v1Row.click();
+    await old.waitFor();
+    await cardAt(c5, oldPanel).waitFor();
+    const oldBody = async () => JSON.stringify([await pageTop(old), (await old.boundingBox()).width, (await old.boundingBox()).height]);
+    await leaf(A.id, old).selectText();
+    await appears(composer);
+    const still = await oldBody();
+    const oldTop = await pageTop(composer);
+    const onFirst = await write(post.id, "v1에 새로", oldPanel);
+    check("M10. old version: written beside its text, on that version", onFirst.anchor.versionId === first.latestVersion.id && near(await pageTop(cardAt(onFirst, oldPanel)), oldTop) && (await oldBody()) === still, `${await pageTop(cardAt(onFirst, oldPanel))} / ${oldTop}`);
+    if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/comments-margin.png`, fullPage: true }).catch(() => {});
+  }
 
   // C15. #141 고쳤다가 되돌린 초안을 저장: 버전도 댓글도 그대로, 초안은 남지 않는다. 제목만 바꾸면 새 버전이다
   {
@@ -644,7 +845,6 @@ try {
     post = await save([P3, P1, P2]);
     await open();
     await leaf(P1.id).selectText();
-    await pick.click();
     await write(post.id, "남아 있을 댓글");
     const before = await now();
     await main.getByRole("button", { name: "내용 수정" }).click();

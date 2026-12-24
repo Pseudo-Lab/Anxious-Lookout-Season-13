@@ -7,6 +7,7 @@ import { COMMENT_LIMITS } from "@/lib/comments/types";
 /** 댓글·답글 입력. 저장에 실패하면 입력을 그대로 둔다(닫는 것은 호출 측). Ctrl/⌘+Enter로 저장, 비어 있으면 Esc로 닫는다. */
 export default function CommentForm({
   label,
+  placeholder,
   submitLabel,
   initial = "",
   original = initial,
@@ -18,6 +19,7 @@ export default function CommentForm({
   onCancel,
 }: {
   label: string;
+  placeholder?: string;
   submitLabel: string;
   initial?: string;
   // 지금 저장된 글자. 입력이 이것과 같으면 저장할 것이 없다
@@ -67,6 +69,7 @@ export default function CommentForm({
         }}
         rows={3}
         aria-label={label}
+        placeholder={placeholder}
         aria-invalid={over || undefined}
         className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900"
       />
