@@ -42,6 +42,10 @@ need their current expectedVersion; draftId/expectedDraftRevision are paired.
 Saves append immutable versions immediately and retain active human drafts and
 public snapshots. Archive only when requested, with history preserved.
 
+A save whose content equals the latest version adds nothing: `versionCreated` is
+false and version, latestVersion and comments stay as they were (block ids are not
+compared). Report it as no change; do not retry it.
+
 ## Research wiki
 
 Materials are wiki entries, one source each. Relations are reasoned links

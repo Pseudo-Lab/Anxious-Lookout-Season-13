@@ -244,6 +244,16 @@ For the current block-content API, 0007 migration, preservation and restore gate
 use [BLOCK_POSTS.md](BLOCK_POSTS.md). The earlier Markdown/0006 checkpoint details
 above remain historical context and are not the current runtime's deployment target.
 
+## Repeated images and saves (#141)
+
+Contract: `agent-worktree-comm/api-contracts/issue141-storage-dedupe-v1.md`. No schema change.
+
+- An upload whose normalized bytes and type equal one of the owner's own images returns that image, also
+  when the quota is full. Deleted images and images whose file is missing or damaged are never reused.
+- Saving content equal to the latest version adds no version. `version` and `updatedAt` stay, a committed
+  draft still closes, and the response says `versionCreated: false`. All checks of a save run first, so
+  a stale base is still a 409. The compared fields are in `posts.same_content` and `Store.snapshot_values`.
+
 ## Comments on saved versions (#137)
 
 Contract: `agent-worktree-comm/api-contracts/issue137-post-comments-v1.md`. Code:

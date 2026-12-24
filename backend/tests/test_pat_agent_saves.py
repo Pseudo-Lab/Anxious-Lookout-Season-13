@@ -163,7 +163,8 @@ def test_every_mutation_response_satisfies_shared_terminal_contract(pat_client, 
     source = checked('research_material_save', material())
     checked('research_document_update', {'id': document['id'], 'expectedVersion': 1,
         'title': 'Revised document', 'content': 'Updated source'})
-    checked('research_material_update', {**material(), 'id': source['id'], 'expectedVersion': 1})
+    assert checked('research_material_update', {**material(), 'id': source['id'], 'expectedVersion': 1})['versionCreated'] is False
+    assert checked('research_material_update', {**material(title='Revised'), 'id': source['id'], 'expectedVersion': 1})['versionCreated'] is True
     relation = checked('research_relation_save', {'source': {'type': 'document', 'id': document['id']},
         'target': {'type': 'material', 'id': source['id']}, 'kind': 'uses_data', 'description': 'Cites the source', 'directed': True})
     revised = checked('research_relation_update', {'id': relation['id'], 'expectedVersion': 1,

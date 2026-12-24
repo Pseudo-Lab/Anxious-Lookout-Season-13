@@ -161,6 +161,14 @@ def nodes(document):
     for node in document['blocks']: yield from walk(node)
 
 
+def without_ids(document):
+    """The document's content alone. Node ids are identity, and a Markdown save makes new ones every time (#141)."""
+    def walk(node):
+        return {key: [walk(child) for child in value] if key in CHILDREN else value
+                for key, value in node.items() if key != 'id'}
+    return {**document, 'blocks': [walk(node) for node in document['blocks']]}
+
+
 def image_ids(document):
     return sorted({node['imageId'] for node in nodes(document) if node.get('type')=='image'})
 

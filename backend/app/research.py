@@ -381,8 +381,9 @@ class Store:
             result["publication"] = owned_publication_info(self, row)
         return result
 
-    def add_snapshot(self, row, body, previous=None):
-        """Append a version. Omitted summary/bibliography carry `previous` (the latest version)."""
+    @staticmethod
+    def snapshot_values(row, body, previous=None):
+        """What a save stores. Omitted summary/bibliography carry `previous` (the latest version)."""
         given = body.model_fields_set
         summary = body.summary if "summary" in given else getattr(previous, "summary", None)
         bibliography = None
@@ -391,13 +392,15 @@ class Store:
                 bibliography = body.bibliography.stored() if body.bibliography is not None else None
             else:
                 bibliography = getattr(previous, "bibliography", None)
+        return dict(title=body.title, content=body.content, source_url=getattr(body, "sourceUrl", None),
+                    collected_at=datetime.fromisoformat(body.collectedAt) if row.kind == "material" else None,
+                    content_kind=getattr(body, "contentKind", None), summary=summary, bibliography=bibliography)
+
+    def add_snapshot(self, row, body, previous=None):
+        """Append a version."""
         self.db.add(ContentVersion(item_id=row.id, owner_id=self.owner, kind=row.kind,
-                                  **self.author.columns(),
-                                  number=row.content_number, title=body.title, content=body.content,
-                                  source_url=getattr(body, "sourceUrl", None),
-                                  collected_at=datetime.fromisoformat(body.collectedAt) if row.kind == "material" else None,
-                                  content_kind=getattr(body, "contentKind", None),
-                                  summary=summary, bibliography=bibliography))
+                                  **self.author.columns(), number=row.content_number,
+                                  **self.snapshot_values(row, body, previous)))
         self.db.flush()
 
     def latest_version(self, row):
@@ -419,11 +422,14 @@ class Store:
             fail('conflict', 'The resource changed; reload before retrying', 409,
                  {'reason': 'resource_version', 'current': self.serialize_item(row)})
         previous = self.latest_version(row)
+        # #141: content equal to the latest version adds nothing; the item keeps its version and updatedAt.
+        if all(getattr(previous, key) == value for key, value in self.snapshot_values(row, body, previous).items()):
+            return {**self.serialize_item(row), "versionCreated": False}
         row.version += 1
         row.content_number += 1
         row.updated_at = datetime.now(timezone.utc)
         self.add_snapshot(row, body, previous)
-        return self.serialize_item(row)
+        return {**self.serialize_item(row), "versionCreated": True}
 
     @staticmethod
     def expect(row, expected):

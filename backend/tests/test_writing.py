@@ -159,7 +159,7 @@ def test_partial_snapshot_failure_rolls_back_all_states_and_retry(client, admin,
     from sqlalchemy.exc import OperationalError
     owner, auth = identity(client, admin)
     doc = create(client, auth, 'documents')
-    draft = make_draft(client, auth, doc)
+    draft = make_draft(client, auth, doc, content='Changed text')
     # #124: the proposal-accept case went with the chatbot's proposals.
     path = ROOT+'/'+draft['id']+'/commit'
     body = {'expectedVersion': 1, 'expectedDraftRevision': 1}

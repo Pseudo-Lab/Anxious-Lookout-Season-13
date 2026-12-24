@@ -106,6 +106,7 @@ def snapshot(value, kind):
         model.model_validate({key: value[key] for key in model.model_fields if key not in added or key in value})
         title = text(value['title'], 300, nonempty=True)
         require(title == title.strip())
+    require(type(value.get('versionCreated', True)) is bool)
     summary = value['saved']
     require(isinstance(summary, dict) and set(summary) == {
         'resourceType', 'id', 'title', 'versionId', 'versionNumber', 'destination'})
@@ -203,8 +204,12 @@ def success(name, value, arguments=None):
             kind = name.split('_')[1]
             snapshot(value, kind)
             target = getattr(body, 'postId', None) if kind == 'post' else getattr(body, 'id', None)
+            # Absent only from idempotent results stored before #141, when every save made a version.
+            created = value.get('versionCreated', True)
             if name.endswith('_save') and target is None and (body is not None or kind != 'post'):
-                require(value['version'] == 1 and value['latestVersion']['number'] == 1)
+                require(created and value['version'] == 1 and value['latestVersion']['number'] == 1)
+            if kind == 'post' and not created:
+                require(value['formatChanges'] == [])
             if body is not None:
                 saved_title = value['latestVersion']['title'] if kind == 'post' else value['title']
                 require(saved_title == body.title)
@@ -229,7 +234,8 @@ def success(name, value, arguments=None):
         if body is not None:
             expected = getattr(body, 'expectedVersion', None)
             if expected is not None:
-                require(value['version'] == expected + 1)
+                # A save equal to the latest version leaves the resource as it was.
+                require(value['version'] == expected + (value.get('versionCreated', True) is True))
             if hasattr(body, 'id'):
                 require(value['id'] == str(UUID(body.id)))
         return True

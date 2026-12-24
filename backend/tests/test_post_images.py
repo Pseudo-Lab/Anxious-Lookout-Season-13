@@ -22,10 +22,11 @@ def image_disk(tmp_path, monkeypatch):
     monkeypatch.setenv('POST_IMAGE_ROOT', str(tmp_path / 'data'))
 
 
-def picture(format='PNG'):
+def picture(format='PNG', color='red'):
+    # One color per image where a test needs distinct ones: equal uploads share one image (#141).
     stream = io.BytesIO()
     info = PngImagePlugin.PngInfo(); info.add_text('private', 'secret metadata')
-    Image.new('RGB', (12, 9), 'red').save(stream, format=format, pnginfo=info)
+    Image.new('RGB', (12, 9), color).save(stream, format=format, pnginfo=info)
     return stream.getvalue()
 
 
@@ -82,7 +83,7 @@ def test_owner_delete_references_and_foreign(client, admin):
     assert delete(client, auth, image).status_code == 409
     client.request('DELETE', '/api/research/post-drafts/'+draft['id'], json={'expectedDraftRevision': 1}, headers=headers(auth))
     assert delete(client, auth, image).status_code == 409  # discarded draft retained
-    unused = upload(client, auth).json()
+    unused = upload(client, auth, picture(color='blue')).json()
     key = str(uuid.uuid4())
     assert delete(client, auth, unused, key).status_code == 200
     assert delete(client, auth, unused, key).status_code == 200
@@ -144,9 +145,10 @@ def test_concurrent_quota_and_delete_reference_serialization(client, admin, monk
     from concurrent.futures import ThreadPoolExecutor
     _, auth = identity(client, admin)
     size = len(post_images.normalize(picture(), 'image/png')[0])
+    assert size == len(post_images.normalize(picture(color='lime'), 'image/png')[0])
     monkeypatch.setattr(post_images, 'QUOTA', size)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: upload(client, auth), range(2)))
+        results = list(pool.map(lambda color: upload(client, auth, picture(color=color)), ['red', 'lime']))
     assert sorted(r.status_code for r in results) == [201, 413]
     image = next(r.json() for r in results if r.status_code == 201)
     def race(action):
@@ -198,7 +200,7 @@ def test_restored_volume_modes_are_private(tmp_path, monkeypatch):
 def test_nested_alt_does_not_publish_hidden_image(client, admin):
     _, auth = identity(client, admin)
     hidden = upload(client, auth).json()
-    visible = [upload(client, auth).json() for _ in range(3)]
+    visible = [upload(client, auth, picture(color=color)).json() for color in ('green', 'blue', 'white')]
     body = {'format':'post-blocks','version':1,'blocks':[
         {'id':str(uuid.uuid4()),'type':'image','imageId':image['id'],
          'alt':f"![hidden]({hidden['url']})", 'caption':[]}
@@ -214,7 +216,7 @@ def test_nested_alt_does_not_publish_hidden_image(client, admin):
 def test_usage_lists_all_retained_kinds_without_duplicates(client,admin):
     owner,auth=identity(client,admin)
     image=upload(client,auth).json()
-    unused=upload(client,auth).json()
+    unused=upload(client,auth,picture(color='blue')).json()
     def usages():
         response=client.get('/api/research/post-images')
         assert response.status_code==200 and response.headers['cache-control']=='no-store'
@@ -250,7 +252,7 @@ def test_usage_lists_all_retained_kinds_without_duplicates(client,admin):
 
 def test_usage_pagination_and_owner_isolation(client,admin):
     _,auth=identity(client,admin)
-    used=upload(client,auth).json();unused=upload(client,auth).json()
+    used=upload(client,auth).json();unused=upload(client,auth,picture(color='blue')).json()
     make_draft(client,auth,coverImageId=used['id'])
     first=client.get('/api/research/post-images',params={'limit':1}).json()
     assert len(first['items'])==1 and first['nextCursor']
