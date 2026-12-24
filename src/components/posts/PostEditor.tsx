@@ -93,7 +93,8 @@ export default function PostEditor({
   // 이미지 업로드 중에는 저장·닫기·버리기를 잠근다(완료 결과가 닫힌 편집기나 저장된 버전 밖에 남지 않게).
   const [uploading, setUploading] = useState(false);
   // 본문 문제가 있는 동안 새 버전 저장·닫기를 막는다(리뷰 M1).
-  const buffer = bufferTarget(editor.draft?.id ?? resumeDraft?.id, post?.id);
+  // 이어 쓰던 초안이 닫혔으면(#141) 다시 열 때 찾는 대상과 같게 지금 초안만 본다(처음에는 resumeDraft).
+  const buffer = bufferTarget(editor.draft?.id, post?.id);
   const [bodyProblemState, setBodyProblemState] = useState<BodyProblem | null>(null);
   const bodyProblem = bodyProblemState?.error ?? null;
   // #36: 서버가 이 화면보다 새 문서 계약을 요구해 저장을 거절했다. 저장·닫기를 막고 새로고침을 안내한다(입력은 화면과 버퍼에 남는다).

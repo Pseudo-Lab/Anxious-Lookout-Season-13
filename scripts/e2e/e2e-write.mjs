@@ -316,8 +316,10 @@ check(
   await page.unroute("**/api/research/post-images", hold);
   check("WP3b2. upload whose place was deleted is not inserted, and asks to upload again", told && (await bodyBox().locator("figure[data-type=post-image]").count()) === 0 && !(await main.innerText()).includes("내 이미지"));
   // #141 이미 올린 파일을 다시 올리면 기존 이미지가 온다: 두 번 넣어도 저장된 이미지는 하나다
-  const figures = bodyBox().locator("figure[data-type=post-image] img");
+  const figures = bodyBox().locator("figure[data-type=post-image] img[src]");
   for (const n of [1, 2]) {
+    await bodyBox().locator("p", { hasText: "새로 쓴 본문" }).click();
+    await page.keyboard.press("End");
     await uploadViaToolbar({ name: `again-${n}.png`, mimeType: "image/png", buffer: PNG });
     await figures.nth(n - 1).waitFor();
   }
@@ -500,6 +502,52 @@ check(
   } finally {
     await setMock("postRevision=1.1");
   }
+}
+
+// WP3g. #141 r1 blocker: 이어 쓰던 초안을 원래 내용으로 되돌려 저장하면 초안이 닫힌다. 그 뒤 저장하지 못한 입력(상한 초과, 서버 거절)도
+//        화면을 떠났다 돌아오면 되살아난다.
+for (const kind of ["over the limit", "rejected"]) {
+  const content = { format: "post-blocks", version: 1, blocks: [{ id: crypto.randomUUID(), type: "paragraph", runs: [{ text: "기준 본문", marks: [] }], align: "left" }] };
+  const d = (await api.send("POST", "/research/post-drafts", { title: "되돌린 초안", content, description: "", tags: [], coverImageId: null, documentIds: [] })).body;
+  const { post } = (await api.send("POST", `/research/post-drafts/${d.id}/commit`, { expectedDraftRevision: d.revision })).body;
+  const title = main.getByLabel("제목", { exact: true });
+  const draftNow = async () => (await api.get(`/research/posts/${post.id}/draft`)).draft;
+  await page.goto(U(`/write/${post.id}/`));
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  await title.fill("잠깐 고친 제목");
+  await saved();
+  await page.reload();
+  await main.getByRole("button", { name: "초안 이어서 편집" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  await title.fill("되돌린 초안");
+  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  const told = await appears(main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다."));
+  check(`WP3g. ${kind}: resumed draft undone and saved: no draft left`, told && (await draftNow()) === null);
+  try {
+    if (kind === "rejected") {
+      await setMock("postRevision=1.2");
+      await title.fill("거절된 새 제목");
+      await main.getByText("새 버전의 편집기가 있습니다", { exact: false }).waitFor({ timeout: 15000 });
+    } else {
+      await bodyBox().locator("p").first().click();
+      await page.keyboard.press("End");
+      await page.keyboard.insertText("되돌린뒤표식" + "x".repeat(20001));
+      await main.getByText("저장할 수 있는 크기·개수 상한을 넘었습니다", { exact: false }).waitFor();
+    }
+    await main.getByRole("link", { name: "← 내 글" }).click();
+    await page.waitForURL(U("/write/"));
+    await page.goBack();
+    await main.getByRole("button", { name: "내용 수정" }).click();
+    await bodyBox().waitFor({ timeout: 15000 });
+    const back = await appears(main.getByText("저장하지 못하고 떠났던", { exact: false }));
+    const input = kind === "rejected" ? await title.inputValue() : await bodyBox().innerText();
+    check(`WP3g. ${kind}: input typed after that is restored on return`, back && input.includes(kind === "rejected" ? "거절된 새 제목" : "기준 본문되돌린뒤표식"), input.slice(0, 60));
+  } finally {
+    await page.goto(U("/write/"));
+    await setMock("postRevision=1.1");
+  }
+  await api.send("DELETE", `/research/posts/${post.id}`, { expectedVersion: post.version });
 }
 
 // WP3f. 리뷰 round2 M1: 되살린 입력을 다시 저장하는 요청이 끝나기 전에 또 떠나도 입력을 잃지 않는다.

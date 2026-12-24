@@ -275,7 +275,8 @@ check("R5. incoming relation on material A reads inverse", await appears(main.ge
   await box.fill("다수 후보");
   const listbox = main.getByRole("listbox", { name: "자료 후보" });
   await listbox.getByRole("option", { name: "다수 후보 30" }).waitFor();
-  check("J2. first page holds 30 candidates", (await listbox.getByRole("option").count()) === 30);
+  const firstPage = await listbox.getByRole("option").allInnerTexts();
+  check("J2. first page holds 30 candidates", firstPage.length === 30, `${firstPage.length}: ${firstPage.join(", ")}`);
   for (let i = 0; i < 30; i++) await box.press("ArrowDown");
   await listbox.getByRole("option", { name: "다수 후보 31" }).waitFor({ timeout: 8000 });
   const activeId = await box.getAttribute("aria-activedescendant");
