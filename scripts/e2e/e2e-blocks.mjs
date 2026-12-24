@@ -759,6 +759,100 @@ await H.fresh();
 await H.main.getByLabel("본문 이미지 파일").setInputFiles({ name: "a.gif", mimeType: "image/gif", buffer: Buffer.from("GIF89a") });
 check("I3. unsupported image type refused with a notice", (await H.main.getByText("PNG, JPEG, WebP 이미지만").count()) === 1);
 
+// I4. #142 이미지를 연속으로·한꺼번에 올려도 커서를 옮기지 않은 채 모두 올린 순서대로 남는다(앞 이미지·쓰던 설명이 사라지지 않는다)
+{
+  // 서버가 서로 다른 이미지로 보도록 끝에 글자를 붙인다. same이면 같은 파일이다.
+  const file = (name, same = false) => ({ name: `${name}.png`, mimeType: "image/png", buffer: same ? PNG : Buffer.concat([PNG, Buffer.from(name)]) });
+  const pick = (...files) => H.main.getByLabel("본문 이미지 파일").setInputFiles(files);
+  const images = (doc) => blocks(doc).filter((b) => b.type === "postImage");
+  const names = async () => images(await H.doc()).map((b) => b.attrs.alt + (textOf(b) ? `(${textOf(b)})` : "")).join(" ");
+  const figures = H.editor.locator("figure[data-type=post-image]");
+  const settled = async (n) => {
+    await figures.nth(n - 1).waitFor({ timeout: 10000 }).catch(() => {});
+    await H.main.getByText("이미지를 올리는 중", { exact: false }).first().waitFor({ state: "detached", timeout: 10000 }).catch(() => {});
+  };
+  /** 파일 여러 개를 담은 붙여넣기·끌어놓기 이벤트를 편집기에 보낸다. 끌어놓기는 첫 문단의 글자 끝에 놓는다. */
+  const send = (kind, ...files) =>
+    page.evaluate(
+      ([kind, files]) => {
+        const dt = new DataTransfer();
+        for (const f of files) dt.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: "image/png" }));
+        const el = document.querySelector(".ProseMirror");
+        if (kind === "paste") return void el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+        const range = document.createRange();
+        range.selectNodeContents(el.querySelector("p"));
+        const box = range.getBoundingClientRect();
+        el.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, clientX: box.right - 1, clientY: box.top + box.height / 2, bubbles: true, cancelable: true }));
+      },
+      [kind, files.map((f) => ({ name: f.name, b64: f.buffer.toString("base64") }))]
+    );
+
+  await H.fresh();
+  await page.keyboard.type("before");
+  await pick(file("one"));
+  await settled(1);
+  await pick(file("two"));
+  await settled(2);
+  check("I4. two uploads in a row: both stay, in order", (await names()) === "one two", await names());
+  await page.keyboard.type("caption");
+  await pick(file("three"));
+  await settled(3);
+  check("I4. an upload while writing a caption keeps the image and its caption", (await names()) === "one two(caption) three", await names());
+  const written = await H.blocks();
+  const stored = (written.doc?.blocks ?? []).filter((b) => b.type === "image").map((b) => b.imageId);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await settled(3);
+  const again = images(await H.doc()).map((b) => b.attrs.imageId);
+  check("I4. saved and reopened: the same images in the same order", stored.length === 3 && new Set(stored).size === 3 && JSON.stringify(again) === JSON.stringify(stored) && (await names()) === "one two(caption) three", `${stored} / ${again}`);
+
+  await H.fresh();
+  await pick(file("same-1", true));
+  await settled(1);
+  await pick(file("same-2", true));
+  await settled(2);
+  const twice = images(await H.doc()).map((b) => b.attrs.imageId);
+  check("I4. the same file twice in a row stays twice", twice.length === 2 && twice[0] === twice[1], JSON.stringify(twice));
+
+  for (const [kind, add] of [["picked", pick], ["pasted", (...f) => send("paste", ...f)], ["dropped", (...f) => send("drop", ...f)]]) {
+    await H.fresh();
+    await page.keyboard.type("before");
+    await add(file("one"), file("two"), file("three"));
+    await settled(3);
+    check(`I4. three images ${kind} at once stay in order after the text`, (await names()) === "one two three" && textOf(blocks(await H.doc())[0]) === "before", await names());
+  }
+
+  // 먼저 붙여넣은 이미지가 늦게 끝나도 붙여넣은 순서대로 놓인다
+  await H.fresh();
+  let release;
+  const held = new Promise((r) => (release = r));
+  let first = true;
+  const hold = async (route) => {
+    if (first) {
+      first = false;
+      await held;
+    }
+    return route.continue().catch(() => {});
+  };
+  await page.route("**/api/research/post-images", hold);
+  await send("paste", file("slow"));
+  await send("paste", file("fast"));
+  await figures.first().waitFor({ timeout: 10000 }).catch(() => {});
+  const early = await names();
+  release();
+  await settled(2);
+  await page.unroute("**/api/research/post-images", hold);
+  check("I4. a slow first paste still comes before the second", early === "fast" && (await names()) === "slow fast", `${early} / ${await names()}`);
+
+  // 이미지를 선택한 채 올리면 바로 뒤에 놓인다
+  await H.fresh();
+  await pick(file("chosen"));
+  await settled(1);
+  await figures.first().locator("img[src]").click();
+  await pick(file("next"));
+  await settled(2);
+  check("I4. an upload with an image selected goes right after it", (await names()) === "chosen next", await names());
+}
+
 // A1. 여러 블록을 섞은 실제 편집 결과가 post-blocks v1 검사를 통과한다(adapter)
 await H.fresh();
 await typeKo("첫 문단");
