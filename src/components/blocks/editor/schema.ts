@@ -1,6 +1,6 @@
 import { Extension, Node, mergeAttributes, type Extensions } from "@tiptap/core";
-import { NodeSelection, Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { Node as PMNode, ResolvedPos } from "@tiptap/pm/model";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import Document from "@tiptap/extension-document";
 import Paragraph from "@tiptap/extension-paragraph";
@@ -171,6 +171,35 @@ const PostHardBreak = HardBreak.extend({
   },
 });
 
+// ---- #142 설명 칸이 있는 블록(이미지·영상). 빈 설명 칸은 편집기가 빈 문단처럼 다뤄, 거기에 블록을 넣으면 그림이 통째로 바뀐다.
+// 설명 칸에 있거나 그 블록을 선택했으면 바로 뒤에 넣는다. ----
+const FIGURES = ["postImage", "embed"];
+/** 설명 칸 안의 위치면 그 블록 바로 뒤, 아니면 null. */
+export const afterCaption = ($pos: ResolvedPos) => (FIGURES.includes($pos.parent.type.name) ? $pos.after() : null);
+export const afterFigure = (sel: Selection) =>
+  sel instanceof NodeSelection && FIGURES.includes(sel.node.type.name) ? sel.to : afterCaption(sel.$from);
+
+const PostHorizontalRule = HorizontalRule.extend({
+  group: "block flow",
+  addCommands() {
+    const parent = this.parent?.();
+    return {
+      setHorizontalRule: () => (props) => {
+        const { state, tr, dispatch } = props;
+        const at = afterFigure(state.selection);
+        if (at === null) return parent?.setHorizontalRule?.()(props) ?? false;
+        if (dispatch) {
+          tr.insert(at, state.schema.nodes.horizontalRule.create());
+          // 맨 끝이면 이어 쓸 문단을 둔다(기본 동작과 같게)
+          if (!tr.doc.resolve(at + 1).nodeAfter) tr.insert(at + 1, state.schema.nodes.paragraph.create());
+          tr.setSelection(Selection.near(tr.doc.resolve(at + 1))).scrollIntoView();
+        }
+        return true;
+      },
+    };
+  },
+});
+
 // ---- 단 배치(columns > column). 2~3단, width는 1~4 가중치. ----
 const Columns = Node.create({
   name: "columns",
@@ -191,7 +220,9 @@ const Columns = Node.create({
             widths.map((width) => schema.nodes.column.create({ width }, schema.nodes.paragraph.create()))
           );
           if (dispatch) {
-            tr.replaceSelectionWith(node);
+            const after = afterFigure(state.selection);
+            if (after === null) tr.replaceSelectionWith(node);
+            else tr.insert(after, node);
             // 넣은 뒤 커서를 첫 단의 문단으로 옮긴다(columns·column·paragraph 여는 위치 다음)
             let at = -1;
             tr.doc.descendants((n, pos) => {
@@ -284,11 +315,9 @@ export const PostImage = Node.create({
   addCommands() {
     return {
       insertPostImage:
-        (attrs: { imageId: string; alt: string }, at?: number) =>
-        ({ commands }) => {
-          const node = { type: "postImage", attrs: { ...attrs, widthPercent: 100, align: "center" } };
-          return at === undefined ? commands.insertContent(node) : commands.insertContentAt(at, node);
-        },
+        (attrs: { imageId: string; alt: string }, at: number, moveCursor = true) =>
+        ({ commands }) =>
+          commands.insertContentAt(at, { type: "postImage", attrs: { ...attrs, widthPercent: 100, align: "center" } }, { updateSelection: moveCursor }),
     };
   },
 });
@@ -324,8 +353,12 @@ export const Embed = Node.create({
     return {
       insertYouTube:
         (resourceId: string) =>
-        ({ commands }) =>
-          YOUTUBE_ID.test(resourceId) && commands.insertContent({ type: "embed", attrs: { provider: "youtube", resourceId } }),
+        ({ state, commands }) => {
+          if (!YOUTUBE_ID.test(resourceId)) return false;
+          const node = { type: "embed", attrs: { provider: "youtube", resourceId } };
+          const after = afterFigure(state.selection);
+          return after === null ? commands.insertContent(node) : commands.insertContentAt(after, node);
+        },
     };
   },
 });
@@ -869,7 +902,7 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
         };
       },
     }).configure({ defaultLanguage: "plain", enableTabIndentation: true, tabSize: 2 }),
-    HorizontalRule.extend({ group: "block flow" }),
+    PostHorizontalRule,
     PostHardBreak,
     Bold,
     Italic,
@@ -934,7 +967,7 @@ declare module "@tiptap/core" {
       evenColumns: () => ReturnType;
     };
     postImage: {
-      insertPostImage: (attrs: { imageId: string; alt: string }, at?: number) => ReturnType;
+      insertPostImage: (attrs: { imageId: string; alt: string }, at: number, moveCursor?: boolean) => ReturnType;
     };
     embed: {
       insertYouTube: (resourceId: string) => ReturnType;

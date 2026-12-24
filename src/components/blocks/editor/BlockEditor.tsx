@@ -11,7 +11,7 @@ import { CODE_LANGUAGES, FONT_SIZES, type Align } from "@/lib/blocks/types";
 import { textColorStyle } from "@/lib/blocks/userColor";
 import { blockExtensions, isAllowedLink, youtubeIdFrom } from "./schema";
 import { EmbedWithView, PostImageWithView } from "./nodeViews";
-import { ImageUploads, endUpload, setUploadHandler, imageFileProblem, pendingUploads, startUpload, uploadPosition } from "./uploads";
+import { ImageUploads, endUpload, imageFileProblem, insertUpload, pendingUploads, setUploadHandler, startUploads, uploadPlace } from "./uploads";
 
 // #32 고정 블록 편집기(Tiptap v3 headless). 저장 형식 변환(adapter)은 이 컴포넌트 밖에서 한다.
 // 작성 화면에서만 client-only로 불러온다(공개 페이지는 자체 renderer를 쓴다).
@@ -446,32 +446,24 @@ export default function BlockEditor({ initialContent, onChange, onUploading, onR
   async function uploadFiles(files: File[], pos: number) {
     const editor = editorRef.current;
     if (!editor) return;
+    const jobs: { f: File; id: string }[] = [];
     for (const f of files) {
       const problem = imageFileProblem(f);
-      if (problem) {
-        setNotice(problem);
-        continue;
-      }
-      const id = uuidV4();
-      startUpload(editor.view, id, pos);
-      setUploading((n) => n + 1);
+      if (problem) setNotice(problem);
+      else jobs.push({ f, id: uuidV4() });
+    }
+    if (jobs.length === 0) return;
+    startUploads(editor.view, jobs.map((j) => j.id), pos);
+    setUploading((n) => n + jobs.length);
+    for (const { f, id } of jobs) {
       const res = await runRef.current(`post-image:upload:${f.name}:${f.size}:${f.lastModified}:${f.type}`, (ctx) => uploadPostImage(f, ctx));
       setUploading((n) => n - 1);
       if (editor.isDestroyed) return;
-      const at = uploadPosition(editor.state, id);
-      endUpload(editor.view, id);
-      if (!res.ok) {
-        setNotice(postErrorMessage(res.failure));
-        continue;
-      }
-      if (at === null || !editor.isEditable) {
-        // #44: 내 이미지 목록이 없으므로 다시 올리도록 안내한다
-        setNotice("올렸지만 넣을 자리가 없어져 본문에 넣지 않았습니다. 이미지를 다시 올려 주세요.");
-        continue;
-      }
       const alt = f.name.replace(/\.[^.]+$/, "").replace(/[\r\n]+/g, " ").trim().slice(0, 100);
-      editor.chain().insertPostImage({ imageId: res.data.id, alt }, at).run();
-      pos = uploadPosition(editor.state, id) ?? editor.state.selection.from;
+      if (res.ok && editor.isEditable && insertUpload(editor, id, { imageId: res.data.id, alt })) continue;
+      endUpload(editor.view, id);
+      // #44: 내 이미지 목록이 없으므로 다시 올리도록 안내한다
+      setNotice(res.ok ? "올렸지만 넣을 자리가 없어져 본문에 넣지 않았습니다. 이미지를 다시 올려 주세요." : postErrorMessage(res.failure));
     }
   }
 
@@ -512,13 +504,14 @@ export default function BlockEditor({ initialContent, onChange, onUploading, onR
       <input
         ref={fileInput}
         type="file"
+        multiple
         accept="image/png,image/jpeg,image/webp"
         aria-label="본문 이미지 파일"
         className="sr-only"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (files.length) void uploadFiles(files, editor.state.selection.from);
+          if (files.length) void uploadFiles(files, uploadPlace(editor.state));
         }}
       />
       {notice && (
