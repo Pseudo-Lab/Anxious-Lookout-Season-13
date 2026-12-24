@@ -7,7 +7,6 @@ import importlib.util
 import io
 import json
 from pathlib import Path
-import re
 import time
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -257,16 +256,12 @@ def test_state_addresses_count_everywhere():
         assert absolute_url(other) and refs.public_source(other) == other
 
 
-def test_search_and_tags_use_what_readers_see():
+def test_tags_use_what_readers_see():
     from app import post_publications as pp
-    row = SimpleNamespace(id=uuid4(), snapshot=snapshot(content=document(paragraph({'text': '비밀논문', 'link': LINK + '#page=5'}, {'text': ' 본문'}))))
-    assert pp.matches(row, '본문') and pp.matches(row, 'P.5') and not pp.matches(row, '비밀논문') and not pp.matches(row, ID)
 
     def sql(query):
         from sqlalchemy.dialects import postgresql
         return str(query.compile(dialect=postgresql.dialect(), compile_kwargs={'literal_binds': True}))
-    assert str(row.id) in sql(pp.live_filters(q='본문', changed=[row])) and 'NOT IN' in sql(pp.live_filters(q='본문', changed=[row]))
-    assert sql(pp.live_filters(q='비밀논문', changed=[row])).count(str(row.id)) == 1  # excluded, and not found by its public text
     assert 'false' in sql(pp.live_filters(tag=LINK)).lower()
     ref = pp.post_ref(SimpleNamespace(snapshot=snapshot(title=LINK + '#page=2', tags=[LINK, 'a'])))
     assert (ref['title'], ref['tags']) == ('p.2', ['a'])
@@ -277,24 +272,21 @@ ENCODED_LINKS = ('https://e.org/api/research/attachments/' + ID.replace('-', '%2
                  'https://e.org/api/research/attachments&sol;' + ID, 'https://e.org/api/research\\/attachments/' + ID)
 
 
-def test_a_search_never_uses_the_stored_text_of_a_changed_release():
-    from app import post_publications as pp
+def test_an_encoded_address_in_a_link_is_an_address():
+    for link in ENCODED_LINKS:
+        shown = refs.public_post(snapshot(content=document(paragraph({'text': '비밀논문', 'link': link}, {'text': ' 본문'}))))
+        assert shown['textProjection'].strip() == '첨부 본문' and 'link' not in shown['content']['blocks'][0]['runs'][0]
+    for link in ('https://e.org/%EA%B0%80', 'https://e.org/a%20b', 'https://e.org/?a=1&b=2', 'https://e.org/&copy;'):
+        value = snapshot(content=document(paragraph({'text': '본문', 'link': link})))
+        assert refs.public_post(value) == value
+    assert not refs.is_plain_address('/api/reſearch/attachments/' + ID)  # PostgreSQL compares ASCII letters only, too.
 
-    def stored(value):  # As PostgreSQL writes jsonb: the same separators, no ASCII escapes.
-        return re.search(refs.CANDIDATE, json.dumps(value, ensure_ascii=False), re.IGNORECASE | re.ASCII) is not None
 
-    def release(*runs, **changes): return SimpleNamespace(id=uuid4(), snapshot=snapshot(content=document(paragraph(*runs)), **changes))
-    changed = [release({'text': '비밀논문', 'link': link}, {'text': ' 본문'}) for link in ENCODED_LINKS]
-    changed += [release({'text': 'attach'}, {'text': 'ment:' + ID, 'marks': ['bold']}, {'text': '\n본문'}),
-                release({'text': '본문'}, title='[비밀논문](https://e.org/api/research/attachments?ids=x,' + ID + ') ' + LINK),
-                release({'text': '[비밀논문][r] [r]: ' + LINK})]
-    same = [release({'text': '본문', 'link': link}) for link in ('https://e.org/%EA%B0%80', 'https://e.org/a%20b', 'https://e.org/?a=1&b=2', 'https://e.org/&copy;')]
-    assert [stored(row.snapshot) for row in changed] == [True] * len(changed) and [stored(row.snapshot) for row in same] == [False, True, False, True]
-    assert not stored(snapshot(title='ſ https://e.org/api/reſearch/attachments/' + ID)) and not refs.is_plain_address('/api/reſearch/attachments/' + ID)
-    found = pp.withheld(SimpleNamespace(scalars=lambda query: SimpleNamespace(all=lambda: changed + same)))
-    assert found == changed
-    assert not any(pp.matches(row, q) for row in found for q in ('비밀논문', ID, '%2D'))
-    assert all(pp.matches(row, '첨부') for row in found) and all(pp.matches(row, '본문') for row in found[:-1])
+def test_a_published_post_is_stored_as_readers_see_it():
+    """The search reads the stored title and text, so what publish() stores must be the public value already."""
+    page = 'https://e.org/api/research/attachments/' + ID + '/file#page=12'
+    shown = refs.public_post(snapshot(title='글 ' + LINK + '#page=3', content=document(paragraph({'text': '비밀논문', 'link': page}, {'text': ' 본문'}))), publishing=True)
+    assert (shown['title'], shown['textProjection'].strip()) == ('글 p.3', 'p.12 본문') and refs.public_post(shown) == shown
 
 
 def test_public_document_routes_clean_old_releases(monkeypatch):

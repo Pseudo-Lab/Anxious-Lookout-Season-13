@@ -92,8 +92,8 @@ def test_listing_returns_total_and_keeps_public_cache_headers(api):
     reply = client.get('/api/public/posts', params={'q': '검색', 'author': 'octo'})
     assert reply.status_code == 200 and reply.json() == {'items': [], 'nextCursor': None, 'total': 7}
     assert reply.headers['Cache-Control'] == 'public, max-age=0, must-revalidate' and reply.headers['ETag']
-    # #106: first the rows whose public text differs from the stored one, then the page and the count.
-    assert '~*' in sql(db.statements[0]) and "= 'octo'" in sql(db.statements[1]) and 'count(*)' in sql(db.statements[2])
+    # The page and the count, nothing else: a search must not read releases beyond its page (#106).
+    assert len(db.statements) == 2 and "= 'octo'" in sql(db.statements[0]) and 'count(*)' in sql(db.statements[1])
 
 
 def test_listing_rejects_bad_author(api):

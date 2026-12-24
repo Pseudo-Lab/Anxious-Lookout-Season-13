@@ -18,14 +18,11 @@ from uuid import NAMESPACE_URL, uuid5
 from markdown_it import MarkdownIt
 
 UUID = r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
-# Also run by PostgreSQL (~*) to find public text that needs the Python functions below.
+# Also run by PostgreSQL (~*) to leave such tags out of /post-tags.
 # The last part is the state query (?ids=a,b); a second address inside it starts a match of its own. White space is
 # spelled out and case ignored for ASCII only, because Python and PostgreSQL differ beyond that.
 ADDRESS = (r'(?:attachment:(?://)?|/api/research/(?:agent/v1/)?attachments(?:/|/?\?(?:(?!/api/research/)[^]["\'()<>` \t\n\r\f\v])*))' + UUID)
 CORE = re.compile(ADDRESS, re.IGNORECASE | re.ASCII)
-# For PostgreSQL, on a stored post as JSON text: every release whose readers may see other text than it holds. The links
-# of a post are read as a browser does (loosened), which SQL cannot do, so any link written with escapes counts.
-CANDIDATE = ADDRESS + r'|"link": "(?:[^"\\]|\\.)*(?:%[2-7][0-9a-f]|&(?:#|[a-z0-9]+;)|\\\\)'
 SCHEME = re.compile(r'attachment:(?://)?(' + UUID + r')([?#][^\s<>"\'`()\[\]]*)?', re.IGNORECASE)
 QUERY = re.compile(r'/api/research/[^?]*\?', re.IGNORECASE)
 QUERY_REST = re.compile(r'[^\s<>"\'`()\[\]\x7f-\U0010ffff]*')

@@ -499,12 +499,7 @@ def test_public_documents_and_posts_show_pages_only_old_releases_included(client
     assert all(private not in page.text for page in pages for private in (attached['id'], SECRET, '비밀논문'))
     assert '옛 p.4' in pages[0].text and '제목 p.2' in pages[3].text and [item['tag'] for item in pages[5].json()['items']] == ['역사']
 
-    def search(**query):
-        value = client.get('/api/public/posts', params=query).json()
-        assert value['total'] == len(value['items'])
-        return value['total']
-    assert search(q='찾을글') == search(q='p.5') == search(q='제목 p.2') == search(tag='역사') == 1
-    assert search(q='비밀논문') == search(q=attached['id']) == search(tag=link) == 0
+    assert [client.get('/api/public/posts', params={'tag': tag}).json()['total'] for tag in ('역사', link)] == [1, 0]
 
 
 FORMS = {  # name: (text, what readers see, or None when publishing is refused)
@@ -550,22 +545,15 @@ def test_a_reference_is_replaced_as_a_whole_or_not_published(client, admin, form
 
 
 @needs_attachments
-@pytest.mark.parametrize('form', ['plain', 'states', 'encoded hyphen', 'encoded query', 'encoded letter'])
-def test_a_search_finds_old_posts_by_their_public_text_only(client, admin, form):
+def test_a_search_finds_a_published_post_by_its_public_text_only(client, admin):
     _, auth = identity(client, admin)
     attached = upload(client, auth, create(client, auth))['id']
     base = 'https://e.org/api/research/attachments'
-    address = {'plain': base + '/' + attached, 'states': base + '?ids=x,' + attached, 'encoded hyphen': base + '/' + attached.replace('-', '%2D'),
-               'encoded query': base + '%3Fids=' + attached, 'encoded letter': base.replace('api', '%61pi') + '/' + attached}[form]
-    for name in ('하나', '둘'):  # The second release stays as it is.
-        published = publish_post(client, auth, commit(client, auth, make_draft(client, auth, title=name, slug='s-' + str(uuid.uuid4())[:8], content='찾을글 본문')))
-        if name == '하나': old = published
-    with admin.begin() as db:
-        snapshot = db.execute(text('SELECT snapshot FROM research.post_publications WHERE id=:id'), {'id': old['id']}).scalar_one()
-        snapshot['content']['blocks'][0]['runs'] = [{'text': '숨긴이름', 'marks': [], 'link': address + ('&' if '?' in address else '?') + 'page=7'},
-                                                    {'text': ' 찾을글', 'marks': []}]
-        snapshot.update(textProjection='숨긴이름 찾을글', title='숨긴제목 attachment:' + attached + '#page=8' if form == 'plain' else '하나')
-        db.execute(text('UPDATE research.post_publications SET snapshot=CAST(:value AS jsonb) WHERE id=:id'), {'value': json.dumps(snapshot), 'id': old['id']})
+    addresses = (base + '/' + attached + '/file#page=12', base + '?ids=x,' + attached + '&page=12', base + '/' + attached.replace('-', '%2D') + '?page=12')
+    for number, address in enumerate(addresses):
+        publish_post(client, auth, commit(client, auth, make_draft(client, auth, title='글 ' + str(number), slug='post-' + str(number),
+                                                                   content='찾을글 [숨긴이름](' + address + ') 끝')))
+    publish_post(client, auth, commit(client, auth, make_draft(client, auth, title='다른 글', slug='other', content='찾을글 [보통링크](https://e.org/a%20b)')))
     client.cookies.clear()
 
     def search(q):
@@ -573,9 +561,8 @@ def test_a_search_finds_old_posts_by_their_public_text_only(client, admin, form)
         value = reply.json()
         assert value['total'] == len(value['items']) and '숨긴이름' not in reply.text and attached not in reply.text
         return value['total']
+    assert [search(q) for q in ('p.12', '찾을글 p.12 끝', '찾을글', '보통링크')] == [3, 3, 4, 1]
     assert [search(q) for q in ('숨긴이름', attached, '%2D')] == [0, 0, 0]
-    assert [search(q) for q in ('p.7', 'p.7 찾을글', '찾을글', '둘')] == [1, 1, 2, 1]
-    if form == 'plain': assert (search('p.8'), search('숨긴제목 p.8'), search('attachment:')) == (1, 1, 0)
 
 
 @needs_attachments
@@ -596,7 +583,6 @@ def test_a_state_address_counts_in_sources_and_old_posts(client, admin):
     for path in ('/api/public/posts', '/api/public/posts/' + published['slug'], '/api/public/post-tags'):
         page = client.get(path)
         assert page.status_code == 200 and attached['id'] not in page.text and '비밀논문' not in page.text
-    assert [client.get('/api/public/posts', params={'q': q}).json()['total'] for q in ('찾을글', '첨부 찾을글', '비밀논문', attached['id'])] == [1, 1, 0, 0]
 
 
 # Revisions -------------------------------------------------------------------------

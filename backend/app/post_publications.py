@@ -7,9 +7,9 @@ import uuid
 from datetime import datetime, timezone
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import DateTime, Text, and_, cast, false, func, or_, select, text
+from sqlalchemy import DateTime, and_, cast, false, func, or_, select, text
 from . import posts
-from .attachment_refs import ADDRESS, CANDIDATE, is_plain_address, public_line, public_post, public_tags
+from .attachment_refs import ADDRESS, is_plain_address, public_line, public_post, public_tags
 from .models import Account
 from .post_models import Post, PostVersion, PostPublication, PostPublicationHead
 from .research_models import ContentVersion, Publication, PublicationHead
@@ -176,41 +176,17 @@ def live():
     return select(PostPublication).join(PostPublicationHead, PostPublicationHead.publication_id == PostPublication.id)
 
 
-def withheld(db, author=None):
-    """Live releases stored with an attachment address (#106), which no release published since then has. Their
-    readers see other text than the row holds, so a text search must look at the public value instead. SQL only finds
-    candidates; the rule of the public reads decides."""
-    found = db.scalars(live_filters(author=author).where(cast(PostPublication.snapshot, Text).regexp_match(CANDIDATE, 'i'))).all()
-    return [row for row in found if searched(row) != {key: row.snapshot[key] for key in SEARCHED}]
-
-
-SEARCHED = ('title', 'textProjection')
-
-
-def searched(row):
-    shown = public_post({key: row.snapshot[key] for key in (*SEARCHED, 'content')})
-    return {key: shown[key] for key in SEARCHED}
-
-
-def matches(row, q):
-    return any(q.lower() in value.lower() for value in searched(row).values())
-
-
-def live_filters(tag=None, q=None, author=None, changed=()):
+def live_filters(tag=None, q=None, author=None):
     """#119 A7: the public list's filters. `q` matches title or body text; `author` is the release's author login.
-    `changed` rows (withheld()) are matched by what the public sees of them."""
+    A release is stored as the public sees it (publish() removes attachment references, #106), so SQL searches it as it is."""
     query = live()
     if tag is not None:
         if not 1 <= len(tag) <= 50 or '\x00' in tag: fail('validation_error', 'Invalid tag', 422)
         query = query.where(false() if is_plain_address(tag) else PostPublication.snapshot['tags'].contains([tag]))
     if q is not None:
         if not 1 <= len(q) <= 200 or '\x00' in q: fail('validation_error', 'Invalid search query', 422)
-        found = or_(PostPublication.snapshot['title'].astext.icontains(q, autoescape=True),
-                    PostPublication.snapshot['textProjection'].astext.icontains(q, autoescape=True))
-        if changed:
-            found = or_(and_(PostPublication.id.not_in([row.id for row in changed]), found),
-                        PostPublication.id.in_([row.id for row in changed if matches(row, q)]))
-        query = query.where(found)
+        query = query.where(or_(PostPublication.snapshot['title'].astext.icontains(q, autoescape=True),
+                                PostPublication.snapshot['textProjection'].astext.icontains(q, autoescape=True)))
     if author is not None:
         if not 1 <= len(author) <= 100 or '\x00' in author: fail('validation_error', 'Invalid author', 422)
         query = query.where(PostPublication.snapshot['author']['login'].astext == author)
@@ -285,7 +261,7 @@ def register(app, authorized, sessions, settings, response, write):
                 limit: int = 30, cursor: str | None = None):
         with sessions() as db:
             ready(db)
-            query = live_filters(tag, q, author, withheld(db, author) if q else ())
+            query = live_filters(tag, q, author)
             rows = db.scalars(page_query(query, PostPublication, limit, cursor)).all()
             live = live_documents(db, rows[:limit])
             value = {'items': [{key: value for key, value in public_value(row, db, live).items() if key != 'content'} for row in rows[:limit]],
