@@ -19,7 +19,8 @@ export default function OldVersionComments({ versionId, beside, onShow, panel, c
   return (
     <div className="@container">
       <div className={beside ? "grid grid-cols-[minmax(0,1fr)_20rem] items-start gap-x-8" : panel ? "space-y-6 @3xl:grid @3xl:grid-cols-[minmax(0,1fr)_20rem] @3xl:gap-x-8 @3xl:space-y-0" : undefined}>
-        <div className="min-w-0">{children}</div>
+        {/* 위를 댓글 제목의 높이만큼 비워, 첫 줄의 댓글도 그 줄 옆에 놓인다 */}
+        <div className={`min-w-0 ${beside ? "pt-10" : ""}`}>{children}</div>
         {panel && (
           <aside className="comment-margin min-w-0">
             <div className={beside ? undefined : "@3xl:sticky @3xl:top-[calc(var(--site-header-height,4.5rem)+1rem)] @3xl:max-h-[calc(100vh-var(--site-header-height,4.5rem)-2rem)] @3xl:overflow-y-auto @3xl:p-1"}>{panel}</div>

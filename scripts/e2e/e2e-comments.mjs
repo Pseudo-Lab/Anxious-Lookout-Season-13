@@ -459,7 +459,10 @@ try {
   check("C8. opening v1 takes it back, once", (await appears(card("표 댓글", oldPanel))) && (await card("표 댓글", oldPanel).getByRole("textbox", { name: "답글", exact: true }).inputValue()) === kept && (await gone(panel)) && (await page.locator(`#comment-${table.id}`).count()) === 1);
   await card("표 댓글", oldPanel).getByRole("button", { name: "취소" }).click();
 
-  // r1 major: 긴 원문을 마지막 글자까지 볼 수 있다
+  // r1 major: 긴 원문을 마지막 글자까지 볼 수 있다. 넓은 화면은 바로 옆에 원문이 있어 한 줄만 보인다(#148)
+  const oneLine = await card("긴 원문 댓글", oldPanel).locator("[data-quote]").evaluate((el) => el.clientHeight < 2 * parseFloat(getComputedStyle(el).lineHeight));
+  check("C8. wide screen: the quote is one line with nothing to unfold", oneLine && (await oldPanel.getByRole("button", { name: "펼치기" }).count()) === 0);
+  await page.setViewportSize({ width: 800, height: 900 });
   const longCard = card("긴 원문 댓글", oldPanel);
   const quote = longCard.locator("[data-quote]");
   const cut = () => quote.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
@@ -477,6 +480,7 @@ try {
   check("C8. unfolded: every character with its spaces and line break", !(await cut()) && whole.inside && whole.text === LONG_TEXT, JSON.stringify({ inside: whole.inside, length: whole.text.length, want: LONG_TEXT.length }));
   await longCard.getByRole("button", { name: "접기" }).click();
   check("C8. folded again", (await appears(toggle)) && (await cut()));
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   await leaf(LIST.items[0].blocks[0].id, old).selectText();
   const onOld = await write(post.id, "이전 버전 댓글", oldPanel);
@@ -817,6 +821,46 @@ try {
     await padComposer.getByRole("button", { name: "댓글 달기" }).tap();
     check("M9. wide touch screen: saved", await appears(tablet.locator(".comment-card", { hasText: "태블릿 댓글" })));
     await pad.close();
+
+    // M9b. 첫 줄 가까이에 몰린 댓글(답글 포함): 누른 것과 쓰는 것은 언제나 자기 줄에 있고 다른 것이 비킨다
+    const E = para(run(words(5)));
+    const crowd = await save([E, para(run(words(6)))]);
+    const many = [];
+    for (const [k, end] of [3, 6, 9, 60].entries()) {
+      const quote = words(5).slice(0, end);
+      many.push(await api.send("POST", `/research/posts/${crowd.id}/comments`, { versionId: crowd.latestVersion.id, start: { blockId: E.id, offset: 0 }, end: { blockId: E.id, offset: end }, quote, body: `몰린 댓글 ${k}` }));
+    }
+    for (const c of [many[0], many[1]]) await api.send("POST", `/research/posts/${crowd.id}/comments/${c.id}/replies`, { body: "답글도 있다" });
+    const crowded = async (root, where) => {
+      for (const c of [...many, ...many.toReversed()]) {
+        await cardAt(c, root).locator("p", { hasText: c.body }).click();
+        const line = () => leaf(E.id, where).evaluate((el, end) => {
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let left = end - 1;
+          for (let n = walk.nextNode(); n; left -= n.length, n = walk.nextNode()) {
+            if (left >= n.length) continue;
+            const r = document.createRange();
+            r.setStart(n, left);
+            r.setEnd(n, left + 1);
+            return r.getBoundingClientRect().top;
+          }
+        }, c.anchor.end.offset);
+        const own = await until(async () => near(await topOf(cardAt(c, root)), await line()));
+        const all = (await root.locator(".comment-card").evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.top, r.bottom]))).sort((a, b) => a[0] - b[0]);
+        check(`M9b. crowded first line: the clicked one is at its line, all visible (${c.body}, ${root === panel ? "current" : "old version"})`, own && all.length === many.length && all.every((b, i) => i === 0 || b[0] >= all[i - 1][1]), `${await topOf(cardAt(c, root))} / ${await line()} ${JSON.stringify(all)}`);
+      }
+    };
+    await page.goto(U(`/write/${crowd.id}/`));
+    await cardAt(many[3]).waitFor();
+    await crowded(panel, body);
+    await drag(E.id, 0, E.id, 12);
+    check("M9b. crowded first line: a new box is at its line too", (await appears(composer)) && (await until(async () => near(await topOf(composer), await lineOf(E.id, 12)))), `${await topOf(composer)} / ${await lineOf(E.id, 12)}`);
+    await clear();
+    await save([para(run("다음 버전."))], crowd);
+    await page.goto(U(`/write/${crowd.id}/`));
+    await v1Row.click();
+    await cardAt(many[3], oldPanel).waitFor();
+    await crowded(oldPanel, old);
 
     // M10. 이전 버전: 댓글이 없어도 고르는 대로 옆에서 쓰고, 본문이 움직이지 않는다
     const first = post;
