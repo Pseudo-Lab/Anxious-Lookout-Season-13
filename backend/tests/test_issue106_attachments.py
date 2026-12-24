@@ -550,10 +550,9 @@ def test_a_search_finds_a_published_post_by_its_public_text_only(client, admin):
     attached = upload(client, auth, create(client, auth))['id']
     base = 'https://e.org/api/research/attachments'
     addresses = (base + '/' + attached + '/file#page=12', base + '?ids=x,' + attached + '&page=12', base + '/' + attached.replace('-', '%2D') + '?page=12')
-    for number, address in enumerate(addresses):
-        publish_post(client, auth, commit(client, auth, make_draft(client, auth, title='글 ' + str(number), slug='post-' + str(number),
-                                                                   content='찾을글 [숨긴이름](' + address + ') 끝')))
-    publish_post(client, auth, commit(client, auth, make_draft(client, auth, title='다른 글', slug='other', content='찾을글 [보통링크](https://e.org/a%20b)')))
+    expected = [publish_post(client, auth, commit(client, auth, make_draft(client, auth, content='찾을글 [숨긴이름](' + address + ') 끝')))['slug']
+                for address in addresses]
+    publish_post(client, auth, commit(client, auth, make_draft(client, auth, title='다른 글', content='찾을글 [보통링크](https://e.org/a%20b)')))
     client.cookies.clear()
 
     def search(q):
@@ -566,10 +565,10 @@ def test_a_search_finds_a_published_post_by_its_public_text_only(client, admin):
     slugs, cursor = [], None
     for _ in range(3):
         value = client.get('/api/public/posts', params={'q': 'p.12', 'limit': 1, **({'cursor': cursor} if cursor else {})}).json()
-        slugs += [item['slug'] for item in value['items']]
+        assert (len(value['items']), value['total']) == (1, 3)
+        slugs.append(value['items'][0]['slug'])
         cursor = value['nextCursor']
-        assert value['total'] == 3
-    assert sorted(slugs) == ['post-0', 'post-1', 'post-2'] and cursor is None
+    assert sorted(slugs) == sorted(expected) and cursor is None
 
 
 @needs_attachments
