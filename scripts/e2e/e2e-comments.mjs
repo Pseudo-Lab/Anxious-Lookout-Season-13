@@ -884,57 +884,86 @@ try {
     await cardAt(many[3], oldPanel).waitFor();
     await crowded(oldPanel, old);
 
-    // M9c. 댓글이 있는 쪽으로 끌어도 그 줄의 끝까지만 골라진다. 가장 자주 할 동작이라 세 엔진에서 본다
+    // M9c. 댓글이 있는 쪽으로 끌어도 그 줄의 끝까지만 골라진다. 가장 자주 할 동작이라 세 엔진에서 본다.
+    // 기존 댓글의 끝(C의 10과 12, B의 9)에 있는 버튼을 지나가도 처음부터 끝까지 저장된다(Firefox는 거기서 선택을 여러 조각으로 나눈다)
     const sideDrag = async (p, engine) => {
-      const text = p.locator(".post-body").first().locator(`[data-leaf="${C.id}"]`);
       const own = p.getByRole("region", { name: "새 댓글" });
-      await p.locator(`#comment-${c3.id}`).waitFor();
-      for (const [where, goal] of [["over a card", "card"], ["to the window edge", "edge"]]) {
-        await text.evaluate((el) => el.scrollIntoView({ block: "center" }));
-        // 이 문단의 13번째 글자(댓글이 달린 글자 뒤)와 그 줄의 끝
-        const line = await text.evaluate((el) => {
-          const chars = [];
-          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-          for (let n = walk.nextNode(); n; n = walk.nextNode()) for (let i = 0; i < n.length; i++) {
-            const r = document.createRange();
-            r.setStart(n, i);
-            r.setEnd(n, i + 1);
-            chars.push([n.data[i], r.getBoundingClientRect()]);
-          }
-          const [, from] = chars[13];
-          return { x: from.left + 1, y: from.top + from.height / 2, top: from.top, text: chars.slice(13).filter(([, r]) => Math.abs(r.top - from.top) < 4).map(([c]) => c).join("") };
-        });
-        const box = await p.locator(`#comment-${c3.id}`).boundingBox();
-        const x = goal === "card" ? box.x + box.width / 2 : p.viewportSize().width - 6;
-        await p.mouse.move(line.x, line.y);
-        await p.mouse.down();
-        await p.mouse.move(x, line.y, { steps: 12 });
-        await p.mouse.up();
-        await appears(own);
-        const got = await p.evaluate(() => getSelection().toString());
-        check(`M9c. dragging ${where} selects to the end of the line (${engine})`, got.trim() === line.text.trim(), JSON.stringify([got.slice(0, 80), got.length, line.text]));
-        check(`M9c. the box is at that line (${engine}, ${where})`, await until(async () => near(await topOf(own), await text.evaluate((el, end) => {
+      const text = (b) => p.locator(".post-body").first().locator(`[data-leaf="${b.id}"]`);
+      const whole = (b) => b.runs.map((r) => r.text).join("");
+      /** 글자마다 화면에서의 위치 */
+      const chars = (b) => text(b).evaluate((el) => {
+        const out = [];
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) for (let i = 0; i < n.length; i++) {
           const r = document.createRange();
-          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-          let left = end;
-          for (let n = walk.nextNode(); n; left -= n.length, n = walk.nextNode()) if (left < n.length) {
-            r.setStart(n, left);
-            r.setEnd(n, left + 1);
-            return r.getBoundingClientRect().top;
-          }
-        }, 13))), `${await topOf(own).catch(() => "no box")} / ${line.top}`);
-        if (goal === "edge") {
-          await own.getByLabel("댓글").fill(`옆으로 끈 댓글 ${engine}`);
-          await own.getByRole("button", { name: "댓글 달기" }).click();
-          await p.locator(".comment-card", { hasText: `옆으로 끈 댓글 ${engine}` }).waitFor();
-          const saved = (await listed(post.id)).find((c) => c.body === `옆으로 끈 댓글 ${engine}`);
-          check(`M9c. the saved quote is that line (${engine})`, saved.anchor.quote.trim() === line.text.trim(), JSON.stringify(saved.anchor.quote.slice(0, 80)));
-          await api.send("DELETE", `/research/posts/${post.id}/comments/${saved.id}`, { expectedVersion: saved.version });
-        } else {
-          await p.locator("main h1").click();
-          await gone(own);
+          r.setStart(n, i);
+          r.setEnd(n, i + 1);
+          const { left, top, bottom } = r.getBoundingClientRect();
+          out.push({ left, top, bottom });
         }
+        return out;
+      });
+      const show = async () => {
+        await p.goto(U(`/write/${post.id}/`));
+        await p.locator(`#comment-${c3.id}`).waitFor();
+        await text(C).evaluate((el) => el.scrollIntoView({ block: "center" }));
+      };
+      const pull = async (from, to) => {
+        await p.mouse.move(from.x, from.y);
+        await p.mouse.down();
+        await p.mouse.move(to.x, to.y, { steps: 12 });
+        await p.mouse.up();
+      };
+      const spot = (c) => ({ x: c.left + 1, y: (c.top + c.bottom) / 2 });
+      for (const [name, from, to] of [
+        ["after a comment, over a card", [C, 13], "card"],
+        ["from inside a comment, over a card", [C, 6], "card"],
+        ["from inside a comment, to the window edge", [C, 6], "edge"],
+        ["over two paragraphs", [B, 2], [C, 30]],
+        ["over two paragraphs, backwards", [C, 30], [B, 2]],
+      ]) {
+        await show();
+        const start = (await chars(from[0]))[from[1]];
+        let want;
+        let end;
+        if (Array.isArray(to)) {
+          end = spot((await chars(to[0]))[to[1]]);
+          want = whole(B).slice(2) + whole(C).slice(0, 30);
+        } else {
+          const box = await p.locator(`#comment-${c3.id}`).boundingBox();
+          end = { x: to === "card" ? box.x + box.width / 2 : p.viewportSize().width - 6, y: spot(start).y };
+          const line = (await chars(C)).filter((c, i) => i >= from[1] && Math.abs(c.top - start.top) < 4).length;
+          want = whole(C).slice(from[1], from[1] + line);
+        }
+        await pull(spot(start), end);
+        const opened = await appears(own);
+        // 줄이나 문단이 바뀌는 자리의 공백은 엔진마다 넣거나 뺀다
+        const flat = (t) => t.replace(/\s+/g, "");
+        const got = await p.evaluate(() => getSelection().toString());
+        check(`M9c. ${name}: selects to the end of the line or the drag (${engine})`, opened && flat(got) === flat(want), JSON.stringify([got.slice(0, 80), got.length, want]));
+        const lastTop = async () => (await chars(C))[Array.isArray(to) ? 29 : from[1]].top;
+        check(`M9c. ${name}: the box is at the last line (${engine})`, await until(async () => near(await topOf(own), await lastTop())), `${await topOf(own).catch(() => "no box")} / ${await lastTop()}`);
+        const body = `끌어서 단 댓글 ${engine}`;
+        await own.getByLabel("댓글").fill(body);
+        const painted = await p.evaluate(() => [...(CSS.highlights?.get("comment-target") ?? [])].map((r) => r.toString()).join("|"));
+        check(`M9c. ${name}: all of it is painted while writing (${engine})`, flat(painted) === flat(want), JSON.stringify([painted.slice(0, 80), want]));
+        await own.getByRole("button", { name: "댓글 달기" }).click();
+        await p.locator(".comment-card", { hasText: body }).waitFor();
+        const saved = (await listed(post.id)).find((c) => c.body === body);
+        const { start: a, end: z, quote } = saved.anchor;
+        const [head, tail] = Array.isArray(to) ? [[B, 2], [C, 30]] : [from, [C, z.offset]];
+        check(`M9c. ${name}: all of it is saved (${engine})`, flat(quote) === flat(want) && a.blockId === head[0].id && a.offset === head[1] && z.blockId === tail[0].id && z.offset === tail[1], JSON.stringify([a, z, quote.slice(0, 80)]));
+        await api.send("DELETE", `/research/posts/${post.id}/comments/${saved.id}`, { expectedVersion: saved.version });
       }
+      // 좁은 화면: 버튼도 마지막 글자 아래에 나온다
+      await p.setViewportSize({ width: 800, height: 900 });
+      await show();
+      const narrow = await chars(C);
+      const [first, last] = [narrow[6], narrow[narrow.length - 5]];
+      await pull(spot(first), spot(last));
+      const button = p.locator("main [data-version] > button");
+      check(`M9c. narrow screen: the button is under the last character (${engine})`, (await appears(button)) && near((await button.boundingBox()).y, narrow[narrow.length - 6].bottom + 8), `${JSON.stringify(await button.boundingBox().catch(() => null))} / ${narrow[narrow.length - 6].bottom}`);
+      await p.setViewportSize({ width: 1280, height: 900 });
     };
     await open2();
     await sideDrag(page, "chromium");
@@ -942,7 +971,6 @@ try {
       const another = await type.launch();
       try {
         const p = await (await another.newContext({ viewport: { width: 1280, height: 900 }, storageState: await context.storageState() })).newPage();
-        await p.goto(U(`/write/${post.id}/`));
         await sideDrag(p, engine);
       } catch (e) {
         check(`M9c. finished (${engine})`, false, e.stack ?? String(e));

@@ -85,14 +85,39 @@ export function endTop(root: Element, list: readonly Leaf[], range: AnchorRange)
   return rect ? rect.top : null;
 }
 
+/** 두 조각 사이에 댓글 버튼만 있고 건너뛴 글자가 없다. */
+function continues(before: Range, after: Range): boolean {
+  const gap = document.createRange();
+  gap.setStart(before.endContainer, before.endOffset);
+  gap.setEnd(after.startContainer, after.startOffset);
+  const skipped = gap.cloneContents();
+  return skipped.querySelector(".comment-button") !== null && skipped.querySelector("br") === null && skipped.textContent === "";
+}
+
+/**
+ * 본문에서 고른 범위. Firefox는 한 번에 끈 선택도 글자를 고를 수 없는 댓글 버튼에서 여러 조각으로 나누므로 이어 붙인다.
+ * 따로 고른 조각(Ctrl+드래그)은 합치지 않고 본문의 첫 조각만 쓴다.
+ */
+export function selectedRange(root: Element, selection: Selection | null): Range | null {
+  if (!selection || selection.isCollapsed) return null;
+  const ranges = Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i));
+  const first = ranges.findIndex((r) => root.contains(r.startContainer) || root.contains(r.endContainer));
+  if (first < 0) return null;
+  const whole = ranges[first].cloneRange();
+  for (const next of ranges.slice(first + 1)) {
+    if (!continues(whole, next)) break;
+    whole.setEnd(next.endContainer, next.endOffset);
+  }
+  return whole;
+}
+
 /**
  * 선택이 걸친 leaf마다 고른 구간을 구해 범위로 만든다. 경계가 leaf 밖(이미지, 다음 블록의 앞 등)이어도
  * 실제로 글자가 선택된 첫·마지막 leaf로 맞춘다. 한쪽 끝이 본문 밖이면(마지막 문단 세 번 누르기 등) 본문 끝까지로 본다.
  */
 export function rangeFromSelection(root: Element, selection: Selection | null, list: readonly Leaf[]): AnchorRange | null {
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.startContainer) && !root.contains(range.endContainer)) return null;
+  const range = selectedRange(root, selection);
+  if (!range) return null;
   const parts: { id: string; from: number; to: number }[] = [];
   for (const el of root.querySelectorAll(`[${LEAF_ATTR}]`)) {
     if (!range.intersectsNode(el)) continue;
