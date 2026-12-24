@@ -6,7 +6,7 @@ import { quoteOf, slices, type AnchorRange } from "@/lib/comments/anchor";
 import { holdDrag } from "@/lib/comments/drag";
 import { paint } from "@/lib/comments/highlight";
 import { commentsOn, marksFor } from "@/lib/comments/marks";
-import { rangeFromSelection, rangeOf, selectedRange } from "@/lib/comments/selection";
+import { rangeFromSelection, rangeOf } from "@/lib/comments/selection";
 import type { PostComment } from "@/lib/comments/types";
 import { useLeaves } from "./useLeaves";
 import type { CommentTarget, NewComment } from "./useNewComment";
@@ -88,7 +88,7 @@ export default function CommentableBody({
         return;
       }
       if (!range) return setPicked(null);
-      const rects = selectedRange(el, selection)!.getClientRects();
+      const rects = selection!.getRangeAt(0).getClientRects();
       const last = rects[rects.length - 1] ?? el.getBoundingClientRect();
       const box = el.getBoundingClientRect();
       setPicked({
