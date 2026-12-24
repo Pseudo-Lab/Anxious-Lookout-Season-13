@@ -18,7 +18,7 @@ from app.post_block_markdown import convert
 from app.post_blocks import canonicalize, nodes, without_ids
 from app.research import DocumentChange, MaterialChange, ResearchError, Store
 from app.research_results import success
-from config_tests.research_result_fixtures import save_result
+from config_tests.research_result_fixtures import relation_result, save_result
 
 MARKDOWN = '# 제목\n\n문단\n\n- 하나\n- 둘\n\n| a | b |\n|---|---|\n| 1 | 2 |'
 
@@ -238,6 +238,17 @@ def test_a_new_item_always_has_a_version_and_an_unchanged_post_has_no_changes():
             'documentIds': [], 'materialIds': [], 'contentInput': {'format': 'markdown', 'text': 'Body'}, 'mutationId': uid()}
     claimed = {**unchanged('post', post), 'formatChanges': [{'kind': 'added'}]}
     assert not success('research_post_save', claimed, post)
+
+
+def test_a_relation_update_or_archive_always_raises_the_version():
+    """Review r1: the flag is not part of these results and must not excuse a version that stayed."""
+    edited = {'id': uid(), 'expectedVersion': 1, 'kind': 'supports', 'description': 'updated', 'mutationId': uid()}
+    archive = {'type': 'document', 'id': uid(), 'expectedVersion': 1, 'mutationId': uid()}
+    for name, args, grown in (('research_relation_update', edited, relation_result(edited, update=True)),
+                              ('research_archive', archive, {'id': archive['id'], 'version': 2, 'archived': True})):
+        assert grown['version'] == 2 and success(name, grown, args)
+        for extra in ({}, {'versionCreated': False}, {'versionCreated': 'invalid'}):
+            assert not success(name, {**grown, 'version': 1, **extra}, args)
 
 
 # Images -----------------------------------------------------------------------

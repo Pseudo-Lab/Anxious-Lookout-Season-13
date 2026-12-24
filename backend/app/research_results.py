@@ -175,6 +175,7 @@ def success(name, value, arguments=None):
         from .research_tools import TOOLS
         require(name in TOOLS and 'mutationId' in TOOLS[name][0].model_fields)
         body = TOOLS[name][0].model_validate(arguments) if arguments is not None else None
+        created = True  # Only a post, document or material save may leave its version as it was (#141).
         if name == 'research_archive':
             common(value)
             require(set(value) == {'id', 'archived', 'version'} and value['archived'] is True)
@@ -234,8 +235,7 @@ def success(name, value, arguments=None):
         if body is not None:
             expected = getattr(body, 'expectedVersion', None)
             if expected is not None:
-                # A save equal to the latest version leaves the resource as it was.
-                require(value['version'] == expected + (value.get('versionCreated', True) is True))
+                require(value['version'] == expected + created)
             if hasattr(body, 'id'):
                 require(value['id'] == str(UUID(body.id)))
         return True
