@@ -1,4 +1,4 @@
-import { Extension, Node, mergeAttributes, type Extensions } from "@tiptap/core";
+import { Extension, InputRule, Node, commands as coreCommands, mergeAttributes, type Extensions } from "@tiptap/core";
 import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { Node as PMNode, ResolvedPos } from "@tiptap/pm/model";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
@@ -179,8 +179,39 @@ export const afterCaption = ($pos: ResolvedPos) => (FIGURES.includes($pos.parent
 export const afterFigure = (sel: Selection) =>
   sel instanceof NodeSelection && FIGURES.includes(sel.node.type.name) ? sel.to : afterCaption(sel.$from);
 
+// #144 설명 칸은 글줄이라 블록 종류를 바꾸는 명령이 이미지·영상을 제목·목록 등으로 바꿔 버린다.
+/** 선택한 범위(커서면 그 자리)에 이미지·영상이나 그 설명 칸이 있는지. 있으면 블록 종류와 목록을 바꾸지 않는다. */
+export function touchesFigure(doc: PMNode, sel: Selection): boolean {
+  let found = false;
+  for (const { $from, $to } of sel.ranges)
+    doc.nodesBetween($from.pos, $to.pos, (node) => {
+      found ||= FIGURES.includes(node.type.name);
+      return !found;
+    });
+  return found;
+}
+/** 메뉴·단축키·Backspace가 모두 거치는 기본 명령을 막는다. 우선순위가 가장 낮아 Tiptap의 같은 이름 명령을 덮는다. */
+const KeepFigures = Extension.create({
+  name: "keepFigures",
+  priority: 1,
+  addCommands: () => ({
+    setNode: (...args) => (props) => !touchesFigure(props.tr.doc, props.tr.selection) && coreCommands.setNode(...args)(props),
+    clearNodes: () => (props) => !touchesFigure(props.tr.doc, props.tr.selection) && coreCommands.clearNodes()(props),
+    toggleList: (...args) => (props) => !touchesFigure(props.tr.doc, props.tr.selection) && coreCommands.toggleList(...args)(props),
+  }),
+});
+/** 블록 자동 변환("## ", "```", "---")은 설명 칸에서 하지 않고 친 글자를 그대로 둔다. */
+const notInCaption = (rules: InputRule[] = []) =>
+  rules.map(
+    ({ find, handler, undoable }) =>
+      new InputRule({ find, undoable, handler: (props) => (afterCaption(props.state.doc.resolve(props.range.from)) === null ? handler(props) : null) })
+  );
+
 const PostHorizontalRule = HorizontalRule.extend({
   group: "block flow",
+  addInputRules() {
+    return notInCaption(this.parent?.());
+  },
   addCommands() {
     const parent = this.parent?.();
     return {
@@ -878,7 +909,12 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
     Document,
     Paragraph.extend({ group: "block flow" }),
     Text,
-    Heading.extend({ group: "block flow" }).configure({ levels: [1, 2, 3, 4, 5, 6] }),
+    Heading.extend({
+      group: "block flow",
+      addInputRules() {
+        return notInCaption(this.parent?.());
+      },
+    }).configure({ levels: [1, 2, 3, 4, 5, 6] }),
     Blockquote.extend({ group: "block flow", content: "(paragraph | bulletList | orderedList)+" }),
     BulletList.extend({ group: "block flow list" }),
     OrderedList.extend({ group: "block flow list" }),
@@ -887,6 +923,9 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
     ListBackspace,
     CodeBlock.extend({
       group: "block flow",
+      addInputRules() {
+        return notInCaption(this.parent?.());
+      },
       addAttributes() {
         return {
           language: {
@@ -944,6 +983,7 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
     ContractGuard.configure({ onReject: onReject ?? (() => {}) }),
     MoveBlock,
     ImeSafeKeys,
+    KeepFigures,
   ];
 }
 

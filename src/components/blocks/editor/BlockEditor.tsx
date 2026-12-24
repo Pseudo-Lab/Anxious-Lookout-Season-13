@@ -9,7 +9,7 @@ import { uuidV4 } from "@/lib/research/idempotency";
 import { TextSelection } from "@tiptap/pm/state";
 import { CODE_LANGUAGES, FONT_SIZES, type Align } from "@/lib/blocks/types";
 import { textColorStyle } from "@/lib/blocks/userColor";
-import { blockExtensions, isAllowedLink, youtubeIdFrom } from "./schema";
+import { blockExtensions, isAllowedLink, touchesFigure, youtubeIdFrom } from "./schema";
 import { EmbedWithView, PostImageWithView } from "./nodeViews";
 import { ImageUploads, endUpload, imageFileProblem, insertUpload, pendingUploads, setUploadHandler, startUploads, uploadPlace } from "./uploads";
 
@@ -272,6 +272,7 @@ function Toolbar({ editor, onPickImage, uploading }: { editor: Editor; onPickIma
       ordered: e.isActive("orderedList"),
       quote: e.isActive("blockquote"),
       inCell: e.isActive("tableCell") || e.isActive("tableHeader"),
+      onFigure: touchesFigure(e.state.doc, e.state.selection),
       inTable: e.isActive("table"),
       inColumns: e.isActive("columns"),
       columnCount: (() => {
@@ -288,6 +289,8 @@ function Toolbar({ editor, onPickImage, uploading }: { editor: Editor; onPickIma
     }),
   });
   const c = () => editor.chain().focus();
+  // 표 칸에는 문단만 들어가고, 이미지·영상은 블록 종류를 바꾸면 사라진다(#144)
+  const keepType = s.inCell || s.onFigure;
   const [moreOpen, setMoreOpen] = useState(false);
   const moreId = useId();
 
@@ -314,7 +317,7 @@ function Toolbar({ editor, onPickImage, uploading }: { editor: Editor; onPickIma
   return (
     // #80 F1: 스크롤해도 사이트 헤더 바로 아래에 붙는다(헤더도 sticky라 top-0이면 헤더 뒤로 숨는다)
     <div role="toolbar" aria-label="서식" className="sticky top-[var(--site-header-height,0px)] z-10 flex flex-wrap items-center gap-0.5 rounded-t-lg border-b border-stone-200 bg-white/95 p-1.5 backdrop-blur">
-      <select aria-label="블록 종류" value={s.block} onChange={(e) => setBlock(e.target.value)} className="rounded border border-stone-300 px-1 py-1 text-sm" disabled={s.inCell}>
+      <select aria-label="블록 종류" value={s.block} onChange={(e) => setBlock(e.target.value)} className="rounded border border-stone-300 px-1 py-1 text-sm" disabled={keepType}>
         <option value="p">본문</option>
         <option value="h2">제목 2</option>
         <option value="h3">제목 3</option>
@@ -334,11 +337,11 @@ function Toolbar({ editor, onPickImage, uploading }: { editor: Editor; onPickIma
       <Sep />
       <FormatButtons editor={editor} part="primary" />
       <Sep />
-      <Btn label="글머리 목록" active={s.bullet} disabled={s.inCell} onClick={() => c().toggleBulletList().run()}>•</Btn>
-      <Btn label="번호 목록" active={s.ordered} disabled={s.inCell} onClick={() => c().toggleOrderedList().run()}>1.</Btn>
-      <Btn label="인용" active={s.quote} disabled={s.inCell} onClick={() => c().toggleBlockquote().run()}>❝</Btn>
+      <Btn label="글머리 목록" active={s.bullet} disabled={keepType} onClick={() => c().toggleBulletList().run()}>•</Btn>
+      <Btn label="번호 목록" active={s.ordered} disabled={keepType} onClick={() => c().toggleOrderedList().run()}>1.</Btn>
+      <Btn label="인용" active={s.quote} disabled={keepType} onClick={() => c().toggleBlockquote().run()}>❝</Btn>
       {/* #80 F2: 코드 블록은 블록 종류 목록에도 있지만 찾기 어려워 따로 둔다(인라인 코드 버튼과 다르다) */}
-      <Btn label="코드 블록" active={s.block === "code"} disabled={s.inCell} onClick={() => c().toggleCodeBlock({ language: "plain" }).run()}>
+      <Btn label="코드 블록" active={s.block === "code"} disabled={keepType} onClick={() => c().toggleCodeBlock({ language: "plain" }).run()}>
         <span className="font-mono text-xs">{"{ }"}</span> 코드 블록
       </Btn>
       {/* #44: 이미지 패널을 없앴으므로 이미지 넣기는 이 버튼(파일 선택 → 업로드 → 커서 위치)·붙여넣기·끌어놓기로 한다 */}
