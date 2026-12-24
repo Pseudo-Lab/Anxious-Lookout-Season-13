@@ -7,7 +7,7 @@ import {
 } from "./mock-posts.mjs";
 import {
   ATTACHMENT_LIMIT, dropsResponse, evidenceAttachmentProblem, evidenceAttachmentView, handleAttachmentDelete, handleAttachmentRead, publicText,
-  refuseUpload, uploadAttachment,
+  refuseUpload, unresolved, uploadAttachment,
 } from "./mock-attachments.mjs";
 
 export const researchMode = {
@@ -489,6 +489,8 @@ function handleMutation(owner, method, path, b, user) {
     }
     const v = doc.versions.find((x) => x.id === b.versionId);
     if (!v) return fail(404, "not_found", "Not found");
+    const blocked = unresolvedItem(doc, v);
+    if (blocked) return blocked;
     const pv = previewOf(doc, v);
     if (b.previewToken !== pv.previewToken) return fail(409, "conflict", "Preview is stale");
     if (!pv.publishable) return fail(422, "validation_error", "Archived reference", { fields: [{ path: "body.previewToken", message: "archived reference" }] });
@@ -507,6 +509,13 @@ function handleMutation(owner, method, path, b, user) {
 }
 
 const retiredReleases = new Set();
+
+// #106 공개할 수 없는 첨부 참조가 있으면 422. item은 고칠 항목(문서 또는 연결된 자료).
+function unresolvedItem(doc, v) {
+  const linked = [...relations.values()].filter((r) => !r.archived && r.source.id === doc.id && r.target.type === "material").map((r) => items.get(r.target.id));
+  const bad = [[doc, v], ...linked.map((m) => [m, latest(m)])].find(([, x]) => unresolved(x.title) || unresolved(x.content));
+  return bad ? fail(422, "validation_error", "Unresolved attachment reference", { details: { reason: "attachment_reference_unresolved", item: { type: bad[0].type, id: bad[0].id } } }) : null;
+}
 
 // 공개 미리보기: 글→자료 직접 관계 전체(보관되지 않은 관계), 자료의 현재 버전. 간접 연결은 따라가지 않는다.
 function previewOf(doc, v) {
@@ -624,7 +633,7 @@ function handleRead(owner, path, url) {
     if (!doc) return fail(404, "not_found", "Not found");
     const vid = url.searchParams.get("versionId");
     const v = vid ? doc.versions.find((x) => x.id === vid) : latest(doc);
-    return v ? ok(200, previewOf(doc, v)) : fail(404, "not_found", "Not found");
+    return v ? (unresolvedItem(doc, v) ?? ok(200, previewOf(doc, v))) : fail(404, "not_found", "Not found");
   }
   return fail(404, "not_found", "Not found");
 }

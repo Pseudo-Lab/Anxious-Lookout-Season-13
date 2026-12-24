@@ -132,3 +132,5 @@ export function evidenceAttachmentView(a) {
 const REFERENCE = new RegExp(`\\[[^\\]]*\\]\\(attachment:${UUID}(?:#page=(\\d+))?\\)`, "g");
 /** 공개되는 본문에서는 참조를 링크 글자까지 쪽 번호로 바꾼다. */
 export const publicText = (text) => text.replace(REFERENCE, (_, page) => (page ? `p.${page}` : "첨부"));
+/** 바꾼 뒤에도 첨부 주소가 남으면 풀지 못한 참조로 본다(실제 서버는 파서로 비교한다). */
+export const unresolved = (text) => new RegExp(`attachment:${UUID}`).test(publicText(text));

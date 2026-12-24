@@ -148,7 +148,7 @@ function PublishForm({ doc, onDone, onCancel }: { doc: ResearchDocument; onDone:
 
       <section className="space-y-2 text-sm">
         <h3 className="font-medium text-stone-900">함께 공개될 참고 자료</h3>
-        {refreshed && (
+        {refreshed && !preview.refreshFailure && (
           <Notice tone="info">
             연결이나 자료가 바뀌어 최신 미리보기를 다시 불러왔습니다.
           </Notice>

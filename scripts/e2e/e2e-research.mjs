@@ -1590,6 +1590,38 @@ let docEUrl;
     await visitor.context.close();
   }
 
+  // 공개할 수 없는 모양의 참조: 미리보기와 공개 모두 고칠 자료를 알려 준다
+  {
+    const material = (content) => ({ title: "참조가 잘못된 자료", sourceUrl: "https://example.com/bad", collectedAt: "2026-12-24T00:00:00Z", contentKind: "summary", content });
+    const bad = `[비공개.pdf][r]\n\n[r]: attachment:${v2.id}#page=12 "x" y`;
+    const bm = await api.send("POST", "/research/materials", material(bad));
+    const bd = await api.send("POST", "/research/documents", { title: "참조 확인 문서", content: "본문" });
+    const br = await api.send("POST", "/research/relations", { source: { type: "document", id: bd.body.id }, target: { type: "material", id: bm.body.id }, kind: "supports", description: "근거" });
+    check("A8. unresolved reference: setup", [bm, bd, br].every((r) => r.status === 201), [bm, bd, br].map((r) => r.status).join());
+    const notice = main.getByRole("alert").filter({ hasText: "공개할 수 없는 모양의 첨부파일 참조" });
+    const fix = notice.getByRole("link", { name: "고칠 자료 열기" });
+    const plain = async () => !/[0-9a-f]{8}-[0-9a-f]{4}|attachment_reference/.test(await notice.innerText());
+    const bdUrl = U(`/research/document/${bd.body.id}/`);
+    await page.goto(bdUrl);
+    await main.getByRole("button", { name: "공개하기" }).click();
+    check("A8. unresolved reference: preview is refused with a way to fix it", (await appears(notice)) && (await notice.innerText()).includes("첨부파일 쪽 참조 넣기") && (await plain()));
+    check("A8. unresolved reference: nothing to publish", await main.getByRole("button", { name: "공개", exact: true }).isDisabled());
+    await fix.click();
+    check("A8. unresolved reference: the link opens the material", await appears(main.getByRole("heading", { name: "참조가 잘못된 자료", level: 1 })));
+    await main.getByRole("button", { name: "내용 수정" }).click();
+    await main.getByRole("textbox", { name: "내용", exact: true }).fill(`고침 [p.12](attachment:${v2.id}#page=12)`);
+    await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+    await main.getByRole("button", { name: "내용 수정" }).waitFor();
+    await page.goto(bdUrl);
+    await main.getByRole("button", { name: "공개하기" }).click();
+    const publish = main.getByRole("button", { name: "글과 참고 자료 1개 공개" });
+    check("A8. unresolved reference: publishable once fixed", (await appears(publish)) && (await publish.isEnabled()));
+    // 미리보기를 연 뒤 다른 곳에서 자료가 다시 잘못되면 공개가 거절된다
+    const again = await api.send("PATCH", `/research/materials/${bm.body.id}`, { ...material(bad), expectedVersion: bm.body.version + 1 });
+    await publish.click();
+    check("A8. unresolved reference: publishing is refused the same way", again.status === 200 && (await appears(notice.filter({ hasText: "공개하지 못했습니다." }))) && (await fix.isVisible()) && (await plain()), String(again.status));
+  }
+
   // 관계 근거: 첨부와 쪽만으로 충분하다
   await page.goto(docUrl);
   await main.getByRole("combobox", { name: "연결할 자료 찾기" }).fill("첨부 자료");

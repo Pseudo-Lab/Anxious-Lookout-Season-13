@@ -1,4 +1,4 @@
-import { apiUrl, fetchBlob, fetchJson, type FetchFailure, type FetchResult } from "@/lib/api/client";
+import { apiUrl, fetchBlob, fetchJson, type FailureItem, type FetchFailure, type FetchResult } from "@/lib/api/client";
 import { own } from "@/lib/research/own";
 import { parseBibliography } from "@/lib/research/bibliography";
 import { parseRelationKinds } from "@/lib/research/relationKinds";
@@ -757,6 +757,13 @@ const VALIDATION_FIELDS: Record<string, string> = {
   source: "출처는 http:// 또는 https:// 주소나 DOI(10.으로 시작)로 입력해 주세요. 이 서비스의 첨부파일 주소는 쓸 수 없습니다.",
 };
 
+/** #106 공개할 때 쪽 번호로 바꿀 수 없는 첨부 참조. 문서·글의 미리보기와 발행이 같은 값을 준다. 고칠 항목의 링크는 ErrorNotice가 붙인다. */
+function unresolvedReference(type?: FailureItem["type"]): string {
+  if (type === "post") return "글에 공개할 수 없는 첨부파일 주소가 있습니다. 그 주소를 지우고 새 버전을 저장한 뒤 다시 시도해 주세요.";
+  const where = type === "material" ? "자료의 " : type === "document" ? "문서의 " : "";
+  return `${where}제목이나 본문에 공개할 수 없는 모양의 첨부파일 참조가 있습니다. 그 참조를 지우고 ‘첨부파일 쪽 참조 넣기’로 다시 넣어 저장해 주세요.`;
+}
+
 /** 계약의 오류 코드를 사용자 안내 문구로 바꾼다. 알 수 없는 실패는 null(호출 측이 일반 문구 사용). */
 export function researchErrorMessage(failure: FetchFailure): string | null {
   if (failure.kind !== "http") return null;
@@ -777,6 +784,7 @@ export function researchErrorMessage(failure: FetchFailure): string | null {
     case "idempotency_conflict":
       return "이전 요청과 충돌했습니다. 다시 시도해 주세요.";
     case "validation_error":
+      if (failure.reason === "attachment_reference_unresolved") return unresolvedReference(failure.item?.type);
       return own(VALIDATION_REASONS, failure.reason ?? "") ?? own(VALIDATION_FIELDS, failure.field ?? "") ?? "입력값을 확인해 주세요.";
     case "policy_pending":
       return "이용 정책이 확정되기 전이라 아직 사용할 수 없습니다.";

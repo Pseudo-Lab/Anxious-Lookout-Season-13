@@ -11,10 +11,20 @@ export type FetchFailure =
   // 200이 아닌 응답. JSON 오류 본문이면 code를 담는다(Traefik 502 HTML 등은 code 없음).
   // fields는 422 validation_error의 필드별 안내(입력값은 포함되지 않음).
   // reason은 409 conflict의 세부 사유(#22 error.details.reason). 없을 수 있다.
-  // field(잘못된 헤더 이름)와 retryAfterSeconds(같은 요청을 다시 보낼 때까지)는 첨부파일(#106)이 준다.
-  | { kind: "http"; status: number; code?: string; fields?: FieldError[]; reason?: string; field?: string; retryAfterSeconds?: number }
+  // field(잘못된 헤더 이름), retryAfterSeconds(같은 요청을 다시 보낼 때까지), item(고쳐야 할 항목)은 첨부파일(#106)이 준다.
+  | { kind: "http"; status: number; code?: string; fields?: FieldError[]; reason?: string; field?: string; retryAfterSeconds?: number; item?: FailureItem }
   // 2xx이지만 JSON이 아니거나 형식이 맞지 않음
   | { kind: "invalid"; status: number };
+
+export interface FailureItem {
+  type: "document" | "post" | "material";
+  id: string;
+}
+
+function parseItem(v: unknown): FailureItem | null {
+  const { type, id } = (v ?? {}) as { type?: unknown; id?: unknown };
+  return (type === "document" || type === "post" || type === "material") && typeof id === "string" && id ? { type, id } : null;
+}
 
 export interface FieldError {
   path: string;
@@ -35,7 +45,7 @@ async function readError(res: Response): Promise<Omit<Extract<FetchFailure, { ki
   if (!isJson(res)) return {};
   try {
     const body: unknown = await res.json();
-    const error = (body as { error?: { code?: unknown; fields?: unknown; details?: { reason?: unknown; field?: unknown; retryAfterSeconds?: unknown } } } | null)?.error;
+    const error = (body as { error?: { code?: unknown; fields?: unknown; details?: { reason?: unknown; field?: unknown; retryAfterSeconds?: unknown; item?: unknown } } } | null)?.error;
     const code = typeof error?.code === "string" ? error.code : undefined;
     const fields = Array.isArray(error?.fields)
       ? error.fields.filter(
@@ -46,12 +56,14 @@ async function readError(res: Response): Promise<Omit<Extract<FetchFailure, { ki
     const reason = typeof error?.details?.reason === "string" ? error.details.reason : undefined;
     const field = error?.details?.field;
     const wait = error?.details?.retryAfterSeconds;
+    const item = parseItem(error?.details?.item);
     return {
       code,
       fields: fields?.length ? fields : undefined,
       ...(reason ? { reason } : {}),
       ...(typeof field === "string" ? { field } : {}),
       ...(typeof wait === "number" && Number.isFinite(wait) && wait >= 0 ? { retryAfterSeconds: wait } : {}),
+      ...(item ? { item } : {}),
     };
   } catch {
     return {};
