@@ -123,42 +123,46 @@ const settled = (p) => p.evaluate(() => new Promise((done) => requestAnimationFr
 /**
  * 브라우저가 실제로 고른 글자(selected)나 칠한 글자(painted)를 본문에서 하나씩 세어 저장 형식으로 돌려준다.
  * 화면 코드와 따로 세므로, 저장된 위치·인용과 공백까지 그대로 견줄 수 있다. 페이지 안에서 실행한다.
+ * Firefox는 댓글 버튼에서 선택을 여러 조각으로 나눈다. 첫 글자부터 마지막 글자까지 세고, 그 사이에 고르지 않은 글자는 missed로 센다.
  */
 const readExact = (kind) => {
   const s = getSelection();
   const ranges = kind === "selected" ? Array.from({ length: s.rangeCount }, (_, i) => s.getRangeAt(i)) : [...(CSS.highlights?.get("comment-target") ?? [])];
-  const parts = [];
-  let last = null;
+  const all = [];
   for (const el of document.querySelector(".post-body").querySelectorAll("[data-leaf]")) {
-    const part = { id: el.dataset.leaf, from: -1, to: -1, text: "" };
     let index = 0;
-    const take = (node, from, to, text) => {
-      if (ranges.some((r) => r.comparePoint(node, from) === 0 && r.comparePoint(node, to) === 0)) {
-        if (part.from < 0) part.from = index;
-        part.to = index + 1;
-        part.text += text;
-        const r = document.createRange();
-        r.setStart(node, from);
-        r.setEnd(node, to);
-        if (text !== "\n") last = r.getBoundingClientRect();
-      }
-      index++;
+    const add = (node, from, to, text) => {
+      const on = ranges.some((r) => r.comparePoint(node, from) === 0 && r.comparePoint(node, to) === 0);
+      all.push({ id: el.dataset.leaf, index: index++, node, from, to, text, on });
     };
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
       if (n.nodeName === "BR") {
         const at = [...n.parentNode.childNodes].indexOf(n);
-        take(n.parentNode, at, at + 1, "\n");
+        add(n.parentNode, at, at + 1, "\n");
       } else if (n.nodeType === 3) {
         let at = 0;
-        for (const c of n.data) take(n, at, (at += c.length), c);
+        for (const c of n.data) add(n, at, (at += c.length), c);
       }
     }
-    if (part.to > part.from) parts.push(part);
   }
-  if (parts.length === 0) return null;
-  const end = parts[parts.length - 1];
-  return { start: { blockId: parts[0].id, offset: parts[0].from }, end: { blockId: end.id, offset: end.to }, quote: parts.map((x) => x.text).join("\n"), top: last?.top, bottom: last?.bottom, pieces: ranges.length };
+  const span = all.slice(Math.max(0, all.findIndex((c) => c.on)), all.findLastIndex((c) => c.on) + 1);
+  if (span.length === 0) return null;
+  const [first, last] = [span[0], span[span.length - 1]];
+  const r = document.createRange();
+  r.setStart(last.node, last.from);
+  r.setEnd(last.node, last.to);
+  const { top, bottom } = r.getBoundingClientRect();
+  return {
+    start: { blockId: first.id, offset: first.index },
+    end: { blockId: last.id, offset: last.index + 1 },
+    quote: span.map((c, i) => (i > 0 && c.id !== span[i - 1].id ? "\n" : "") + c.text).join(""),
+    text: kind === "selected" ? s.toString() : undefined,
+    missed: span.filter((c) => !c.on && c.text !== "\n").length,
+    top,
+    bottom,
+    pieces: ranges.length,
+  };
 };
 /** 작성 창에 입력하고 저장한 뒤, 새 댓글을 API에서 읽어 돌려준다. */
 async function write(postId, text, root = panel) {
@@ -1003,7 +1007,7 @@ try {
       const asked = (got, ends) => Boolean(got) && [got.start, got.end].every((e, i) => e.blockId === ends[i][0].id && Math.abs(e.offset - ends[i][1]) <= 1);
       for (const [name, on, from, to] of DRAGS) {
         const { ends, got } = await pull(on, from, to);
-        check(`M9c. ${name}: selects what was dragged over, in one piece (${engine})`, asked(got, ends) && got.pieces === 1, JSON.stringify([got, ends.map(([b, i]) => [b.id, i])]));
+        check(`M9c. ${name}: selects what was dragged over, nothing left out (${engine})`, asked(got, ends) && got.missed === 0 && got.text.replace(/\s+/g, "") === got.quote.replace(/\s+/g, ""), JSON.stringify([got, ends.map(([b, i]) => [b.id, i])]));
         if (!(await appears(own))) {
           check(`M9c. ${name}: the box appears (${engine})`, false);
           continue;
@@ -1011,6 +1015,13 @@ try {
         const lastTop = async () => (await p.evaluate(readExact, "painted"))?.top;
         check(`M9c. ${name}: the box is at the last line (${engine})`, Boolean(got) && (await until(async () => near(await topOf(own), got.top))), `${await topOf(own)} / ${got?.top}`);
         const body = `끌어서 단 댓글 ${engine}`;
+        // Linux의 WebKit은 어느 문서에서도 복사 키가 듣지 않는다
+        if (on === edges && from[0] === to[0] && engine !== "webkit") {
+          await p.keyboard.press("Control+c");
+          await own.getByLabel("댓글").focus();
+          await p.keyboard.press("Control+v");
+          check(`M9c. ${name}: copying adds no letters or line breaks (${engine})`, Boolean(got) && (await until(async () => (await own.getByLabel("댓글").inputValue()) === got.quote)), JSON.stringify([await own.getByLabel("댓글").inputValue(), got?.quote]));
+        }
         await own.getByLabel("댓글").fill(body);
         const painted = await p.evaluate(readExact, "painted");
         check(`M9c. ${name}: still at the last line while writing (${engine})`, await until(async () => near(await topOf(own), await lastTop())), `${await topOf(own)} / ${await lastTop()}`);
@@ -1019,6 +1030,23 @@ try {
         const saved = (await listed(on.id)).find((c) => c.body === body);
         check(`M9c. ${name}: selected = painted = saved, spaces and line breaks included (${engine})`, same(got, painted) && same(got, saved.anchor), JSON.stringify({ selected: got, painted, saved: saved.anchor }));
         await api.send("DELETE", `/research/posts/${on.id}/comments/${saved.id}`, { expectedVersion: saved.version });
+      }
+      // Firefox에서 Ctrl로 따로 고른 글자는 합치지 않는다
+      if (engine === "firefox") {
+        const { got } = await pull(edges, [BR1, 0], [BR1, 2]);
+        const line = await chars(BR1);
+        await p.keyboard.down("Control");
+        await p.mouse.move(spot(line[15]).x, spot(line[15]).y);
+        await p.mouse.down();
+        await p.mouse.move(spot(line[20]).x, spot(line[20]).y, { steps: 5 });
+        await p.mouse.up();
+        await p.keyboard.up("Control");
+        const two = await p.evaluate(readExact, "selected");
+        await p.waitForTimeout(400);
+        await own.getByLabel("댓글").fill("따로 고른 글자");
+        const painted = await p.evaluate(readExact, "painted");
+        check("M9c. text selected separately with Ctrl is not joined (firefox)", two?.pieces === 2 && two.missed > 0 && same(got, painted), JSON.stringify({ got, two, painted }));
+        await own.getByRole("button", { name: "취소" }).click();
       }
       // 좁은 화면: 버튼도 실제로 고른 마지막 글자 아래에 나온다
       await p.setViewportSize({ width: 800, height: 900 });
