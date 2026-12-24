@@ -886,6 +886,66 @@ check("I3. unsupported image type refused with a notice", (await H.main.getByTex
   check("I4. an upload with an image selected goes right after it", (await names()) === "chosen next", await names());
 }
 
+// I5. #144 이미지·영상의 설명 칸이나 이미지가 든 선택에서는 블록 종류·목록을 바꾸지 않는다(이미지·영상이 글로 바뀌어 사라지지 않는다)
+{
+  const typeMenu = H.tb.getByLabel("블록 종류");
+  const controls = [typeMenu, ...["글머리 목록", "번호 목록", "인용", "코드 블록"].map((name) => H.tb.getByRole("button", { name, exact: true }))];
+  const disabled = async () => {
+    await page.waitForTimeout(80);
+    return (await Promise.all(controls.map((c) => c.isDisabled()))).map((v) => (v ? "x" : "o")).join("");
+  };
+  const shortcuts = async () => {
+    for (const k of ["Control+Alt+Digit0", "Control+Alt+Digit2", "Control+Alt+KeyC", "Control+Shift+Digit7", "Control+Shift+Digit8"]) await page.keyboard.press(k);
+  };
+  const shape = async () => blocks(await H.doc()).map((b) => `${b.type}(${textOf(b)})`).join(" ");
+  const addImage = async () => {
+    await H.main.getByLabel("본문 이미지 파일").setInputFiles({ name: "keep.png", mimeType: "image/png", buffer: PNG });
+    await H.editor.locator("figure[data-type=post-image] img[src]").first().waitFor({ timeout: 10000 }).catch(() => {});
+  };
+  const addVideo = async () => {
+    nextPrompt = ["https://youtu.be/dQw4w9WgXcQ"];
+    await (await more(H.tb)).getByRole("button", { name: "YouTube 영상" }).click();
+  };
+
+  for (const [type, add] of [["postImage", addImage], ["embed", addVideo]]) {
+    await H.fresh();
+    await page.keyboard.type("before");
+    await add();
+    const off = await disabled();
+    await shortcuts();
+    for (const typed of ["## ", "``` ", "---"]) await page.keyboard.type(typed);
+    await page.keyboard.press("Control+b");
+    await page.keyboard.type("bold");
+    const got = await shape();
+    const caption = blocks(await H.doc()).find((b) => b.type === type)?.content ?? [];
+    check(`I5. ${type} caption: type and list controls are off, shortcuts and typed markers leave it`, off === "xxxxx" && got === `paragraph(before) ${type}(## \`\`\` ---bold)`, `${off} / ${got}`);
+    check(`I5. ${type} caption: bold still works`, caption.some((r) => r.text === "bold" && r.marks?.some((m) => m.type === "bold")), JSON.stringify(caption));
+  }
+
+  // 이미지를 선택했거나 전체 선택에 이미지가 들어 있어도 같다. 글만 고르면 지금처럼 바뀐다.
+  await H.fresh();
+  await page.keyboard.type("text");
+  await addImage();
+  await page.keyboard.type("cap");
+  await H.editor.locator("figure[data-type=post-image] img[src]").first().click();
+  const onImage = await disabled();
+  await shortcuts();
+  const afterImage = await shape();
+  await H.editor.locator("p", { hasText: "text" }).click();
+  await page.keyboard.press("Control+a");
+  const onAll = await disabled();
+  await shortcuts();
+  const afterAll = await shape();
+  check("I5. with the image or everything selected the image stays", onImage === "xxxxx" && onAll === "xxxxx" && afterImage === "paragraph(text) postImage(cap)" && afterAll === afterImage, `${onImage} ${onAll} / ${afterImage} / ${afterAll}`);
+  await H.editor.locator("p", { hasText: "text" }).click();
+  const onText = await disabled();
+  await typeMenu.selectOption("h2");
+  const heading = await shape();
+  await H.tb.getByRole("button", { name: "글머리 목록", exact: true }).click();
+  const list = await shape();
+  check("I5. body text next to it still changes to a heading and a list", onText === "ooooo" && heading === "heading(text) postImage(cap)" && list === "bulletList(text) postImage(cap)", `${onText} / ${heading} / ${list}`);
+}
+
 // A1. 여러 블록을 섞은 실제 편집 결과가 post-blocks v1 검사를 통과한다(adapter)
 await H.fresh();
 await typeKo("첫 문단");
