@@ -38,6 +38,9 @@ Agents upload, read and register text; only the owner deletes.
   `p.12`, so write authors, year, the printed page number and quotes outside it:
   `Smith 2024, 1203쪽 [p.12](attachment:ATTACHMENT_ID#page=12)`. Never write a file name
   in the link text.
+- Do not put a reference inside the text of another link, and do not use a reference
+  definition (`[r]: attachment:...`), least of all with its label in code. The owner
+  cannot publish text whose references are not certain.
 - Relation evidence takes `attachment`: {"id": ATTACHMENT_ID, "page": 12} for an
   attachment of the itemId material; locator and quote are then optional.
 - Posts do not accept these links: when you move text into a post, unwrap the link and

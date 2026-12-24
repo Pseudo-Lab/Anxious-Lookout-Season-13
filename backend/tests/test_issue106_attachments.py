@@ -550,6 +550,35 @@ def test_a_reference_is_replaced_as_a_whole_or_not_published(client, admin, form
 
 
 @needs_attachments
+@pytest.mark.parametrize('form', ['plain', 'states', 'encoded hyphen', 'encoded query', 'encoded letter'])
+def test_a_search_finds_old_posts_by_their_public_text_only(client, admin, form):
+    _, auth = identity(client, admin)
+    attached = upload(client, auth, create(client, auth))['id']
+    base = 'https://e.org/api/research/attachments'
+    address = {'plain': base + '/' + attached, 'states': base + '?ids=x,' + attached, 'encoded hyphen': base + '/' + attached.replace('-', '%2D'),
+               'encoded query': base + '%3Fids=' + attached, 'encoded letter': base.replace('api', '%61pi') + '/' + attached}[form]
+    for name in ('하나', '둘'):  # The second release stays as it is.
+        published = publish_post(client, auth, commit(client, auth, make_draft(client, auth, title=name, slug='s-' + str(uuid.uuid4())[:8], content='찾을글 본문')))
+        if name == '하나': old = published
+    with admin.begin() as db:
+        snapshot = db.execute(text('SELECT snapshot FROM research.post_publications WHERE id=:id'), {'id': old['id']}).scalar_one()
+        snapshot['content']['blocks'][0]['runs'] = [{'text': '숨긴이름', 'marks': [], 'link': address + ('&' if '?' in address else '?') + 'page=7'},
+                                                    {'text': ' 찾을글', 'marks': []}]
+        snapshot.update(textProjection='숨긴이름 찾을글', title='숨긴제목 attachment:' + attached + '#page=8' if form == 'plain' else '하나')
+        db.execute(text('UPDATE research.post_publications SET snapshot=CAST(:value AS jsonb) WHERE id=:id'), {'value': json.dumps(snapshot), 'id': old['id']})
+    client.cookies.clear()
+
+    def search(q):
+        reply = client.get('/api/public/posts', params={'q': q})
+        value = reply.json()
+        assert value['total'] == len(value['items']) and '숨긴이름' not in reply.text and attached not in reply.text
+        return value['total']
+    assert [search(q) for q in ('숨긴이름', attached, '%2D')] == [0, 0, 0]
+    assert [search(q) for q in ('p.7', 'p.7 찾을글', '찾을글', '둘')] == [1, 1, 2, 1]
+    if form == 'plain': assert (search('p.8'), search('숨긴제목 p.8'), search('attachment:')) == (1, 1, 0)
+
+
+@needs_attachments
 def test_a_state_address_counts_in_sources_and_old_posts(client, admin):
     _, auth = identity(client, admin)
     attached = upload(client, auth, create(client, auth))

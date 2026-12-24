@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import time
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -269,6 +270,31 @@ def test_search_and_tags_use_what_readers_see():
     assert 'false' in sql(pp.live_filters(tag=LINK)).lower()
     ref = pp.post_ref(SimpleNamespace(snapshot=snapshot(title=LINK + '#page=2', tags=[LINK, 'a'])))
     assert (ref['title'], ref['tags']) == ('p.2', ['a'])
+
+
+ENCODED_LINKS = ('https://e.org/api/research/attachments/' + ID.replace('-', '%2D'), 'https://e.org/api/research/attachments%3Fids=' + ID,
+                 'https://e.org/%61pi/research/attachments/' + ID, 'https://e.org/api/research/attachments&#47;' + ID,
+                 'https://e.org/api/research/attachments&sol;' + ID, 'https://e.org/api/research\\/attachments/' + ID)
+
+
+def test_a_search_never_uses_the_stored_text_of_a_changed_release():
+    from app import post_publications as pp
+
+    def stored(value):  # As PostgreSQL writes jsonb: the same separators, no ASCII escapes.
+        return re.search(refs.CANDIDATE, json.dumps(value, ensure_ascii=False), re.IGNORECASE | re.ASCII) is not None
+
+    def release(*runs, **changes): return SimpleNamespace(id=uuid4(), snapshot=snapshot(content=document(paragraph(*runs)), **changes))
+    changed = [release({'text': '비밀논문', 'link': link}, {'text': ' 본문'}) for link in ENCODED_LINKS]
+    changed += [release({'text': 'attach'}, {'text': 'ment:' + ID, 'marks': ['bold']}, {'text': '\n본문'}),
+                release({'text': '본문'}, title='[비밀논문](https://e.org/api/research/attachments?ids=x,' + ID + ') ' + LINK),
+                release({'text': '[비밀논문][r] [r]: ' + LINK})]
+    same = [release({'text': '본문', 'link': link}) for link in ('https://e.org/%EA%B0%80', 'https://e.org/a%20b', 'https://e.org/?a=1&b=2', 'https://e.org/&copy;')]
+    assert [stored(row.snapshot) for row in changed] == [True] * len(changed) and [stored(row.snapshot) for row in same] == [False, True, False, True]
+    assert not stored(snapshot(title='ſ https://e.org/api/reſearch/attachments/' + ID)) and not refs.is_plain_address('/api/reſearch/attachments/' + ID)
+    found = pp.withheld(SimpleNamespace(scalars=lambda query: SimpleNamespace(all=lambda: changed + same)))
+    assert found == changed
+    assert not any(pp.matches(row, q) for row in found for q in ('비밀논문', ID, '%2D'))
+    assert all(pp.matches(row, '첨부') for row in found) and all(pp.matches(row, '본문') for row in found[:-1])
 
 
 def test_public_document_routes_clean_old_releases(monkeypatch):

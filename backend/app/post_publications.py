@@ -9,7 +9,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import DateTime, Text, and_, cast, false, func, or_, select, text
 from . import posts
-from .attachment_refs import ADDRESS, is_plain_address, public_line, public_post, public_tags
+from .attachment_refs import ADDRESS, CANDIDATE, is_plain_address, public_line, public_post, public_tags
 from .models import Account
 from .post_models import Post, PostVersion, PostPublication, PostPublicationHead
 from .research_models import ContentVersion, Publication, PublicationHead
@@ -178,13 +178,22 @@ def live():
 
 def withheld(db, author=None):
     """Live releases stored with an attachment address (#106), which no release published since then has. Their
-    readers see other text than the row holds, so a text search must look at the public value instead."""
-    return db.scalars(live_filters(author=author).where(cast(PostPublication.snapshot, Text).regexp_match(ADDRESS, 'i'))).all()
+    readers see other text than the row holds, so a text search must look at the public value instead. SQL only finds
+    candidates; the rule of the public reads decides."""
+    found = db.scalars(live_filters(author=author).where(cast(PostPublication.snapshot, Text).regexp_match(CANDIDATE, 'i'))).all()
+    return [row for row in found if searched(row) != {key: row.snapshot[key] for key in SEARCHED}]
+
+
+SEARCHED = ('title', 'textProjection')
+
+
+def searched(row):
+    shown = public_post({key: row.snapshot[key] for key in (*SEARCHED, 'content')})
+    return {key: shown[key] for key in SEARCHED}
 
 
 def matches(row, q):
-    shown = public_post({key: row.snapshot[key] for key in ('title', 'content', 'textProjection')})
-    return any(q.lower() in shown[key].lower() for key in ('title', 'textProjection'))
+    return any(q.lower() in value.lower() for value in searched(row).values())
 
 
 def live_filters(tag=None, q=None, author=None, changed=()):
