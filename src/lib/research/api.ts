@@ -647,6 +647,11 @@ export const uploadAttachment = (materialId: string, file: Blob, meta: { fileNam
 export const getAttachmentStates = (ids: string[]) =>
   fetchJson(apiUrl(`/research/attachments?ids=${ids.map(enc).join(",")}`), parseAttachmentStates);
 
+// 어떤 첨부와도 맞지 않는 ID. 계약상 결과에서 빠질 뿐 요청은 성공한다.
+const NO_ATTACHMENT = "00000000-0000-0000-0000-000000000000";
+/** 자료를 고르기 전에 첨부 기능이 켜져 있는지만 묻는다. */
+export const getAttachmentFeature = () => getAttachmentStates([NO_ATTACHMENT]);
+
 export const attachmentFileUrl = (id: string) => apiUrl(`/research/attachments/${enc(id)}/file`);
 export const fetchAttachmentFile = (id: string) => fetchBlob(attachmentFileUrl(id), ATTACHMENT_DOWNLOAD_TIMEOUT_MS);
 

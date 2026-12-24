@@ -80,6 +80,9 @@ export const attachmentIds = (content: string): string[] => [...new Set(Array.fr
 
 // ---- 목록 ----
 
+/** 첨부를 쓸 수 없는 서버인지: 기능이 꺼졌거나(enabled:false) 이 API가 없다(404). 일시적인 실패는 아니다. */
+export const isSwitchedOff = (r: FetchResult<{ enabled: boolean }>) => (r.ok ? !r.data.enabled : r.failure.kind === "http" && r.failure.status === 404);
+
 export interface AttachmentGroup {
   fileName: string;
   latest: Attachment;

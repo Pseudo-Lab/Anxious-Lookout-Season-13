@@ -1477,9 +1477,10 @@ let docEUrl;
   const panel = main.getByRole("region", { name: "첨부파일" });
   const rows = panel.getByRole("list", { name: "첨부파일 목록" });
   const queue = panel.getByRole("list", { name: "올리는 파일" });
-  const put = async (files, source) => {
+  // sources: 파일 이름 -> 출처
+  const put = async (files, sources = {}) => {
     await panel.getByLabel(/^PDF 파일/).setInputFiles(files);
-    if (source) await panel.getByLabel("파일 출처 (선택)").fill(source);
+    for (const [name, source] of Object.entries(sources)) await panel.getByLabel(`${name} 출처 (선택)`).fill(source);
     await panel.getByRole("button", { name: "올리기", exact: true }).click();
   };
   const download = async (link) => {
@@ -1491,10 +1492,11 @@ let docEUrl;
 
   await page.goto(matUrl);
   check("A1. attachment section shown on a material", await appears(panel.getByRole("heading", { name: "첨부파일" })));
-  await put(file("논문 1.pdf", "one"), "10.1234/abc");
+  check("A1. no source field before a file is chosen", (await panel.getByLabel(/출처 \(선택\)$/).count()) === 0);
+  await put(file("논문 1.pdf", "one"), { "논문 1.pdf": "10.1234/abc" });
   check("A1. uploaded file listed", await appears(rows.getByText("논문 1.pdf", { exact: true })));
   check("A1. DOI source opens through doi.org", (await rows.getByRole("link", { name: "10.1234/abc" }).getAttribute("href")) === "https://doi.org/10.1234/abc");
-  check("A1. form is cleared", (await panel.getByLabel("파일 출처 (선택)").inputValue()) === "" && (await queue.count()) === 0);
+  check("A1. form is cleared", (await panel.getByLabel(/출처 \(선택\)$/).count()) === 0 && (await queue.count()) === 0);
 
   await put(file("논문 1.pdf", "two"));
   check("A2. same name becomes v2 and v1 is folded", (await appears(rows.getByRole("button", { name: "논문 1.pdf v2 삭제" }))) && (await appears(rows.getByText("이전 버전 1개"))) && !(await rows.getByRole("button", { name: "논문 1.pdf v1 삭제" }).isVisible()));
@@ -1510,6 +1512,15 @@ let docEUrl;
   await queue.getByRole("button", { name: "메모.txt 목록에서 빼기" }).click();
   await queue.getByRole("button", { name: "잘림.pdf 목록에서 빼기" }).click();
   check("A3. removed from the queue", (await queue.count()) === 0);
+
+  // 출처는 적은 파일에만 저장된다
+  await put([file("s1.pdf", "s1"), file("s2.pdf", "s2"), file("s3.pdf", "s3")], { "s1.pdf": "10.1234/s1", "s3.pdf": "https://example.com/s3" });
+  await rows.getByText("s3.pdf", { exact: true }).waitFor();
+  const sourceOf = Object.fromEntries((await list()).items.map((a) => [a.fileName, a.source]));
+  check("A3. each file keeps its own source", sourceOf["s1.pdf"] === "10.1234/s1" && sourceOf["s2.pdf"] === null && sourceOf["s3.pdf"] === "https://example.com/s3", JSON.stringify(sourceOf));
+  const beforeBad = (await uploads()).length;
+  await put([file("s4.pdf", "s4"), file("s5.pdf", "s5")], { "s5.pdf": "그냥 글자" });
+  check("A3. a wrong source names its file and sends nothing", (await appears(panel.getByText(/^s5\.pdf: 출처는/))) && (await uploads()).length === beforeBad);
 
   await setMock("attachmentFault=busy");
   await put(file("busy.pdf", "busy"));
@@ -1615,12 +1626,23 @@ let docEUrl;
   await main.getByRole("button", { name: "저장", exact: true }).click();
   check("A11. evidence with the deleted file can still be edited", (await patched).status() === 200 && (await appears(evidence.getByText("인용을 더함"))));
 
-  // 기능 꺼짐: 영역이 없고 참조는 글자
-  await setMock("attachments=off");
-  await page.goto(matUrl);
-  await main.getByRole("heading", { name: "연결된 자료·문서" }).waitFor();
-  await page.waitForLoadState("networkidle");
-  check("A12. switched off: no section, references are text", (await panel.count()) === 0 && (await main.locator(".prose").first().getByText("p.12").count()) === 1 && (await main.locator(".prose").first().getByRole("link").count()) === 0);
+  // 기능 꺼짐, 첨부 API가 없는 서버: 영역이 없고 참조는 글자이며, 편집 화면에 넣기 버튼이 없다
+  const inserter = main.getByRole("button", { name: "첨부파일 쪽 참조 넣기" });
+  for (const mode of ["off", "missing"]) {
+    await setMock(`attachments=${mode}`);
+    await page.goto(matUrl);
+    await main.getByRole("heading", { name: "연결된 자료·문서" }).waitFor();
+    await page.waitForLoadState("networkidle");
+    check(`A12. ${mode}: no section, references are text`, (await panel.count()) === 0 && (await main.locator(".prose").first().getByText("p.12").count()) === 1 && (await main.locator(".prose").first().getByRole("link").count()) === 0);
+    for (const [name, url] of [["material", matUrl], ["document", docUrl]]) {
+      await page.goto(url);
+      const asked = page.waitForResponse((r) => /\/api\/research\/attachments\?ids=0{8}-/.test(r.url()));
+      await main.getByRole("button", { name: "내용 수정" }).click();
+      await asked;
+      await page.waitForTimeout(300);
+      check(`A12. ${mode}: no insert button while editing a ${name}`, (await main.getByRole("button", { name: "새 버전으로 저장" }).isVisible()) && (await inserter.count()) === 0);
+    }
+  }
   await setMock("attachments=on");
 
   // 보관한 자료: 올리기만 없다

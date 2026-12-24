@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 
 export const ATTACHMENT_LIMIT = 20 * 1024 * 1024;
 export const attachmentMode = {
-  // "off": 기능 꺼짐(목록 enabled:false, 올리기·원본 409)
+  // "off": 기능 꺼짐(목록 enabled:false, 올리기·원본 409) / "missing": 첨부 API가 없는 이전 서버(조회 404)
   attachments: "on",
   // "down": 저장소 장애(올리기·원본 503) / "busy": 다음 올리기 한 번 429 / "drop": 다음 올리기 한 번은 저장한 뒤 응답 없이 끊음
   attachmentFault: "",
@@ -32,6 +32,7 @@ const own = (id, owner) => {
 /** 조회. 파일이면 {file, name}, 이 모듈의 경로가 아니면 null. material(id)는 본인 자료(보관 포함) 또는 null. */
 export function handleAttachmentRead(owner, path, url, material) {
   let m;
+  if (attachmentMode.attachments === "missing" && /\/attachments(\/|$)/.test(path)) return fail(404, "not_found");
   if ((m = /^\/research\/materials\/([^/]+)\/attachments$/.exec(path))) {
     if (!material(m[1])) return fail(404, "not_found");
     const rows = [...attachments.values()].filter((a) => a.owner === owner && a.materialId === m[1] && !a.deleted);

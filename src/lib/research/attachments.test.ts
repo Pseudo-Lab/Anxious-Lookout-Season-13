@@ -9,13 +9,14 @@ import {
   checkFile,
   createUploadKeys,
   groupAttachments,
+  isSwitchedOff,
   parseAttachmentHref,
   readPage,
   readSource,
   sendWhenFree,
   sourceHref,
 } from "./attachments";
-import { fetchAttachmentFile, parseAttachmentList, parseAttachmentStates, researchErrorMessage, uploadAttachment } from "./api";
+import { fetchAttachmentFile, getAttachmentFeature, parseAttachmentList, parseAttachmentStates, researchErrorMessage, uploadAttachment } from "./api";
 
 const ID = "0b6f7a52-1111-4222-8333-0123456789ab";
 const ID2 = "1b6f7a52-1111-4222-8333-0123456789ab";
@@ -131,6 +132,18 @@ describe("requests", () => {
     expect(!bad.ok && researchErrorMessage(bad.failure)).toMatch(/출처/);
     const say = (reason: string) => researchErrorMessage({ kind: "http", status: 415, code: "unsupported_media_type", reason });
     expect(say("pdf_header")).not.toBe(say("pdf_incomplete"));
+  });
+  it("asks whether attachments are on without needing one", async () => {
+    const fetch = vi.fn(async () => json(200, { enabled: false, items: [] }));
+    vi.stubGlobal("fetch", fetch);
+    const off = await getAttachmentFeature();
+    expect((fetch.mock.calls[0] as unknown[])[0]).toMatch(/\/research\/attachments\?ids=[0-9a-f-]{36}$/);
+    expect(isSwitchedOff(off)).toBe(true);
+    expect(isSwitchedOff({ ok: true, status: 200, data: { enabled: true } })).toBe(false);
+    expect(isSwitchedOff({ ok: false, failure: { kind: "http", status: 404 } })).toBe(true);
+    // 잠깐의 장애를 꺼짐으로 보지 않는다
+    expect(isSwitchedOff({ ok: false, failure: { kind: "network" } })).toBe(false);
+    expect(isSwitchedOff({ ok: false, failure: { kind: "http", status: 503 } })).toBe(false);
   });
   it("a download cut off midway is a failure, not a short file", async () => {
     const cut = new ReadableStream({

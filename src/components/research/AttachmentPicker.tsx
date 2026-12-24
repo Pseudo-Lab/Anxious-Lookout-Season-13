@@ -1,8 +1,8 @@
 "use client";
 
 import { useContext, useRef, useState, type KeyboardEvent } from "react";
-import { attachmentReference, readPage } from "@/lib/research/attachments";
-import { listAttachments } from "@/lib/research/api";
+import { attachmentReference, isSwitchedOff, readPage } from "@/lib/research/attachments";
+import { getAttachmentFeature, listAttachments } from "@/lib/research/api";
 import { useLoad } from "@/lib/research/hooks";
 import { LIMITS, type Attachment, type Endpoint, type EvidenceAttachment } from "@/lib/research/types";
 import { AttachmentChangesContext } from "@/components/research/AttachmentLink";
@@ -13,12 +13,13 @@ import TargetCombobox from "@/components/research/TargetCombobox";
 
 const fieldClass = "rounded-lg border border-stone-300 px-3 py-1.5 text-sm";
 
-/** 고를 수 있는 첨부. 기능이 꺼져 있으면 비어 있고, 불러오는 중이면 null. */
+/** 고를 수 있는 첨부. 불러오는 중이면 null. off면 첨부를 쓸 수 없는 서버다. */
 function useChoices(materialId: string) {
   const { rev } = useContext(AttachmentChangesContext);
   const { result } = useLoad(`attachment-choices:${materialId}:${rev}`, () => listAttachments(materialId));
-  const items = !result ? null : result.ok && result.data.enabled ? result.data.items : [];
-  return { items, failure: result && !result.ok ? result.failure : null };
+  const off = !!result && isSwitchedOff(result);
+  const items = !result ? null : result.ok && !off ? result.data.items : [];
+  return { items, off, failure: result && !result.ok && !off ? result.failure : null };
 }
 
 function Fields({
@@ -95,7 +96,7 @@ export function EvidenceAttachmentPicker({
   onChange: (patch: { attachmentId?: string; page?: string }) => void;
 }) {
   const { items, failure } = useChoices(materialId);
-  if (failure && !(failure.kind === "http" && failure.status === 404)) return <ErrorNotice failure={failure} prefix="첨부파일 목록을 불러오지 못했습니다." />;
+  if (failure) return <ErrorNotice failure={failure} prefix="첨부파일 목록을 불러오지 못했습니다." />;
   if (!id && !items?.length) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -105,12 +106,14 @@ export function EvidenceAttachmentPicker({
 }
 
 function ReferenceFields({ materialId, onInsert }: { materialId: string; onInsert: (text: string) => string | null }) {
-  const { items, failure } = useChoices(materialId);
+  const { items, off, failure } = useChoices(materialId);
   const [id, setId] = useState("");
   const [page, setPage] = useState("");
   const [error, setError] = useState<string | null>(null);
   if (failure) return <ErrorNotice failure={failure} prefix="첨부파일 목록을 불러오지 못했습니다." />;
   if (!items) return <p className="text-xs text-stone-500">불러오는 중...</p>;
+  // 편집하는 사이에 꺼졌을 때만 보인다(처음부터 꺼져 있으면 버튼이 없다).
+  if (off) return <p className="text-xs text-stone-500">지금은 첨부파일을 사용할 수 없습니다.</p>;
   if (!items.length) return <p className="text-xs text-stone-500">이 자료에는 첨부파일이 없습니다.</p>;
 
   function insert() {
@@ -147,11 +150,14 @@ function ReferenceFields({ materialId, onInsert }: { materialId: string; onInser
 
 /**
  * 본문의 커서 자리에 첨부 참조를 넣는다. materialId를 주면(자료 편집) 그 자료의 첨부만, 없으면(문서) 자료부터 고른다.
+ * 첨부를 쓸 수 없는 서버에서는 버튼을 보이지 않는다.
  */
 export function ReferenceInserter({ materialId, disabled, onInsert }: { materialId?: string; disabled?: boolean; onInsert: (text: string) => string | null }) {
   const [open, setOpen] = useState(false);
   const [material, setMaterial] = useState<Endpoint | null>(null);
   const from = materialId ?? material?.id;
+  const { result } = useLoad("attachment-feature", getAttachmentFeature);
+  if (!result || isSwitchedOff(result)) return null;
   return (
     <div className="space-y-2">
       <button

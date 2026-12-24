@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { describeFailure, type FetchFailure } from "@/lib/api/client";
 import { useAuth } from "@/hooks/useAuth";
-import { attachmentName, checkFile, createUploadKeys, formatBytes, groupAttachments, readSource, sendWhenFree, sourceHref } from "@/lib/research/attachments";
+import { attachmentName, checkFile, createUploadKeys, formatBytes, groupAttachments, isSwitchedOff, readSource, sendWhenFree, sourceHref } from "@/lib/research/attachments";
 import { deleteAttachment, listAttachments, researchErrorMessage, uploadAttachment } from "@/lib/research/api";
 import { formatDateTime } from "@/lib/research/format";
 import { sendOnce, useLoad, useMutation } from "@/lib/research/hooks";
@@ -131,38 +131,55 @@ function JobRow({ job, onRetry, onRemove }: { job: Job; onRetry: () => void; onR
   );
 }
 
+// 출처는 올린 뒤에 고칠 수 없으므로 고른 파일마다 따로 적는다.
 function UploadForm({ maxBytes, onAdd }: { maxBytes: number; onAdd: (jobs: NewJob[]) => void }) {
   const input = useRef<HTMLInputElement>(null);
-  const [source, setSource] = useState("");
+  const [picked, setPicked] = useState<{ file: File; source: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const files = [...(input.current?.files ?? [])];
-    if (!files.length) return setError("PDF 파일을 골라 주세요.");
-    const src = readSource(source);
-    if (!src.ok) return setError(src.error);
+    if (!picked.length) return setError("PDF 파일을 골라 주세요.");
+    const jobs: NewJob[] = [];
+    for (const { file, source } of picked) {
+      const src = readSource(source);
+      if (!src.ok) return setError(picked.length > 1 ? `${file.name}: ${src.error}` : src.error);
+      const problem = checkFile(file, maxBytes);
+      jobs.push({ file, source: src.value, state: problem ? { kind: "invalid", error: problem } : { kind: "waiting" } });
+    }
     setError(null);
-    onAdd(
-      files.map((file) => {
-        const problem = checkFile(file, maxBytes);
-        return { file, source: src.value, state: problem ? { kind: "invalid", error: problem } : { kind: "waiting" } };
-      })
-    );
+    onAdd(jobs);
     if (input.current) input.current.value = "";
-    setSource("");
+    setPicked([]);
   }
 
   return (
     <form onSubmit={submit} className="space-y-2 rounded-lg bg-stone-50 p-4 ring-1 ring-stone-200">
       <label className="block text-sm text-stone-900">
         <span className="mb-1 block font-medium">PDF 파일 ({formatBytes(maxBytes)}까지)</span>
-        <input ref={input} type="file" multiple accept=".pdf,application/pdf" className="block w-full text-sm" />
+        <input
+          ref={input}
+          type="file"
+          multiple
+          accept=".pdf,application/pdf"
+          onChange={(e) => {
+            setPicked([...(e.target.files ?? [])].map((file) => ({ file, source: "" })));
+            setError(null);
+          }}
+          className="block w-full text-sm"
+        />
       </label>
-      <label className="block text-sm text-stone-900">
-        <span className="mb-1 block font-medium">파일 출처 (선택)</span>
-        <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="https:// 또는 10.1234/…" className={inputClass} />
-      </label>
+      {picked.map(({ file, source }, i) => (
+        <label key={i} className="block text-sm text-stone-900">
+          <span className="mb-1 block break-all">{file.name} 출처 (선택)</span>
+          <input
+            value={source}
+            onChange={(e) => setPicked((list) => list.map((p, n) => (n === i ? { ...p, source: e.target.value } : p)))}
+            placeholder="https:// 또는 10.1234/…"
+            className={inputClass}
+          />
+        </label>
+      ))}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700">
         올리기
@@ -226,9 +243,7 @@ export default function AttachmentPanel({
     onChanged();
   });
 
-  // 이 API가 없는 이전 서버(404)와 꺼진 기능은 영역 없이 넘어간다.
-  if (!result) return null;
-  if (result.ok ? !result.data.enabled : result.failure.kind === "http" && result.failure.status === 404) return null;
+  if (!result || isSwitchedOff(result)) return null;
   const list = result.ok ? result.data : null;
   if (archived && list && !list.items.length) return null;
 
