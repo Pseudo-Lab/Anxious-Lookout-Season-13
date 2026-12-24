@@ -753,7 +753,7 @@ const VALIDATION_REASONS: Record<string, string> = {
 
 // #106 422 validation_error의 details.field
 const VALIDATION_FIELDS: Record<string, string> = {
-  fileName: "파일 이름을 확인해 주세요. .pdf로 끝나고 200자 이하여야 합니다.",
+  fileName: "파일 이름을 바꾼 뒤 다시 올려 주세요. .pdf로 끝나고 200자 이하여야 하며, 보이지 않는 문자가 있으면 안 됩니다.",
   source: "출처는 http:// 또는 https:// 주소나 DOI(10.으로 시작)로 입력해 주세요.",
 };
 

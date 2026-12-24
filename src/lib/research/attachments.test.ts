@@ -37,9 +37,10 @@ describe("checkFile", () => {
   it("counts the NFC form", () => {
     expect(check(`${"가".normalize("NFD").repeat(196)}.pdf`)).toBeNull();
   });
-  it.each(["a.txt", "pdf", "a.pdf ", "a\u0000.pdf", "a\\b.pdf", "a/b.pdf", "\ud800.pdf"])("rejects %j", (name) => {
+  it.each(["a.txt", "pdf", "a.pdf ", "a\u0000.pdf", "a\\b.pdf", "a/b.pdf", "\ud800.pdf", "a\u200b.pdf", "\u202ea.pdf"])("rejects %j", (name) => {
     expect(check(name)).not.toBeNull();
   });
+  it("allows the joiners ordinary names use", () => expect(check("👩\u200d💻.pdf")).toBeNull());
   it("rejects an empty file", () => expect(check("a.pdf", 0)).toMatch(/빈/));
 });
 
@@ -49,7 +50,7 @@ describe("readSource", () => {
     expect(readSource(" https://example.com/a?b=1 ")).toEqual({ ok: true, value: "https://example.com/a?b=1" });
     expect(readSource("10.1234/abc")).toEqual({ ok: true, value: "10.1234/abc" });
   });
-  it.each(["javascript:alert(1)", "example.com", "10.1/x", "ftp://a/b", "http://"])("rejects %j", (text) => expect(readSource(text).ok).toBe(false));
+  it.each(["javascript:alert(1)", "example.com", "10.1/x", "ftp://a/b", "http://", "https://a.b/c d", "https://u:p@a.b/", "https://a.b/\u200b", `10.1234/${"a".repeat(249)}`])("rejects %j", (text) => expect(readSource(text).ok).toBe(false));
   it("measures the percent-encoded length", () => {
     const base = "https://a.b/";
     const room = 4096 - encodeURIComponent(base).length;

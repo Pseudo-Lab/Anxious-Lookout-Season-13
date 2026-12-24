@@ -8,6 +8,9 @@ import { LIMITS, type Attachment } from "@/lib/research/types";
 
 // ---- 올리기 전 확인(서버가 다시 확인한다) ----
 
+// 서버와 같은 기준: 보이지 않는 문자는 이름과 출처에 쓸 수 없다(글자를 잇는 ZWNJ·ZWJ는 된다).
+const UNPRINTABLE = /(?![\u200c\u200d])\p{C}/u;
+
 export const attachmentName = (name: string) => name.normalize("NFC");
 
 /** 퍼센트 인코딩한 길이. 짝이 맞지 않는 surrogate처럼 인코딩할 수 없으면 null. */
@@ -30,19 +33,31 @@ export function checkFile(file: { name: string; size: number }, maxBytes: number
   const name = attachmentName(file.name);
   if (!/\.pdf$/i.test(name)) return "PDF 파일만 올릴 수 있습니다.";
   if (cpLength(name) > LIMITS.attachmentName) return `파일 이름은 ${LIMITS.attachmentName}자 이하여야 합니다.`;
-  if (/[\p{Cc}/\\]/u.test(name) || encodedLength(name) === null) return "파일 이름에 쓸 수 없는 문자가 있습니다.";
+  if (/[/\\]/.test(name) || UNPRINTABLE.test(name)) return "파일 이름에 쓸 수 없는 문자가 있습니다.";
   if (file.size === 0) return "빈 파일입니다.";
   if (file.size > maxBytes) return `파일은 ${formatBytes(maxBytes)} 이하여야 합니다.`;
   return null;
 }
 
 const DOI = /^10\.\d{4,9}\/\S+$/;
+const DOI_LENGTH = 256;
+
+/** 공백이나 계정 정보(user:password@)가 없는 http/https 절대 주소. */
+function isWebAddress(value: string): boolean {
+  if (/\s/.test(value) || !/^https?:\/\//i.test(value)) return false;
+  try {
+    const u = new URL(value);
+    return u.hostname !== "" && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
 
 /** 출처 확인(선택). 빈 값은 null. */
 export function readSource(text: string): { ok: true; value: string | null } | { ok: false; error: string } {
   const value = text.trim();
   if (!value) return { ok: true, value: null };
-  if (!DOI.test(value) && !/^https?:\/\/[^\s/]/i.test(value))
+  if (UNPRINTABLE.test(value) || !((DOI.test(value) && cpLength(value) <= DOI_LENGTH) || isWebAddress(value)))
     return { ok: false, error: "출처는 http:// 또는 https:// 주소나 DOI(10.으로 시작)로 입력해 주세요." };
   const length = encodedLength(value);
   if (length === null || length > LIMITS.attachmentSource) return { ok: false, error: "출처가 너무 깁니다. 더 짧은 주소를 입력해 주세요." };
