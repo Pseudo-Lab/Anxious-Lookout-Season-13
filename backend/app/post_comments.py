@@ -2,8 +2,10 @@
 
 People start, edit, delete, resolve and reopen comments; agents (PAT) read, reply and resolve. No
 write here touches the post row, its versions or drafts, so saves and publishing never conflict with
-comments. Idempotency records hold only the comment's id (reference/replay): deleting a comment
-removes its text from the database, and an identical retry returns the comment as it is now.
+comments. A comment belongs to the version it was made on and never moves to a later one (#139): people
+get every version's comments in one list, agents read one version at a time. Idempotency records hold
+only the comment's id (reference/replay): deleting a comment removes its text from the database, and an
+identical retry returns the comment as it is now.
 """
 from datetime import datetime, timezone
 from typing import Literal
@@ -11,7 +13,9 @@ from uuid import UUID
 
 from fastapi import Request
 from pydantic import Field
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, literal_column, select
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
+from sqlalchemy.orm import aliased
 
 from . import posts
 from .post_comment_anchors import build, locator, quote_of, refuse
@@ -51,6 +55,8 @@ class CommentedPosts(Input):
 
 class ReadComments(Input):
     postId: str
+    versionNumber: int | None = Field(default=None, ge=1, le=2147483647, description=(
+        'Read the comments made on this post version (1 for v1). Default: the latest version. Not post.version.'))
     state: Literal['open', 'all'] = 'open'
 
 
@@ -97,11 +103,16 @@ def replies_of(store, identities):
     return result
 
 
+def numbers_of(store, identities):
+    if not identities: return {}
+    return dict(store.db.execute(select(PostVersion.id, PostVersion.number).where(PostVersion.id.in_(identities))).all())
+
+
 def values(store, post, rows, head=None):
     head = head or posts.head(store, post)
     replies = replies_of(store, [row.id for row in rows])
     wanted = {row.version_id for row in rows} | {row.resolved_version_id for row in rows if row.resolved_version_id}
-    numbers = dict(store.db.execute(select(PostVersion.id, PostVersion.number).where(PostVersion.id.in_(wanted))).all()) if wanted else {}
+    numbers = numbers_of(store, wanted)
     locate = locator(head.payload['content'])
     return [{
         'id': str(row.id), 'postId': str(row.post_id), 'version': row.version,
@@ -257,6 +268,7 @@ def reopen(store, post_id, identity, body):
 
 def listing(store, post_id):
     ready(store)
+    store.graph_lock()  # one point in time, see read_comments
     post = posts.owned(store, post_id)
     head = posts.head(store, post)
     return {'latestVersion': {'id': str(head.id), 'number': head.number}, 'items': values(store, post, comment_rows(store, post), head)}
@@ -277,36 +289,64 @@ def replay(store, stored):
 # Agent (PAT) operations --------------------------------------------------------
 
 def commented_posts(store, body):
-    """One statement: page, counts and head come from one snapshot, and no post body is loaded."""
+    """One statement: page, counts and head come from one snapshot, and no post body is loaded.
+
+    A post stays listed while any version has an open comment: saving again leaves them on the older version."""
     ready(store)
-    opened = (select(PostComment.post_id, func.count().label('total'), func.max(PostComment.updated_at).label('latest'))
-              .where(PostComment.owner_id == store.owner, PostComment.resolved_at.is_(None)).group_by(PostComment.post_id).subquery())
+    counted = (select(PostComment.post_id, PostComment.version_id, func.count().label('total'), func.max(PostComment.updated_at).label('latest'))
+               .where(PostComment.owner_id == store.owner, PostComment.resolved_at.is_(None))
+               .group_by(PostComment.post_id, PostComment.version_id).subquery())
+    made_on = aliased(PostVersion)
+    entry = func.jsonb_build_object(literal_column("'id'"), made_on.id, literal_column("'number'"), made_on.number,
+                                    literal_column("'openComments'"), counted.c.total)
+    opened = (select(counted.c.post_id, func.max(counted.c.latest).label('latest'),
+                     func.jsonb_agg(aggregate_order_by(entry, made_on.number.desc()), type_=JSONB).label('versions'))
+              .select_from(counted).join(made_on, made_on.id == counted.c.version_id).group_by(counted.c.post_id).subquery())
     query = (select(Post.id, Post.updated_at, Post.version, PostVersion.id.label('head'), PostVersion.number,
-                    PostVersion.payload['title'].astext.label('title'), opened.c.total, opened.c.latest)
+                    PostVersion.payload['title'].astext.label('title'), opened.c.versions, opened.c.latest)
              .select_from(Post).join(opened, opened.c.post_id == Post.id)
              .join(PostVersion, and_(PostVersion.post_id == Post.id, PostVersion.number == Post.content_number))
              .where(Post.owner_id == store.owner, Post.archived.is_(False)))
     rows = store.db.execute(page_query(query, Post, body.limit, body.cursor)).all()
     return {'items': [{'id': str(row.id), 'title': row.title, 'version': row.version,
                        'latestVersion': {'id': str(row.head), 'number': row.number},
-                       'openComments': row.total, 'lastCommentAt': stamp(row.latest)} for row in rows[:body.limit]],
+                       'openComments': sum(entry['openComments'] for entry in row.versions if entry['number'] == row.number),
+                       'openVersions': row.versions, 'lastCommentAt': stamp(row.latest)} for row in rows[:body.limit]],
             'nextCursor': encode_cursor(rows[body.limit - 1]) if len(rows) > body.limit else None}
 
 
 def read_comments(store, body):
-    """One read holds what a patch save needs: the post's metadata, open comments and their blocks."""
+    """The comments made on one version, with what a patch save of the latest version needs: the post's
+    metadata, each comment's place there and the blocks at those places.
+
+    Every save and every comment write takes the owner's graph lock, so under it the post, its latest
+    version, the comments and their replies are from one point in time. Without it a version saved between
+    these reads made a comment on another version look like one on the latest (#139 r1)."""
+    from collections import Counter
     from .post_blocks import nodes
     ready(store)
+    store.graph_lock()
     post = posts.owned(store, body.postId)
     head = posts.head(store, post)
-    rows = [row for row in comment_rows(store, post) if body.state == 'all' or row.resolved_at is None]
-    items = values(store, post, rows, head)
+    made_on = (head.id, head.number)
+    if body.versionNumber not in (None, head.number):
+        made_on = store.db.execute(select(PostVersion.id, PostVersion.number)
+                                   .where(PostVersion.post_id == post.id, PostVersion.number == body.versionNumber)).one_or_none()
+        if made_on is None: fail('not_found', 'Not found', 404)
+    every = comment_rows(store, post)
+    opened = Counter(row.version_id for row in every if row.resolved_at is None)
+    numbers = numbers_of(store, set(opened))
+    items = values(store, post, [row for row in every if row.version_id == made_on[0] and (body.state == 'all' or row.resolved_at is None)], head)
     wanted = {identity for item in items for identity in item['position']['blockIds']}
     payload = head.payload
     return {'post': {'id': str(post.id), 'version': post.version, 'archived': post.archived,
                      **{key: payload[key] for key in ('title', 'description', 'slug', 'tags', 'coverImageId', 'documentIds')},
                      'materialIds': payload.get('materialIds', [])},
-            'latestVersion': {'id': str(head.id), 'number': head.number}, 'items': items,
+            'latestVersion': {'id': str(head.id), 'number': head.number},
+            'anchorVersion': {'id': str(made_on[0]), 'number': made_on[1]},
+            'openVersions': [{'id': str(identity), 'number': numbers[identity], 'openComments': opened[identity]}
+                             for identity in sorted(opened, key=numbers.get, reverse=True)],
+            'items': items,
             'blocks': {node['id']: node for node in nodes(payload['content']) if node['id'] in wanted}}
 
 

@@ -1,3 +1,4 @@
+import { commentsOn } from "./marks";
 import type { PostComment } from "./types";
 
 /**
@@ -30,9 +31,21 @@ export function draftStatus(draft: CommentDraft, current: PostComment | undefine
   return draft.kind !== "reply" && current.version !== draft.base.version ? "changed" : "ready";
 }
 
-/** 그 목록에 보일 카드. 입력 중인 댓글은 해결되거나 삭제돼도 시작한 목록에 남는다. */
-export function cardsFor(items: readonly PostComment[], drafts: CommentDrafts, tab: PostComment["state"]): { comment: PostComment; deleted: boolean }[] {
-  const here = items.filter((c) => (drafts[c.id]?.tab ?? c.state) === tab).map((comment) => ({ comment, deleted: false }));
-  const lost = Object.values(drafts).filter((d) => d.tab === tab && !items.some((c) => c.id === d.base.id));
+export type Card = { comment: PostComment; deleted: boolean };
+
+/** 그 버전의 목록에 보일 카드. 입력 중인 댓글은 해결되거나 삭제돼도 시작한 목록에 남는다. */
+export function cardsFor(items: readonly PostComment[], drafts: CommentDrafts, versionId: string, tab: PostComment["state"]): Card[] {
+  const here = commentsOn(items, versionId).filter((c) => (drafts[c.id]?.tab ?? c.state) === tab).map((comment) => ({ comment, deleted: false }));
+  const lost = Object.values(drafts).filter((d) => d.base.anchor.versionId === versionId && d.tab === tab && !items.some((c) => c.id === d.base.id));
   return [...here, ...lost.map((d) => ({ comment: d.base, deleted: true }))];
+}
+
+/** 화면에 없는 버전의 댓글에 쓰던 입력(#139). 새 버전이 저장돼 그 버전의 목록이 사라져도 입력을 잃지 않게 따로 보인다. */
+export function strayCards(items: readonly PostComment[], drafts: CommentDrafts, shownVersionIds: readonly string[]): Card[] {
+  return Object.values(drafts)
+    .filter((d) => !shownVersionIds.includes(d.base.anchor.versionId))
+    .map((d) => {
+      const comment = items.find((c) => c.id === d.base.id);
+      return { comment: comment ?? d.base, deleted: !comment };
+    });
 }

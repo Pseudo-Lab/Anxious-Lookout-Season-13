@@ -282,11 +282,18 @@ try {
   const view = main.locator(".post-body:not(.ProseMirror)").first();
   const panel = page.getByRole("region", { name: "댓글", exact: true });
   const composer = page.getByRole("region", { name: "새 댓글" });
-  const cardOf = (c) => panel.locator(`#comment-${c.id}`);
+  // #139 버전 기록에서 펼친 v1의 댓글과 본문
+  const oldPanel = page.getByRole("region", { name: "v1 댓글", exact: true });
+  const oldView = main.locator("#version-history .post-body");
+  const openV1 = async () => {
+    await main.getByRole("button", { name: /^v1 / }).click();
+    await oldPanel.waitFor({ timeout: 20000 });
+  };
+  const cardOf = (c, root = oldPanel) => root.locator(`#comment-${c.id}`);
   const comments = async () => (await api.get(`/research/posts/${postId}/comments`)).body;
   const commentOf = async (text) => (await comments()).items.find((c) => c.body === text);
   const squash = (t) => t.replace(/\s+/g, "");
-  const marked = async (c) => squash((await view.locator(`mark[data-comments~="${c.id}"]`).allInnerTexts()).join(""));
+  const marked = async (c, root = view) => squash((await root.locator(`mark[data-comments~="${c.id}"]`).allInnerTexts()).join(""));
   const until = async (fn, timeout = 20000) => {
     for (const end = Date.now() + timeout; ; await new Promise((r) => setTimeout(r, 200))) {
       if (await fn().catch(() => false)) return true;
@@ -352,16 +359,19 @@ try {
   const many = await comment([P2.id, "굵은"], [P3.id, "문단"], "여러 블록 댓글");
   check("CM1. several blocks joined by a line break", many.anchor.quote === "굵은 😀 글자에서 시작한다.\n다음 문단" && many.position.state === "same", place(many));
   await open();
-  const both = async () => (await marked(one)) === squash(one.anchor.quote) && (await marked(many)) === squash(many.anchor.quote);
-  check("CM1. same places after reload", await until(both), `${await marked(one)} / ${await marked(many)}`);
+  const both = async (root = view) => (await marked(one, root)) === squash(one.anchor.quote) && (await marked(many, root)) === squash(many.anchor.quote);
+  check("CM1. same places after reload", await until(() => both()), `${await marked(one)} / ${await marked(many)}`);
 
   const v2 = await rewrite("댓글이 없는 문단이다.", "댓글이 없는 문단을 고쳤다.");
   check("CM2. v2: another block edited, block ids kept by the editor", v2.number === 2 && JSON.stringify(v2.blocks.map(([id]) => id)) === JSON.stringify([P1.id, P2.id, P3.id, P4.id]) && v2.blocks[3][1] === "댓글이 없는 문단을 고쳤다.", JSON.stringify(v2));
-  check("CM2. v2: both comments stay in place", (await until(both)) && (await comments()).items.every((c) => c.position.state === "same" && c.position.versionNumber === 2) && (await panel.getByText("내용이 바뀜").count()) === 0, (await comments()).items.map(place).join(" "));
+  const onlyOnV1 = async () => (await panel.count()) === 0 && (await view.locator("mark").count()) === 0 && (await comments()).items.every((c) => c.anchor.versionNumber === 1);
+  check("CM2. v2: no v1 comments in the body or beside it", await until(onlyOnV1), (await comments()).items.map(place).join(" "));
   const v3 = await rewrite("실제 서버에 저장한", "완전히 다른 내용으로 바꾼다.");
   check("CM2. v3: the commented text edited, block id kept", v3.number === 3 && JSON.stringify(v3.blocks[0]) === JSON.stringify([P1.id, "완전히 다른 내용으로 바꾼다."]), JSON.stringify(v3));
-  check("CM2. v3: labelled as changed, with the version and quote it was written on", (await appears(cardOf(one).getByText("내용이 바뀜"))) && /v1/.test(await cardOf(one).innerText()) && (await cardOf(one).innerText()).includes(one.anchor.quote), await cardOf(one).innerText());
-  check("CM2. v3: the remaining block is marked, the other comment stays in place", (await until(async () => (await marked(one)) === squash("완전히 다른 내용으로 바꾼다."))) && (await marked(many)) === squash(many.anchor.quote) && (await commentOf("여러 블록 댓글")).position.state === "same", `${await marked(one)} / ${await marked(many)}`);
+  check("CM2. v3: still none", await until(onlyOnV1));
+  check("CM2. v1 row shows two open comments", await appears(main.getByRole("button", { name: /^v1 / }).getByText("열린 댓글 2")));
+  await openV1();
+  check("CM2. v1: both comments where they were written", (await until(() => both(oldView))) && (await oldPanel.locator(".comment-card").count()) === 2, `${await marked(one, oldView)} / ${await marked(many, oldView)}`);
 
   await cardOf(many).getByRole("button", { name: "답글", exact: true }).click();
   await cardOf(many).getByRole("textbox", { name: "답글", exact: true }).fill("실제 서버 답글");
@@ -374,19 +384,19 @@ try {
   await cardOf(many).getByRole("button", { name: "답글 달기" }).click();
   check("CM3. lost response is reported", await appears(cardOf(many).getByRole("alert")));
   await page.unroute("**/replies", lose);
-  await panel.getByRole("button", { name: /^해결됨/ }).click();
-  await panel.getByRole("button", { name: /^열림/ }).click();
+  await oldPanel.getByRole("button", { name: /^해결됨/ }).click();
+  await oldPanel.getByRole("button", { name: /^열림/ }).click();
   await cardOf(many).getByRole("button", { name: "답글 달기" }).click();
   const shownReply = await appears(cardOf(many).getByRole("list", { name: "답글" }).getByText("실제 서버 답글"));
   const { replies } = await commentOf("여러 블록 댓글");
   check("CM3. retried after switching lists: one reply stored", shownReply && replies.length === 1 && replies[0].author === "human", JSON.stringify(replies));
   await cardOf(many).getByRole("button", { name: "해결", exact: true }).click();
-  check("CM3. resolved: out of the open list and the body", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many)) === "" && (await commentOf("여러 블록 댓글")).state === "resolved"));
-  await panel.getByRole("button", { name: /^해결됨/ }).click();
+  check("CM3. resolved: out of the open list and the body", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many, oldView)) === "" && (await commentOf("여러 블록 댓글")).state === "resolved"));
+  await oldPanel.getByRole("button", { name: /^해결됨/ }).click();
   await cardOf(many).getByRole("button", { name: "다시 열기" }).click();
   check("CM3. reopened", await until(async () => (await commentOf("여러 블록 댓글")).state === "open"));
-  await panel.getByRole("button", { name: /^열림/ }).click();
-  check("CM3. marked again with its reply", (await until(async () => (await marked(many)) === squash(many.anchor.quote))) && (await appears(cardOf(many).getByText("실제 서버 답글"))));
+  await oldPanel.getByRole("button", { name: /^열림/ }).click();
+  check("CM3. marked again with its reply", (await until(async () => (await marked(many, oldView)) === squash(many.anchor.quote))) && (await appears(cardOf(many).getByText("실제 서버 답글"))));
 
   const pub = main.getByRole("region", { name: "발행" });
   await pub.getByLabel("발행할 버전").selectOption((await api.get(`/research/posts/${postId}`)).body.latestVersion.id);
@@ -395,7 +405,7 @@ try {
   check("CM4. published with open comments", await appears(pub.getByText("발행했습니다", { exact: false })));
   await open();
   const live = await comment([P4.id, "문단을"], [P4.id, "고쳤다"], "발행 중 댓글");
-  check("CM4. commented while published", live.anchor.versionNumber === 3 && live.position.state === "same", place(live));
+  check("CM4. commented while published", live.anchor.versionNumber === 3 && (await panel.locator(".comment-card").count()) === 1, place(live));
   const slug = (await api.get(`/research/posts/${postId}`)).body.publication.slug;
   const readers = await browser.newContext();
   const reader = await readers.newPage();
@@ -411,10 +421,12 @@ try {
   check("CM4. comments need a signed-in owner", [401, 403, 404].includes((await reader.request.get(U(`/api/research/posts/${postId}/comments`))).status()));
   await readers.close();
 
+  await openV1();
   await cardOf(many).getByRole("button", { name: "삭제", exact: true }).click();
-  check("CM5. deleted with its reply", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many)) === "" && !(await commentOf("여러 블록 댓글"))));
+  check("CM5. deleted with its reply", await until(async () => (await cardOf(many).count()) === 0 && (await marked(many, oldView)) === "" && !(await commentOf("여러 블록 댓글"))));
   await open();
-  check("CM5. still gone after reload, the others remain", (await appears(cardOf(live))) && (await cardOf(one).count()) === 1 && (await cardOf(many).count()) === 0);
+  await openV1();
+  check("CM5. still gone after reload, the others remain on their versions", (await appears(cardOf(live, panel))) && (await cardOf(one).count()) === 1 && (await cardOf(many).count()) === 0);
 } catch (e) {
   check("CM. comment scenario finished", false, e.stack ?? String(e));
 }

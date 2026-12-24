@@ -39,7 +39,7 @@ export default function CommentableBody({
     const parsed = parseBlockDocument(content);
     return parsed.ok ? leaves(parsed.doc) : NO_LEAVES;
   }, [content]);
-  const items = useMemo(() => marksFor(comments, versionId, list), [comments, versionId, list]);
+  const items = useMemo(() => marksFor(comments, versionId), [comments, versionId]);
   const [picked, setPicked] = useState<{ range: AnchorRange; top: number; left: number } | null>(null);
   // 버튼을 누르는 동안에는 선택이 풀려도(터치) 고른 범위를 유지한다
   const pressing = useRef(false);
@@ -99,7 +99,7 @@ export default function CommentableBody({
   });
 
   return (
-    <div className="relative">
+    <div className="relative" data-version={versionId}>
       <div ref={root}>
         <BlockRenderer content={content} comments={{ items, activeIds, onOpen }} />
       </div>

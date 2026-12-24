@@ -14,7 +14,6 @@ import type { CommentStore } from "./usePostComments";
 
 export const cardId = (commentId: string) => `comment-${commentId}`;
 
-const POSITION_LABEL = { same: null, changed: "내용이 바뀜", missing: "위치를 찾을 수 없음" } as const;
 const action = "text-stone-500 hover:text-stone-800 disabled:opacity-50";
 
 export default function CommentCard({
@@ -23,7 +22,9 @@ export default function CommentCard({
   store,
   active,
   readOnly,
+  showVersion = false,
   onLocate,
+  onSaved,
 }: {
   comment: PostComment;
   // 입력하는 사이 다른 곳에서 삭제됨. 입력만 남겨 보인다
@@ -33,6 +34,10 @@ export default function CommentCard({
   readOnly: boolean;
   // 본문의 그 자리로 이동. 표시된 자리가 없으면 넘기지 않는다
   onLocate?: () => void;
+  // 다른 버전의 목록에 섞여 보일 때 어느 버전의 댓글인지 알린다(#139)
+  showVersion?: boolean;
+  // 입력을 저장한 뒤. 저장하는 사이 이 카드가 화면에서 빠졌어도 부르고, 댓글이 삭제됐으면 부르지 않는다
+  onSaved: (comment: PostComment) => void;
 }) {
   const { busy, failure } = store.requestOf(c.id);
   const draft = store.drafts[c.id] ?? null;
@@ -66,7 +71,9 @@ export default function CommentCard({
       `${kind}:${replyId}:${text}`,
       base,
       (ctx) => (kind === "body" ? editComment(base, text, ctx) : kind === "reply" ? addReply(base, text, ctx) : editReply(base, replyId, text, ctx)),
-      store.put
+      (saved) => {
+        if (store.put(saved)) onSaved(saved);
+      }
     );
   }
 
@@ -81,7 +88,7 @@ export default function CommentCard({
             type="button"
             onClick={() => {
               store.clearFailure(c.id);
-              store.setDraft(c.id, { ...draft, base: c });
+              store.openDraft(c.id, { ...draft, base: c });
             }}
             className="font-medium text-indigo-600 hover:text-indigo-800"
           >
@@ -99,13 +106,13 @@ export default function CommentCard({
         original={targetText(draft, draft.base) ?? ""}
         busy={busy}
         blocked={status !== "ready"}
+        takeFocus={() => store.takeFocus(c.id)}
         onChange={(text) => store.setDraft(c.id, { ...draft, text })}
         onSubmit={save}
         onCancel={close}
       />
     </div>
   );
-  const position = POSITION_LABEL[c.position.state];
   return (
     <li
       id={cardId(c.id)}
@@ -114,10 +121,7 @@ export default function CommentCard({
       className="comment-card space-y-3 rounded-lg bg-white p-4 text-sm ring-1 ring-stone-200 focus:outline-none data-active:ring-2 data-active:ring-amber-600"
     >
       <div className="space-y-1">
-        <p className="text-xs text-stone-500">
-          v{c.anchor.versionNumber}
-          {position && <span className="font-medium text-amber-800"> · {position}</span>}
-        </p>
+        {showVersion && <p className="text-xs text-stone-500">v{c.anchor.versionNumber}</p>}
         <CommentQuote text={c.anchor.quote} onLocate={onLocate} />
       </div>
 
@@ -132,7 +136,7 @@ export default function CommentCard({
             </time>
             {!readOnly && (
               <>
-                <button type="button" onClick={() => store.setDraft(c.id, startDraft(c, "body"))} disabled={locked} className={action}>
+                <button type="button" onClick={() => store.openDraft(c.id, startDraft(c, "body"))} disabled={locked} className={action}>
                   수정
                 </button>
                 <button type="button" onClick={remove} disabled={locked} className={action}>
@@ -161,7 +165,7 @@ export default function CommentCard({
                     {!readOnly && (
                       <>
                         {r.author === "human" && (
-                          <button type="button" onClick={() => store.setDraft(c.id, startDraft(c, "edit-reply", r.id))} disabled={locked} aria-label="답글 수정" className={action}>
+                          <button type="button" onClick={() => store.openDraft(c.id, startDraft(c, "edit-reply", r.id))} disabled={locked} aria-label="답글 수정" className={action}>
                             수정
                           </button>
                         )}
@@ -190,7 +194,7 @@ export default function CommentCard({
         ? form
         : !readOnly && (
             <div className="flex gap-4 font-medium">
-              <button type="button" onClick={() => store.setDraft(c.id, startDraft(c, "reply"))} disabled={locked} className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50">
+              <button type="button" onClick={() => store.openDraft(c.id, startDraft(c, "reply"))} disabled={locked} className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50">
                 답글
               </button>
               <button

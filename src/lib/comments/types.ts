@@ -19,13 +19,10 @@ export interface PostComment {
   body: string;
   createdAt: string;
   updatedAt: string;
-  // 단 당시. 바뀌지 않는다
+  // 단 버전과 자리. 바뀌지 않는다. 댓글은 이 버전에만 속한다(#139)
   anchor: { versionId: string; versionNumber: number; start: Point; end: Point; quote: string };
-  // 최신 저장 버전 기준. same이면 start·end가 있고, changed면 남은 블록만 안다
-  position: { versionId: string; versionNumber: number } & (
-    | { state: "same"; start: Point; end: Point; blockIds: string[] }
-    | { state: "changed" | "missing"; start: null; end: null; blockIds: string[] }
-  );
+  // 응답 시점의 최신 저장 버전. 그 버전에서의 위치 판정은 에이전트용이라 읽지 않는다(#139)
+  position: { versionId: string; versionNumber: number };
   resolved: { at: string; by: CommentAuthor; versionId: string | null; versionNumber: number | null } | null;
   replies: CommentReply[];
 }

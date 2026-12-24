@@ -29,17 +29,8 @@ function parseAnchor(v: unknown): PostComment["anchor"] | null {
   return start && end && { versionId: v.versionId, versionNumber: v.versionNumber, start, end, quote: v.quote };
 }
 
-function parsePosition(v: unknown): PostComment["position"] | null {
-  if (!isObj(v) || !isId(v.versionId) || !isInt(v.versionNumber) || !Array.isArray(v.blockIds) || !v.blockIds.every(isId)) return null;
-  const base = { versionId: v.versionId, versionNumber: v.versionNumber, blockIds: v.blockIds as string[] };
-  if (v.state === "same") {
-    const start = parsePoint(v.start);
-    const end = parsePoint(v.end);
-    return start && end && { ...base, state: "same", start, end };
-  }
-  if (v.state !== "changed" && v.state !== "missing") return null;
-  return { ...base, state: v.state, start: null, end: null };
-}
+const parsePosition = (v: unknown): PostComment["position"] | null =>
+  isObj(v) && isId(v.versionId) && isInt(v.versionNumber) ? { versionId: v.versionId, versionNumber: v.versionNumber } : null;
 
 function parseResolved(v: unknown): PostComment["resolved"] | undefined {
   if (v === null) return null;
