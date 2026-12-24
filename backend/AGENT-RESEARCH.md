@@ -63,8 +63,8 @@ materials; the files live in a private Oracle Object Storage bucket ([infra/host
 One image serves 0011–0014, and attachments are off without the revision or without a store. Agents get
 `research_attachments`, `research_attachment_text_save` and `research_attachment_text`, and two binary routes outside the JSON
 operations: `POST .../agent/v1/materials/{id}/attachments` and `GET .../agent/v1/attachments/{id}/file`. The rules text is
-`app/attachment_rules.py`, rendered into llm.md and verbatim in the PAT SKILL.md. Audit rows hold the attachment id and version
-only. Contract: `agent-worktree-comm/api-contracts/issue106-material-attachments-v1.md`.
+`app/attachment_rules.py`, rendered into llm.md and verbatim in the PAT SKILL.md. Audit rows hold the attachment id and version,
+and the code of a failure; a download has one row, written when the transfer ended. Contract: `agent-worktree-comm/api-contracts/issue106-material-attachments-v1.md`.
 
 ## Activation and validation
 

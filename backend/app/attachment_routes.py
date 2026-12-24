@@ -105,17 +105,20 @@ def register(app, authorized, sessions, settings, response, write):
 
     async def with_audit(holder, operation, action):
         """A failed transfer leaves its code in the token's audit, like a failed JSON operation."""
-        def record(code):
-            with sessions.begin() as db:
-                audited(db, holder, operation, 'failed', {'code': code})
         try:
             return await action
         except ResearchError as error:
-            try:
-                await run_in_threadpool(record, error.code)
-            except SQLAlchemyError:
-                log.warning('Attachment audit could not be written')
+            await settle(holder, operation, 'failed', {'code': error.code})
             raise
+
+    async def settle(holder, operation, status, summary):
+        def record():
+            with sessions.begin() as db:
+                audited(db, holder, operation, status, summary)
+        try:
+            await run_in_threadpool(record)
+        except SQLAlchemyError:
+            log.warning('Attachment audit could not be written')
 
     @app.post(root + '/agent/v1/materials/{material}/attachments')
     async def agent_create(material: uuid.UUID, request: Request):
@@ -138,8 +141,10 @@ def register(app, authorized, sessions, settings, response, write):
         def read():
             with transaction(app, sessions, holder, token, 'research_attachments') as store:
                 owner, row = readable(store, identity)
-                audited(store.db, holder, 'research_attachment_download', 'succeeded', {
-                    'target': {'type': 'attachment', 'id': str(row.id), 'version': row.version}})
-                return owner, row
-        return Download(service, *await with_audit(holder, 'research_attachment_download', run_in_threadpool(read)),
-                        checksum=True)
+                return owner, row, {'type': 'attachment', 'id': str(row.id), 'version': row.version}
+        operation = 'research_attachment_download'
+        owner, row, target = await with_audit(holder, operation, run_in_threadpool(read))
+
+        async def report(code):  # Only the end of the transfer tells whether the agent got the file.
+            await settle(holder, operation, 'failed' if code else 'succeeded', {'target': target, **({'code': code} if code else {})})
+        return Download(service, owner, row, checksum=True, report=report)

@@ -92,7 +92,7 @@ def preview(store, identity, version_id=None):
     token = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
     # #106: the preview already shows what readers get: no attachment reference, only its page.
     return clean_document({"documentId": str(item.id), "versionId": str(document.id), "title": document.title, "content": document.content,
-            "expectedVersion": item.version, "previewToken": token, "publishable": all(not value["archived"] for value in materials), "materials": materials})
+            "expectedVersion": item.version, "previewToken": token, "publishable": all(not value["archived"] for value in materials), "materials": materials}, publishing=True)
 
 
 def publish(store, identity, body):

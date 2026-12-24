@@ -17,7 +17,7 @@ from starlette.responses import Response
 
 from .attachment_files import LIMIT, MIME, check_pdf, disposition, refuse, too_large
 from .attachment_store import StoreUnavailable
-from .research import fail
+from .research import ResearchError, fail
 
 log = logging.getLogger('hosting')
 WAIT, BUSY_SECONDS = 5, 10
@@ -105,11 +105,13 @@ class Download(Response):
     Length and SHA-256 come from the database. The last chunk is held back until the hash matches, so a damaged or
     replaced object never completes. After the headers are out the only way to report a failure is to stop: returning
     without the final message makes the server cut the connection.
+
+    `report(code)` is awaited exactly once, after the slot is free: None when the last byte was handed over, else why not.
     """
     background, status_code = None, 200
 
-    def __init__(self, service, owner, row, *, checksum=False):  # Response.__init__ would render a body in memory.
-        self.service, self.owner = service, owner
+    def __init__(self, service, owner, row, *, checksum=False, report=None):  # Response.__init__ would render a body in memory.
+        self.service, self.owner, self.report = service, owner, report
         self.identity, self.size, self.sha256 = row.id, row.size, row.sha256
         self.fields = {
             'Content-Type': MIME, 'Content-Length': str(row.size), 'Content-Disposition': disposition(row.file_name),
@@ -118,6 +120,18 @@ class Download(Response):
             **({'X-Attachment-SHA256': row.sha256} if checksum else {})}
 
     async def __call__(self, scope, receive, send):
+        code = 'transfer_interrupted'  # The server stopped, or something unexpected.
+        try:
+            code = await self.transfer(receive, send)
+        except ResearchError as error:
+            code = error.code
+            raise
+        finally:
+            if self.report is not None:
+                await asyncio.shield(self.report(code))
+
+    async def transfer(self, receive, send):
+        """None when complete; a code when it broke off after the headers. Before them it raises."""
         async with self.service.downloads.hold(self.owner):
             started = False
             try:
@@ -127,11 +141,12 @@ class Download(Response):
                     started = True
                     await self.message(send, {'type': 'http.response.start', 'status': 200, 'headers': [
                         (name.lower().encode(), value.encode('latin-1')) for name, value in self.fields.items()]})
-                    await self.forward(chunks, receive, send)
-            except (StoreUnavailable, TimeoutError):
+                    return None if await self.forward(chunks, receive, send) else 'client_disconnected'
+            except (StoreUnavailable, TimeoutError) as error:
                 log.warning('Attachment download failed')
                 if not started:
                     unavailable()
+                return 'transfer_timeout' if isinstance(error, TimeoutError) else 'attachment_store_unavailable'
 
     @staticmethod
     async def message(send, value):
@@ -139,12 +154,13 @@ class Download(Response):
             await send(value)
 
     async def forward(self, chunks, receive, send):
+        """Whether everything was sent; False when the client left."""
         gone = asyncio.create_task(self.disconnected(receive))
         try:
             total, digest, held = 0, hashlib.sha256(), b''
             async for chunk in chunks:
                 if gone.done():
-                    return
+                    return False
                 total += len(chunk)
                 if total > self.size:
                     raise StoreUnavailable('length')
@@ -154,7 +170,10 @@ class Download(Response):
                 held = chunk
             if total != self.size or digest.hexdigest() != self.sha256:
                 raise StoreUnavailable('content')
+            if gone.done():
+                return False
             await self.message(send, {'type': 'http.response.body', 'body': held, 'more_body': False})
+            return True
         finally:
             gone.cancel()
 

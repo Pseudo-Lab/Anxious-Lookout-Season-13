@@ -122,6 +122,14 @@ PUBLIC = {
     'service address of agents': ('[비밀](/api/research/agent/v1/attachments/%s/file)', '첨부'),
     'html': ('<a href="attachment:%s#page=2">비밀.pdf</a> 끝', 'p.2 끝'), 'html never closed': ('<a href="attachment:%s#page=2">남음', 'p.2남음'),
     'image inside a link': ('[![비밀](https://e.org/a.png)](attachment:%s#page=2)', 'p.2'),
+    'CRLF reference': ('[비밀.pdf][r]\r\n\r\n[r]: attachment:%s#page=12\r\n다음 문장', 'p.12\n\n\n다음 문장'),
+    'CR reference': ('[비밀.pdf][r]\r\r[r]: attachment:%s#page=12\r다음 문장', 'p.12\n\n\n다음 문장'),
+    'escaped bracket in the label': ('[비밀.pdf][r\\]x]\n\n[r\\]x]: attachment:%s#page=12', 'p.12'),
+    'escaped bracket in the text': ('[비밀\\].pdf][r]\n\n[r]: attachment:%s#page=12', 'p.12'),
+    'label in another case and spacing': ('[비밀.pdf][A  b]\n\n[a B]: attachment:%s#page=12', 'p.12'),
+    'states': ('[비밀](/api/research/attachments?ids=%s)', '첨부'), 'states, bare': ('앞 https://e.org/b/api/research/attachments/?x=1&ids=%s,x 뒤', '앞 첨부 뒤'),
+    'states of several': ('[비밀](https://e.org/api/research/attachments?ids=x,%s%%2C' + OTHER + '&y=1) 뒤', '첨부 뒤'),
+    'percent-encoded': ('[비밀](https://e.org/api/research/attachments%%3Fids=%s)', '첨부'),
     'formatted label': ('[**비밀** `a]b`](attachment:%s#page=2)', 'p.2'),
 }
 
@@ -134,6 +142,53 @@ def test_public_text_keeps_only_the_page(name):
     assert refs.public_markdown(result) == result
 
 
+UNSURE = {
+    'long title of a definition': '[비밀.pdf][ref]\n\n[ref]: <attachment:%s#page=12> "' + '가' * 1001 + '"',
+    'no valid definition': '[비밀.pdf][r]\n\n[r]: attachment:%s "x" y', 'no valid definition, escaped': '[비밀.pdf][r]\n\n[r]:attachment\\:%s "x" y',
+    'no valid target': '[비밀.pdf](attachment:%s "x" y)', 'no valid target, escaped': '[비밀.pdf](\nattachment\\:%s "x" y)',
+    'label of two definitions': '[비밀.pdf][r]\n\n[r]: https://e.org "' + '가' * 1001 + '"\n[r]: attachment:%s',
+    'reference in code': '`[비밀.pdf][r]`\n\n[r]: attachment:%s', 'empty target': '[비밀.pdf]()\n\n[비밀.pdf]: attachment:%s',
+    'reference cut by code': '`[`비밀.pdf`][r]\n\n[r]: attachment:%s',
+    'link around a reference': '[비밀 [p.1](attachment:%s#page=1) 글](https://e.org)',
+    'nested deeper than the parser goes': '> ' * 70 + '[비밀.pdf](attachment:%s)', 'too many brackets': '[' * 20_001 + '비밀](attachment:%s)',
+}
+
+
+@pytest.mark.parametrize('name', UNSURE)
+def test_what_is_not_surely_resolved_is_refused_and_never_shown(name):
+    text = UNSURE[name] % ID
+    with pytest.raises(refs.Unresolved): refs.resolve_markdown(text)
+    assert refs.public_markdown(text) == refs.WITHHELD
+    material = {'id': OTHER, 'title': '자료', 'content': text, 'sourceUrl': 'https://e.org'}
+    value = {'documentId': ID, 'title': '문서', 'content': '본문', 'materials': [material]}
+    for given, item in ((value, {'type': 'material', 'id': OTHER}), ({**value, 'content': text}, {'type': 'document', 'id': ID})):
+        with pytest.raises(ResearchError) as caught: refs.public_document(given, publishing=True)
+        assert (caught.value.status, caught.value.code, caught.value.details) == (422, 'validation_error', {'reason': refs.UNRESOLVED, 'item': item})
+    shown = refs.public_document(value)
+    assert (shown['content'], shown['materials'][0]['content']) == ('본문', refs.WITHHELD)
+
+
+def test_an_unsure_post_is_refused_and_an_old_one_withheld():
+    from app.post_blocks import canonicalize
+    text = '[비밀.pdf][r] [r]: ' + LINK
+    given = {**snapshot(content=document(paragraph({'text': text}))), 'materials': [{'id': OTHER, 'title': 'M', 'sourceUrl': 'https://e.org'}]}
+    with pytest.raises(ResearchError) as caught: refs.public_post(given, publishing=True)
+    assert caught.value.details == {'reason': refs.UNRESOLVED, 'item': {'type': 'post', 'id': OTHER}}
+    shown = refs.public_post(given)
+    assert shown['textProjection'].strip() == refs.WITHHELD and '비밀' not in json.dumps(shown, ensure_ascii=False)
+    canonicalize(shown['content'])  # still a valid document
+    given = snapshot(materials=[{'id': ID, 'title': text, 'sourceUrl': 'https://e.org'}])
+    with pytest.raises(ResearchError) as caught: refs.public_post(given, publishing=True)
+    assert caught.value.details['item'] == {'type': 'material', 'id': ID} and refs.public_post(given)['materials'][0]['title'] == refs.WITHHELD
+
+
+def test_ordinary_text_around_references_is_published():
+    link = '[p.12](' + LINK + '#page=12)'
+    for given in ('**' + link + '**입니다', '- 하나 ' + link + '\n- [글](https://e.org/a_(b)) ' + link, '| a | b |\n|---|---|\n| ' + link + ' | `x` |',
+                  '> 인용 ' + link + '\n\n```py\na[0](1)\n```', '값 a[1], [x], [ ] 할 일 ' + link, '각주[^1] ' + link + '\n\n[^1]: https://e.org', '<b>굵게</b> ' + link):
+        assert refs.resolve_markdown(given) == given.replace(link, 'p.12')
+
+
 def test_every_owner_state_gives_the_same_text_and_the_rest_stays():
     text = '# 제목\n\n[p.1](attachment:%s#page=1) 과 [다른 글](https://e.org/x) `code` [a]\n\n[a]: https://e.org/a "t"\n'
     assert refs.public_markdown(text % ID) == refs.public_markdown(text % OTHER) == text.replace('[p.1](attachment:%s#page=1)', 'p.1')
@@ -143,14 +198,19 @@ def test_every_owner_state_gives_the_same_text_and_the_rest_stays():
     assert refs.references('[p.1](' + LINK + '#page=1) ' + LINK.upper() + '#page=1 attachment:' + OTHER) == [(ID, 1), (OTHER, None)]
 
 
-def test_hostile_text_stays_fast_and_clean():
-    tail = '](' + LINK + '#page=1)'
-    for given in ('[' * 200_000 + tail, '`' * 100_000 + ' ' + LINK, '[a]' * 70_000 + tail, '<a ' * 70_000 + LINK, '(' * 200_000 + LINK,
-                  '[x](' * 50_000 + LINK, '\\' * 200_001 + tail, '&#58;' * 40_000 + LINK, ('[a][b] ' * 30_000) + '\n\n[b]: ' + LINK,
-                  '[a]: ' * 40_000 + LINK, ('`' + LINK + '` ') * 4_000, ('[a](' + LINK + ' "') * 3_000):
-        started = time.perf_counter()
-        assert ID not in refs.public_markdown(given)
-        assert time.perf_counter() - started < 5, given[:20]
+TAIL = '](' + LINK + '#page=1)'
+HOSTILE = ('[' * 200_000 + TAIL, '[' * 19_000 + TAIL, '![' * 19_000 + TAIL, '`' * 100_000 + ' ' + LINK, '[a]' * 70_000 + TAIL, '<a ' * 70_000 + LINK, '(' * 200_000 + LINK,
+                  '[x](' * 50_000 + LINK, '\\' * 200_001 + TAIL, '&#58;' * 40_000 + LINK, ('[a][b] ' * 30_000) + '\n\n[b]: ' + LINK,
+                  '[a]: ' * 40_000 + LINK, ('`' + LINK + '` ') * 4_000, ('[a](' + LINK + ' "') * 3_000,
+                  '*a' * 90_000 + TAIL, '> ' * 90_000 + TAIL, '<' * 190_000 + LINK, '/api/research/attachments?' * 7_000 + ID,
+                  ''.join('[a%d]: %s\n' % (i, LINK) for i in range(3_500)))
+
+
+@pytest.mark.parametrize('number', range(len(HOSTILE)))
+def test_hostile_text_stays_fast_and_clean(number):
+    started = time.perf_counter()
+    assert ID not in refs.public_markdown(HOSTILE[number]) and ID not in refs.public_line(HOSTILE[number])
+    assert time.perf_counter() - started < 5
 
 
 def document(*blocks):
@@ -181,6 +241,19 @@ def test_old_post_releases_are_shown_clean():
     assert ID not in json.dumps(shown, ensure_ascii=False) and '비밀' not in shown['textProjection'] and 'p.4' in shown['textProjection']
     untouched = snapshot()
     assert refs.public_post(untouched) == untouched
+
+
+def test_state_addresses_count_everywhere():
+    from app.research import absolute_url
+    for address in ('https://e.org/api/research/attachments?ids=' + ID, 'https://e.org/b/api/research/attachments/?a=b&ids=x%2C' + ID,
+                    'https://e.org/api/research/attachments/' + ID.replace('-', '%2D'), 'https://e.org/api/research/agent/v1/attachments?ids=' + ID):
+        with pytest.raises(ValueError): absolute_url(address)
+        assert refs.public_source(address) == '' and refs.is_address('[a](' + address + ')')
+    states = 'https://e.org/api/research/attachments?ids=' + OTHER + ',' + ID
+    shown = refs.public_post(snapshot(title='글 ' + states, tags=[states, 'a'], content=document(paragraph({'text': '비밀', 'link': states}, {'text': ' 뒤'}))))
+    assert (shown['title'], shown['tags'], shown['textProjection'].strip()) == ('글 첨부', ['a'], '첨부 뒤')
+    for other in ('https://e.org/api/research/attachments', 'https://e.org/?ids=' + ID, 'https://e.org/api/research/materials?ids=' + ID):
+        assert absolute_url(other) and refs.public_source(other) == other
 
 
 def test_search_and_tags_use_what_readers_see():
@@ -471,6 +544,20 @@ def test_client_uploads_one_file(remote, capsys):
     assert headers['Content-Length'] == str(len(PDF)) and headers['Idempotency-Key'] == ID and headers['Content-Type'] == 'application/pdf'
     remote.body = json.dumps({'id': ID, 'sha256': '0' * 64}).encode()
     assert remote.run(*given) != 0  # the service stored something else
+
+
+def test_client_encodes_like_the_browser_and_stops_at_the_limit(remote):
+    path = remote.directory / 'a.pdf'
+    path.write_bytes(PDF)
+    given = ('attachment-upload', '--material', OTHER, '--file', str(path), '--mutation-id', ID, '--name', "!*'()-_.~ 가.pdf", '--source')
+    base = 'https://e.org/'
+    for source in (base + '!' * 2000, base + '!' * (4096 - len(pat.header(base)))):
+        remote.sent.clear()
+        remote.run(*given, source)
+        sent = remote.sent[0][3]
+        assert sent['X-Attachment-Name'] == "!*'()-_.~%20%EA%B0%80.pdf" and files.source(sent['X-Attachment-Source']) == source
+    remote.sent.clear()
+    assert remote.run(*given, base + '!' * (4097 - len(pat.header(base)))) != 0 and remote.sent == []
 
 
 def test_client_downloads_only_a_verified_new_file(remote, capsys):

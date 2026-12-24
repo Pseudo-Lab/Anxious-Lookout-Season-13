@@ -25,7 +25,7 @@ OPERATIONS = frozenset({'research_list', 'research_get', 'research_versions', 'r
     'research_attachments', 'research_attachment_text_save', 'research_attachment_text'})
 ATTACHMENTS = {'attachment-upload': {'material', 'file', 'mutation_id', 'name', 'source'},
                'attachment-download': {'attachment', 'output'}}
-FILE_LIMIT, FILE_SECONDS = 20 * 1024 * 1024, 180
+FILE_LIMIT, FILE_SECONDS, HEADER_LIMIT = 20 * 1024 * 1024, 180, 4096
 
 
 def safe(value):
@@ -116,13 +116,20 @@ def exchange(origin, path, *, token=None, body=None):
         connection.close()
 
 
+def header(value):
+    """Percent-encoded like encodeURIComponent; the service refuses a longer value."""
+    result = quote(value, safe="!*'()")
+    if len(result) > HEADER_LIMIT: raise ValueError()
+    return result
+
+
 def upload(origin, base, token, args):
     """Stream one PDF. The answer must carry the SHA-256 of the bytes read here."""
     name, source = args.name or Path(args.file).name, args.source or ''
     if safe([name, source]) != [name, source]: raise ValueError()
     headers = {'Accept': 'application/json', 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/pdf',
-               'Idempotency-Key': str(UUID(args.mutation_id)), 'X-Attachment-Name': quote(name, safe='')}
-    if source: headers['X-Attachment-Source'] = quote(source, safe='')
+               'Idempotency-Key': str(UUID(args.mutation_id)), 'X-Attachment-Name': header(name)}
+    if source: headers['X-Attachment-Source'] = header(source)
     descriptor = os.open(args.file, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
         info = os.fstat(stream.fileno())

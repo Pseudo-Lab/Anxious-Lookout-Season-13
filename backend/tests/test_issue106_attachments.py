@@ -390,8 +390,37 @@ def test_agent_uploads_registers_text_and_reads_it(pat_client, admin, object_dir
     assert remove(client, auth, done).status_code == 200 and rows(admin, 'SELECT count(*) FROM research.attachment_pages') == [(0,)]
     tool('research_attachment_text', 404, attachmentId=done['id'])
     audit = rows(admin, "SELECT operation, status, summary::text FROM research.pat_audit WHERE operation LIKE 'research_attachment%'")
+    assert [row[1] for row in audit if row[0] == 'research_attachment_download'] == ['succeeded']
     assert ('research_attachment_upload', 'succeeded') in {row[:2] for row in audit} and ('research_attachment_download', 'succeeded') in {row[:2] for row in audit}
     assert all(private not in str(audit) for private in (SECRET, '고침', token))
+
+
+@needs_attachments
+def test_a_download_is_audited_once_by_its_outcome(pat_client, admin, object_directory):
+    client = pat_client
+    _, auth = identity(client, admin)
+    done = upload(client, auth, create(client, auth), pdf('x' * 300_000))
+    agent = {'Authorization': 'Bearer ' + issue(client, auth)['token']}
+    path, service = object_directory / done['id'], client.app.state.attachments
+
+    def ended(status=None):
+        """(status, code) of the audit entries that one download adds."""
+        known = {row[0] for row in rows(admin, 'SELECT id FROM research.pat_audit')}
+        try:
+            reply = client.get(AGENT + 'attachments/' + done['id'] + '/file', headers=agent)
+            assert status in (None, reply.status_code)
+        except Exception:  # The test transport may report the missing end of the response as an error.
+            assert status is None
+        found = rows(admin, "SELECT id, status, summary->>'code', summary->'target'->>'id' FROM research.pat_audit WHERE operation='research_attachment_download'")
+        return [row[1:] for row in found if row[0] not in known]
+    assert ended(200) == [('succeeded', None, done['id'])]
+    total, service.downloads.total = service.downloads.total, 0
+    assert ended(429) == [('failed', 'attachment_busy', done['id'])]
+    service.downloads.total = total
+    path.write_bytes(bytes(done['size']))
+    assert ended() == [('failed', 'attachment_store_unavailable', done['id'])]  # broke off after the headers
+    path.unlink()
+    assert ended(503) == [('failed', 'attachment_store_unavailable', done['id'])]
 
 
 @needs_attachments
@@ -476,6 +505,69 @@ def test_public_documents_and_posts_show_pages_only_old_releases_included(client
         return value['total']
     assert search(q='찾을글') == search(q='p.5') == search(q='제목 p.2') == search(tag='역사') == 1
     assert search(q='비밀논문') == search(q=attached['id']) == search(tag=link) == 0
+
+
+FORMS = {  # name: (text, what readers see, or None when publishing is refused)
+    'crlf': ('[%(name)s][r]\r\n\r\n[r]: attachment:%(id)s#page=12\r\n다음 문장', 'p.12'),
+    'cr': ('[%(name)s][r]\r\r[r]: attachment:%(id)s#page=12\r다음 문장', 'p.12'),
+    'escaped label': ('[%(name)s][r\\]x]\n\n[r\\]x]: attachment:%(id)s#page=12', 'p.12'),
+    'states': ('[%(name)s](https://e.org/api/research/attachments?ids=%(id)s) 끝', '첨부 끝'),
+    'long title': ('[%(name)s][r]\n\n[r]: <attachment:%(id)s#page=12> "' + '가' * 1001 + '"', None),
+    'no definition': ('[%(name)s][r]\n\n[r]: attachment:%(id)s "x" y', None),
+}
+
+
+@needs_attachments
+@pytest.mark.parametrize('form', FORMS)
+def test_a_reference_is_replaced_as_a_whole_or_not_published(client, admin, form):
+    _, auth = identity(client, admin)
+    attached = upload(client, auth, create(client, auth))
+    text_, shown = FORMS[form][0] % {'name': SECRET, 'id': attached['id']}, FORMS[form][1]
+    document = create(client, auth, 'documents', content=text_)
+    root = RESEARCH + 'documents/' + document['id']
+    if shown is None:
+        for reply in (client.get(root + '/publication-preview'),
+                      client.post(root + '/publications', json={'versionId': document['latestVersion']['id'], 'expectedVersion': document['version'],
+                                                                'previewToken': '0' * 64}, headers=headers(auth))):
+            assert code(reply) == (422, 'validation_error')
+            assert reply.json()['error']['details'] == {'reason': 'attachment_reference_unresolved', 'item': {'type': 'document', 'id': document['id']}}
+        assert rows(admin, 'SELECT count(*) FROM research.publications') == [(0,)]
+    else:
+        release = publish_document(client, auth, document)
+        for path in ('/api/public/documents/' + document['id'], '/api/public/releases/' + release['id']):
+            page = client.get(path)
+            assert page.json()['content'].startswith(shown) and attached['id'] not in page.text and SECRET not in page.text
+    # A release that was stored before the rule.
+    plain = create(client, auth, 'documents', content='본문')
+    old = publish_document(client, auth, plain)
+    with admin.begin() as db:
+        db.execute(text("UPDATE research.publications SET snapshot=jsonb_set(CAST(snapshot AS jsonb),'{content}',to_jsonb(CAST(:value AS text))) WHERE id=:id"),
+                   {'value': text_, 'id': old['id']})
+    for path in ('/api/public/documents/' + plain['id'], '/api/public/releases/' + old['id']):
+        page = client.get(path)
+        assert page.status_code == 200 and attached['id'] not in page.text and SECRET not in page.text
+        assert page.json()['content'].startswith(shown or '첨부 참조를 확인할 수 없어')
+
+
+@needs_attachments
+def test_a_state_address_counts_in_sources_and_old_posts(client, admin):
+    _, auth = identity(client, admin)
+    attached = upload(client, auth, create(client, auth))
+    address = 'https://e.org/api/research/attachments?ids=' + str(uuid.uuid4()) + ',' + attached['id']
+    refused = client.post(RESEARCH + 'materials', json={'title': 'M', 'content': 'c', 'sourceUrl': address, 'collectedAt': '2026-12-01T00:00:00Z',
+                                                        'contentKind': 'full'}, headers=headers(auth))
+    assert code(refused) == (422, 'validation_error')
+    published = publish_post(client, auth, commit(client, auth, make_draft(client, auth, content='찾을글 본문', tags=['역사'])))
+    with admin.begin() as db:
+        snapshot = db.execute(text('SELECT snapshot FROM research.post_publications')).scalar_one()
+        snapshot['content']['blocks'][0]['runs'] = [{'text': '비밀논문', 'marks': [], 'link': address}, {'text': ' 찾을글', 'marks': []}]
+        snapshot.update(textProjection='비밀논문 찾을글', tags=['역사', address[:50] + attached['id']])
+        db.execute(text('UPDATE research.post_publications SET snapshot=CAST(:value AS jsonb)'), {'value': json.dumps(snapshot)})
+    client.cookies.clear()
+    for path in ('/api/public/posts', '/api/public/posts/' + published['slug'], '/api/public/post-tags'):
+        page = client.get(path)
+        assert page.status_code == 200 and attached['id'] not in page.text and '비밀논문' not in page.text
+    assert [client.get('/api/public/posts', params={'q': q}).json()['total'] for q in ('찾을글', '첨부 찾을글', '비밀논문', attached['id'])] == [1, 1, 0, 0]
 
 
 # Revisions -------------------------------------------------------------------------

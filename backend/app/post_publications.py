@@ -108,7 +108,7 @@ def preview(store, identity, version_id=None, base_path=''):
     # #106: the preview already shows what readers get: no attachment reference, only its page.
     return public_post({**value, 'postId': str(post.id), 'versionId': str(version.id), 'expectedVersion': post.version,
             'previewToken': token, 'publishable': publishable, 'author': author, 'documents': documents,
-            'images': images, 'materials': materials, 'currentPublication': public_value(previous, store.db) if previous else None})
+            'images': images, 'materials': materials, 'currentPublication': public_value(previous, store.db) if previous else None}, publishing=True)
 
 
 def publish(store, identity, body, base_path):

@@ -290,9 +290,9 @@ def test_bodies_that_stop_or_lie_are_refused(tmp_path, monkeypatch):
 
 # Downloading ---------------------------------------------------------------------
 
-def downloaded(store, row, *, stop_after=None, stall=False, disconnect=False, checksum=False):
+def downloaded(store, row, *, stop_after=None, stall=False, disconnect=False, checksum=False, report=None, service=None):
     """Drive the ASGI response by hand: (messages, slots in use afterwards)."""
-    messages, service = [], Attachments(store)
+    messages, service = [], service or Attachments(store)
 
     async def scenario():
         async def receive_():
@@ -302,7 +302,7 @@ def downloaded(store, row, *, stop_after=None, stall=False, disconnect=False, ch
         async def send(message):
             if stall and messages: await asyncio.sleep(60)
             messages.append(message)
-        await Download(service, 'owner', row, checksum=checksum)({'type': 'http'}, receive_, send)
+        await Download(service, 'owner', row, checksum=checksum, report=report)({'type': 'http'}, receive_, send)
     try:
         run(scenario())
     finally:
@@ -359,6 +359,39 @@ def test_a_client_that_stops_or_leaves_gives_its_slot_back(monkeypatch, tmp_path
     (tmp_path / str(row.id)).write_bytes(PDF)
     assert not complete(downloaded(DirectoryStorage(tmp_path), row, stall=True))
     assert not complete(downloaded(DirectoryStorage(tmp_path), row, disconnect=True))
+
+
+def test_a_download_reports_its_end_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(attachment_transfer, 'IDLE', 0.05)
+    monkeypatch.setattr(attachment_transfer, 'WAIT', 0)
+    codes, row, small = [], row_of(PDF), row_of(PDF[:10])
+
+    async def report(code): codes.append(code)
+    for one, data in ((row, PDF), (small, PDF[:10])): (tmp_path / str(one.id)).write_bytes(data)
+    store = DirectoryStorage(tmp_path)
+    assert complete(downloaded(store, row, report=report)) and complete(downloaded(store, small, report=report))
+    downloaded(store, row, disconnect=True, report=report)
+    downloaded(store, small, disconnect=True, report=report)
+    downloaded(store, row, stall=True, report=report)
+    assert codes == [None, None, 'client_disconnected', 'client_disconnected', 'transfer_timeout']
+    codes.clear()
+    (tmp_path / str(row.id)).write_bytes(bytes(len(PDF)))
+    downloaded(store, row, report=report)
+    (tmp_path / str(row.id)).unlink()
+    with pytest.raises(ResearchError): downloaded(store, row, report=report)
+
+    async def cancelled():
+        async def wait(message=None): await asyncio.sleep(60)
+        task = asyncio.create_task(Download(Attachments(store), 'owner', small, report=report)({'type': 'http'}, wait, wait))
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError): await task
+    monkeypatch.setattr(attachment_transfer, 'IDLE', 5)
+    run(cancelled())
+    full = Attachments(store)
+    full.downloads.total = 0
+    with pytest.raises(ResearchError): downloaded(store, small, report=report, service=full)
+    assert codes == ['attachment_store_unavailable', 'attachment_store_unavailable', 'transfer_interrupted', 'attachment_busy']
 
 
 # Operator tools ------------------------------------------------------------------

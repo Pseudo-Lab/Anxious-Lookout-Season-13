@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import bibliography as csl
 from . import relation_kinds
-from .attachment_refs import PAGE_LIMIT, is_plain_address
+from .attachment_refs import PAGE_LIMIT, is_address
 from .models import Account
 from .research_models import ContentVersion, Idempotency, Item, Relation
 
@@ -73,7 +73,7 @@ def absolute_url(value):
     """An HTTP(S) source address. This service's own attachments are private and never a source (#106)."""
     parsed = urlsplit(value)
     if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-            or parsed.username or parsed.password or any(c.isspace() for c in value) or is_plain_address(value)):
+            or parsed.username or parsed.password or any(c.isspace() for c in value) or is_address(value)):
         raise ValueError()
     _ = parsed.port
     return value
