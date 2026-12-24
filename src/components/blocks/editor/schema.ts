@@ -315,9 +315,9 @@ export const PostImage = Node.create({
   addCommands() {
     return {
       insertPostImage:
-        (attrs: { imageId: string; alt: string }, at: number) =>
+        (attrs: { imageId: string; alt: string }, at: number, moveCursor = true) =>
         ({ commands }) =>
-          commands.insertContentAt(at, { type: "postImage", attrs: { ...attrs, widthPercent: 100, align: "center" } }),
+          commands.insertContentAt(at, { type: "postImage", attrs: { ...attrs, widthPercent: 100, align: "center" } }, { updateSelection: moveCursor }),
     };
   },
 });
@@ -967,7 +967,7 @@ declare module "@tiptap/core" {
       evenColumns: () => ReturnType;
     };
     postImage: {
-      insertPostImage: (attrs: { imageId: string; alt: string }, at: number) => ReturnType;
+      insertPostImage: (attrs: { imageId: string; alt: string }, at: number, moveCursor?: boolean) => ReturnType;
     };
     embed: {
       insertYouTube: (resourceId: string) => ReturnType;

@@ -79,6 +79,31 @@ describe("uploading images one after another", () => {
       expect(shown(e)).toBe(`${content ? "p(글) " : ""}img1() img2() img3()`);
     }
   });
+  it("puts the next image last, whichever of the earlier ones ended first", () => {
+    for (const content of ["", "글"])
+      for (const ends of [["1", "2", "3"], ["1", "3", "2"], ["2", "1", "3"], ["2", "3", "1"], ["3", "1", "2"], ["3", "2", "1"]]) {
+        const e = open(p(content), p("뒤"));
+        select(e, "paragraph", content.length);
+        start(e, "1", "2");
+        start(e, "3");
+        for (const n of ends) expect(finish(e, n)).toBe(true);
+        upload(e, "4");
+        upload(e, "5");
+        expect(shown(e)).toBe(`${content ? "p(글) " : ""}img1() img2() img3() img4() img5() p(뒤)`);
+      }
+  });
+  it("puts an image added between two endings last too", () => {
+    const e = open(p("글"));
+    select(e, "paragraph", 1);
+    start(e, "1");
+    start(e, "2");
+    finish(e, "2");
+    start(e, "3");
+    finish(e, "1");
+    finish(e, "3");
+    upload(e, "4");
+    expect(shown(e)).toBe("p(글) img1() img2() img3() img4()");
+  });
   it("stays inside a column", () => {
     const e = open(columns(p("단")));
     select(e, "paragraph", 1);
@@ -100,6 +125,78 @@ describe("uploading images one after another", () => {
     e.view.dispatch(e.state.tr.setNodeMarkup(0, undefined, { ...e.state.doc.firstChild!.attrs, alt: "새 설명" }));
     expect(finish(e, "1")).toBe(true);
     expect(shown(e)).toBe("imga() img1() p(뒤)");
+  });
+});
+
+describe("the cursor while images upload", () => {
+  const type = (e: Editor, t: string) => e.view.dispatch(e.state.tr.insertText(t));
+  const caret = (e: Editor, pos: number) => e.view.dispatch(e.state.tr.setSelection(TextSelection.create(e.state.doc, pos)));
+
+  it("stays where the user moved it, before and between endings", () => {
+    const e = open(p("하나"), p("둘"));
+    select(e, "paragraph", 2);
+    start(e, "1", "2");
+    finish(e, "1");
+    caret(e, e.state.doc.content.size - 1);
+    type(e, "3");
+    finish(e, "2");
+    type(e, "4");
+    expect(shown(e)).toBe("p(하나) img1() img2() p(둘34)");
+  });
+  it("stays in the caption being written", () => {
+    const e = open(p("글"));
+    select(e, "paragraph", 1);
+    start(e, "1", "2");
+    finish(e, "1");
+    type(e, "설");
+    finish(e, "2");
+    type(e, "명");
+    expect(shown(e)).toBe("p(글) img1(설명) img2()");
+  });
+  it("stays in the paragraph the upload started from", () => {
+    for (const [content, at, want] of [["", 0, "img1() img2() p(가나)"], ["앞뒤", 1, "p(앞) img1() img2() p(가나뒤)"], ["앞", 1, "p(앞) img1() img2() p(가나)"]] as const) {
+      const e = open(p(content));
+      select(e, "paragraph", at);
+      start(e, "1", "2");
+      type(e, "가");
+      finish(e, "2");
+      finish(e, "1");
+      type(e, "나");
+      expect(shown(e)).toBe(want);
+    }
+  });
+  it("stays at the very place of the image when the user came back to it", () => {
+    for (const [content, want] of [["앞", "p(앞글) img1() img2() p(뒤)"], ["", "img1() img2() p(글) p(뒤)"]]) {
+      const e = open(p(content), p("뒤"));
+      select(e, "paragraph", content.length);
+      const back = e.state.selection.from;
+      start(e, "1", "2");
+      caret(e, e.state.doc.content.size - 1);
+      caret(e, back);
+      finish(e, "1");
+      finish(e, "2");
+      type(e, "글");
+      expect(shown(e)).toBe(want);
+    }
+  });
+  it("does not stretch a selection over the new image", () => {
+    const e = open(p("앞뒤"));
+    select(e, "paragraph", 1);
+    start(e, "1");
+    e.view.dispatch(e.state.tr.setSelection(TextSelection.create(e.state.doc, 1, 2)));
+    finish(e, "1");
+    type(e, "새");
+    expect(shown(e)).toBe("p(새) img1() p(뒤)");
+  });
+  it("goes to an image dropped elsewhere, not back to an earlier one", () => {
+    const e = open(p("하나"), p("둘"));
+    select(e, "paragraph", 2);
+    start(e, "1");
+    startUploads(e.view, ["2"], e.state.doc.content.size - 1);
+    finish(e, "2");
+    finish(e, "1");
+    upload(e, "3");
+    expect(shown(e)).toBe("p(하나) img1() p(둘) img2() img3()");
   });
 });
 

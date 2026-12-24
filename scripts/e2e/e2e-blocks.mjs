@@ -823,25 +823,58 @@ check("I3. unsupported image type refused with a notice", (await H.main.getByTex
 
   // 먼저 붙여넣은 이미지가 늦게 끝나도 붙여넣은 순서대로 놓인다
   await H.fresh();
-  let release;
-  const held = new Promise((r) => (release = r));
-  let first = true;
-  const hold = async (route) => {
-    if (first) {
-      first = false;
-      await held;
-    }
-    return route.continue().catch(() => {});
+  /** nth번째(0부터) 업로드 요청만 붙잡아 둔다. 돌려준 함수를 부르면 보낸다. */
+  const holdUpload = async (nth) => {
+    let release;
+    const held = new Promise((r) => (release = r));
+    let seen = 0;
+    const hold = async (route) => {
+      if (route.request().method() === "POST" && seen++ === nth) await held;
+      return route.continue().catch(() => {});
+    };
+    await page.route("**/api/research/post-images", hold);
+    return async (count) => {
+      release();
+      await settled(count);
+      await page.unroute("**/api/research/post-images", hold);
+    };
   };
-  await page.route("**/api/research/post-images", hold);
+  let release = await holdUpload(0);
   await send("paste", file("slow"));
   await send("paste", file("fast"));
   await figures.first().waitFor({ timeout: 10000 }).catch(() => {});
   const early = await names();
-  release();
-  await settled(2);
-  await page.unroute("**/api/research/post-images", hold);
+  await release(2);
   check("I4. a slow first paste still comes before the second", early === "fast" && (await names()) === "slow fast", `${early} / ${await names()}`);
+  // 커서를 옮기지 않고 이어 올리면 맨 뒤다(늦게 들어간 앞 이미지로 커서가 되돌아가지 않는다)
+  await send("paste", file("third"));
+  await settled(3);
+  await pick(file("fourth"));
+  await settled(4);
+  const order = await names();
+  const kept = ((await H.blocks()).doc?.blocks ?? []).filter((b) => b.type === "image").map((b) => b.imageId);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await settled(4);
+  const reopened = images(await H.doc()).map((b) => b.attrs.imageId);
+  check("I4. the next uploads come last, also after reopening", order === "slow fast third fourth" && kept.length === 4 && JSON.stringify(reopened) === JSON.stringify(kept) && (await names()) === order, `${order} / ${await names()}`);
+
+  // 올리는 동안 사용자가 옮긴 커서와 쓰던 글은 업로드가 끝나도 그대로다
+  await H.fresh();
+  await page.keyboard.type("ONE");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("TWO");
+  await H.editor.locator("p", { hasText: "ONE" }).click();
+  await page.keyboard.press("End");
+  release = await holdUpload(1);
+  await pick(file("first"), file("second"));
+  await figures.first().waitFor({ timeout: 10000 }).catch(() => {});
+  await H.editor.locator("p", { hasText: "TWO" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("3");
+  await release(2);
+  await page.keyboard.type("4");
+  const texts = blocks(await H.doc()).filter((b) => b.type === "paragraph").map(textOf).join(" ");
+  check("I4. a cursor moved during an upload stays there", (await names()) === "first second" && texts === "ONE TWO34", `${await names()} / ${texts}`);
 
   // 이미지를 선택한 채 올리면 바로 뒤에 놓인다
   await H.fresh();

@@ -1,5 +1,5 @@
 import { Extension, type Editor } from "@tiptap/core";
-import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { ReplaceAroundStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { IMAGE_MAX_BYTES, IMAGE_TYPES } from "@/lib/posts/api";
@@ -8,15 +8,21 @@ import { afterCaption, afterFigure } from "./schema";
 // #32 이미지 올리기(고르기·붙여넣기·끌어놓기). 올리는 동안은 문서에 노드를 넣지 않고 그 자리에 표시(decoration)만 둔다.
 // 업로드가 끝나면 표시가 옮겨 간 위치에 imageId로 블록을 넣는다(blob/data URL은 저장되지 않는다).
 // #142 여러 장이 같은 자리에서 기다리면 올린 순서(order)대로 놓는다. 어느 것이 먼저 끝나도 같다.
+// 커서는 올린 뒤 그대로 두었을 때만 새 이미지로 옮긴다(이어 올리면 그 뒤에 놓이게). 사용자가 옮겼거나, 더 나중에 올린 이미지가
+// 먼저 들어가 커서를 가져갔으면 건드리지 않는다.
 
 interface Upload {
   id: string;
   order: number;
   pos: number;
+  /** 다 올라가면 커서를 이 이미지로 옮길지 */
+  follow: boolean;
 }
 interface Action {
   add?: Upload[];
   remove?: string[];
+  /** 커서가 이 순서의 업로드로 갔다. 그보다 먼저 올린 것은 더는 커서를 옮기지 않는다. */
+  cursor?: number;
 }
 
 export const uploadKey = new PluginKey<Upload[]>("pb-uploads");
@@ -53,24 +59,38 @@ export const uploadPlace = (state: EditorState) => afterFigure(state.selection) 
 /** 한 번에 올리는 이미지들의 자리를 순서대로 잡아 둔다. */
 export function startUploads(view: EditorView, ids: string[], at: number) {
   const pos = afterCaption(view.state.doc.resolve(at)) ?? at;
-  view.dispatch(view.state.tr.setMeta(uploadKey, { add: ids.map((id) => ({ id, order: ++lastOrder, pos })) } satisfies Action));
+  // 커서와 다른 곳에 끌어놓으면 커서도 그 이미지로 갈 것이므로, 앞서 올리던 것은 커서를 옮기지 않는다
+  const cursor = pos === uploadPlace(view.state) ? undefined : lastOrder + 1;
+  const add = ids.map((id) => ({ id, order: ++lastOrder, pos, follow: true }));
+  view.dispatch(view.state.tr.setMeta(uploadKey, { add, cursor } satisfies Action));
 }
 export const endUpload = (view: EditorView, id: string) => view.dispatch(view.state.tr.setMeta(uploadKey, { remove: [id] } satisfies Action));
 
 /** 다 올린 이미지를 잡아 둔 자리에 넣는다. 자리가 없어졌으면 false. */
 export function insertUpload(editor: Editor, id: string, attrs: { imageId: string; alt: string }): boolean {
+  const { doc, selection } = editor.state;
   const uploads = uploadsIn(editor.state);
   const mine = uploads.find((u) => u.id === id);
   if (!mine) return false;
   // 같은 자리에서 기다리던 다른 이미지는 순서에 따라 이 이미지의 앞이나 뒤로 옮긴다.
   // 빈 문단은 이미지로 바뀌므로 문단 안쪽과 바로 양옆을 같은 자리로 본다.
-  const { parent } = editor.state.doc.resolve(mine.pos);
-  const reach = parent.isTextblock && parent.content.size === 0 ? 1 : 0;
+  const $pos = doc.resolve(mine.pos);
+  const empty = $pos.parent.isTextblock && $pos.parent.content.size === 0;
+  const reach = empty ? 1 : 0;
   const beside = uploads.filter((u) => u !== mine && Math.abs(u.pos - mine.pos) <= reach);
+  // 사용자가 그 빈 문단에 돌아와 있으면 문단을 남기고 그 앞에 넣는다
+  const at = !mine.follow && empty && selection.$from.parent === $pos.parent ? $pos.before() : mine.pos;
   return editor
     .chain()
-    .insertPostImage(attrs, mine.pos)
+    .insertPostImage(attrs, at, mine.follow)
     .command(({ tr }) => {
+      if (!mine.follow && selection instanceof TextSelection) {
+        // 커서나 선택의 끝이 넣은 자리에 닿아 있어도 이미지 쪽으로 넘어가지 않게 한다
+        const from = tr.mapping.map(selection.from, selection.empty ? -1 : 1);
+        const to = tr.mapping.map(selection.to, -1);
+        const forward = selection.anchor <= selection.head;
+        tr.setSelection(TextSelection.between(tr.doc.resolve(forward ? from : to), tr.doc.resolve(forward ? to : from)));
+      }
       let image: { start: number; end: number } | null = null;
       tr.mapping.maps.at(-1)?.forEach((_from, _to, start, end) =>
         tr.doc.nodesBetween(start, end, (node, pos) => {
@@ -79,7 +99,8 @@ export function insertUpload(editor: Editor, id: string, attrs: { imageId: strin
       );
       const { start, end } = image ?? { start: mine.pos, end: mine.pos };
       const add = beside.map((u) => ({ ...u, pos: (u.pos - mine.pos || u.order - mine.order) < 0 ? start : end }));
-      tr.setMeta(uploadKey, { remove: [id, ...beside.map((u) => u.id)], add } satisfies Action);
+      const cursor = mine.follow ? mine.order : undefined;
+      tr.setMeta(uploadKey, { remove: [id, ...beside.map((u) => u.id)], add, cursor } satisfies Action);
       return true;
     })
     .run();
@@ -107,14 +128,15 @@ export const ImageUploads = Extension.create<object, { onFiles: OnFiles | null }
         key: uploadKey,
         state: {
           init: () => [],
-          apply(tr, uploads) {
+          apply(tr, uploads, old) {
             const action = tr.getMeta(uploadKey) as Action | undefined;
-            if (!action && !(tr.docChanged && uploads.length)) return uploads;
+            if (!action && (uploads.length === 0 || !(tr.docChanged || tr.selectionSet))) return uploads;
+            const moved = !action && !tr.selection.eq(old.selection);
             const kept = uploads.flatMap((u) => {
               const pos = action?.remove?.includes(u.id) ? null : track(tr, u.pos);
               return pos === null ? [] : [{ ...u, pos }];
             });
-            return [...kept, ...(action?.add ?? [])];
+            return [...kept, ...(action?.add ?? [])].map((u) => ({ ...u, follow: u.follow && !moved && u.order >= (action?.cursor ?? 0) }));
           },
         },
         props: {
