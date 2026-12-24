@@ -1,0 +1,89 @@
+{
+  "attachment_objects": {
+    "columns": {
+      "id": ["UUID", false, null],
+      "owner_id": ["UUID", false, null],
+      "size": ["INTEGER", false, null],
+      "state": ["VARCHAR(16)", false, "'reserved'::character varying"],
+      "request_key": ["UUID", true, null],
+      "request_hash": ["VARCHAR(64)", true, null],
+      "attempt": ["INTEGER", false, "1"],
+      "busy_until": ["TIMESTAMP WITH TIME ZONE", true, null],
+      "attempted_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"],
+      "created_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"]
+    },
+    "primary": ["id"],
+    "checks": {
+      "attachment_objects_size_check": "size > 0",
+      "attachment_objects_attempt_check": "attempt > 0",
+      "attachment_objects_state_check": "((state)::text = 'reserved'::text) OR ((state)::text = 'stored'::text) OR ((state)::text = 'deleting'::text)",
+      "attachment_objects_request_check": "(((state)::text = 'reserved'::text) = (request_key IS NOT NULL)) AND (((state)::text = 'reserved'::text) = (request_hash IS NOT NULL))"
+    },
+    "foreign": [
+      {"constrained_columns": ["owner_id"], "referred_schema": "auth", "referred_table": "accounts", "referred_columns": ["id"]}
+    ],
+    "unique": {},
+    "indexes": {
+      "research_attachment_object_request": {"columns": ["owner_id", "request_key"], "unique": true, "where": "(request_key IS NOT NULL)"},
+      "research_attachment_object_pending": {"columns": ["attempted_at"], "unique": false, "where": "((state)::text <> 'stored'::text)"}
+    }
+  },
+  "attachments": {
+    "columns": {
+      "id": ["UUID", false, null],
+      "owner_id": ["UUID", false, null],
+      "material_id": ["UUID", false, null],
+      "material_kind": ["VARCHAR(16)", false, "'material'::character varying"],
+      "file_name": ["VARCHAR(200)", false, null],
+      "version": ["INTEGER", false, null],
+      "size": ["INTEGER", false, null],
+      "sha256": ["VARCHAR(64)", false, null],
+      "source": ["VARCHAR(4096)", true, null],
+      "author_kind": ["VARCHAR(16)", false, null],
+      "author_credential_id": ["UUID", true, null],
+      "author_name": ["VARCHAR(80)", true, null],
+      "page_count": ["INTEGER", true, null],
+      "text_pages": ["INTEGER", false, "0"],
+      "text_characters": ["INTEGER", false, "0"],
+      "text_bytes": ["INTEGER", false, "0"],
+      "deleted_at": ["TIMESTAMP WITH TIME ZONE", true, null],
+      "created_at": ["TIMESTAMP WITH TIME ZONE", false, "now()"]
+    },
+    "primary": ["id"],
+    "checks": {
+      "attachments_material_check": "(material_kind)::text = 'material'::text",
+      "attachments_version_check": "version > 0",
+      "attachments_size_check": "size > 0",
+      "attachments_sha256_check": "(sha256)::text ~ '^[0-9a-f]{64}$'::text",
+      "attachments_author_check": "(((author_kind)::text = 'human'::text) OR ((author_kind)::text = 'pat'::text)) AND (((author_kind)::text = 'pat'::text) = (author_credential_id IS NOT NULL)) AND (((author_kind)::text = 'pat'::text) = (author_name IS NOT NULL))",
+      "attachments_pages_check": "(page_count IS NULL) OR ((page_count >= 1) AND (page_count <= 5000))",
+      "attachments_text_check": "(text_pages >= 0) AND (text_characters >= 0) AND (text_bytes >= 0) AND ((deleted_at IS NULL) OR ((text_pages = 0) AND (text_characters = 0) AND (text_bytes = 0)))"
+    },
+    "foreign": [
+      {"constrained_columns": ["material_id", "owner_id", "material_kind"], "referred_schema": "research", "referred_table": "items", "referred_columns": ["id", "owner_id", "kind"]}
+    ],
+    "unique": {},
+    "indexes": {
+      "research_attachment_version": {"columns": ["material_id", "file_name", "version"], "unique": true, "where": null},
+      "research_attachment_content": {"columns": ["material_id", "sha256"], "unique": true, "where": "(deleted_at IS NULL)"},
+      "research_attachment_listing": {"columns": ["owner_id", "created_at", "id"], "unique": false, "where": "(deleted_at IS NULL)"}
+    }
+  },
+  "attachment_pages": {
+    "columns": {
+      "attachment_id": ["UUID", false, null],
+      "page": ["INTEGER", false, null],
+      "text": ["TEXT", false, null]
+    },
+    "primary": ["attachment_id", "page"],
+    "checks": {
+      "attachment_pages_page_check": "(page >= 1) AND (page <= 5000)",
+      "attachment_pages_text_check": "length(text) <= 50000"
+    },
+    "foreign": [
+      {"constrained_columns": ["attachment_id"], "referred_schema": "research", "referred_table": "attachments", "referred_columns": ["id"]}
+    ],
+    "unique": {},
+    "indexes": {}
+  }
+}

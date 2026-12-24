@@ -43,8 +43,9 @@ Document–material relations go from the document with a directed kind.
 Every relation needs a non-blank `description` saying why the items are linked.
 Add `evidence` (at most 20): {itemId: the source or target, versionId: the
 version of that item you read, locator: "p.12"/"§3.2", quote: at most 500
-characters}; a locator or a quote is required. Older free-text kinds read as
-기타; updating one requires a vocabulary kind with the same direction.
+characters}; a locator, a quote or an attachment page (see Attachments) is
+required. Older free-text kinds read as 기타; updating one requires a vocabulary
+kind with the same direction.
 
 Ingest a new source:
 1. Read research_list (the index: summary, relationCount, updatedAt) to find related items.

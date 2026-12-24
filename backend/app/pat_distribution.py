@@ -15,6 +15,7 @@ def register(app, settings, response):
         from .post_block_contract import Language
         from .wiki_rules import rules
         from .comment_rules import rules as comment_rules
+        from .attachment_rules import rules as attachment_rules
         api = settings.origin + settings.base_path + '/api/research'
         operations = ', '.join(TOOLS)
         languages = ', '.join(get_args(Language))
@@ -43,7 +44,8 @@ commenters can only read public content. Publishing and withdrawal are human act
 Use a new mutationId for each change. An explicitly chosen identical retry uses
 the same ID and arguments. Read before updating and send the current expectedVersion.
 On conflict, reread and reconcile before a new change. On timeout, check history;
-do not assume the save failed or retry automatically. Stop on401/403/429.
+do not assume the save failed or retry automatically. Stop on401/403/429
+(only an attachment upload is sent again, as described in Attachments).
 
 Post saves take `contentInput` in one of three formats; existing posts also need
 postId and expectedVersion. Saves append versions and leave human drafts and
@@ -124,6 +126,14 @@ Public reads need no PAT: GET {settings.origin}{settings.base_path}/api/public/d
 or {settings.origin}{settings.base_path}/api/public/posts.
 
 {rules()}
+
+{attachment_rules()}
+
+Without pat-client.py: POST the PDF bytes to `{api}/agent/v1/materials/<materialId>/attachments`
+with `Content-Type: application/pdf`, `Content-Length`, `Idempotency-Key: <UUID>`,
+`X-Attachment-Name` and optionally `X-Attachment-Source` (both percent-encoded UTF-8, at most
+4,096 bytes). GET `{api}/agent/v1/attachments/<attachmentId>/file` returns the file; compare it
+with the `X-Attachment-SHA256` header.
 
 The relation vocabulary is also served as JSON (GET, no authentication):
 {api}/relation-kinds

@@ -9,6 +9,7 @@ from fastapi import Request
 from pydantic import Field
 from sqlalchemy import select
 
+from .attachment_refs import public_document as clean_document, public_line, public_material as clean_material
 from .models import Account
 from .research import Expected, Input, fail, parse_id, stamp, page_query, encode_cursor
 from .research_models import ContentVersion, Item, Publication, PublicationHead, Relation
@@ -89,8 +90,9 @@ def preview(store, identity, version_id=None):
         fingerprint_materials.append({**value, 'author': author_value(content)})
     state = {"owner": str(store.owner), "document": str(item.id), "version": str(document.id), "materials": fingerprint_materials}
     token = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
-    return {"documentId": str(item.id), "versionId": str(document.id), "title": document.title, "content": document.content,
-            "expectedVersion": item.version, "previewToken": token, "publishable": all(not value["archived"] for value in materials), "materials": materials}
+    # #106: the preview already shows what readers get: no attachment reference, only its page.
+    return clean_document({"documentId": str(item.id), "versionId": str(document.id), "title": document.title, "content": document.content,
+            "expectedVersion": item.version, "previewToken": token, "publishable": all(not value["archived"] for value in materials), "materials": materials})
 
 
 def publish(store, identity, body):
@@ -101,6 +103,8 @@ def publish(store, identity, body):
         fail("conflict", "Publication references changed; preview again", 409)
     if not shown["publishable"]:
         fail("validation_error", "Remove archived reference relations before publishing", 422)
+    if not all(material["sourceUrl"] for material in shown["materials"]):
+        fail("validation_error", "A source address cannot be an attachment of this service", 422)
     identity = uuid.uuid4()
     when = datetime.now(timezone.utc)
     materials = [{key: value for key, value in material.items() if key not in {"relations", "archived", "createdAt", "author"}}
@@ -163,20 +167,20 @@ def register_publications(app, authorized, sessions, settings, response, write):
             require_publication_schema(db)
             query = select(Publication).join(PublicationHead, PublicationHead.publication_id == Publication.id)
             rows = db.scalars(page_query(query, Publication, limit, cursor)).all()
-            return response({"items": [{key: row.snapshot[key] for key in ("id", "documentId", "title", "publishedAt", "author")}
-                                       for row in rows[:limit]], "nextCursor": encode_cursor(rows[limit - 1]) if len(rows) > limit else None})
+            return response({"items": [{**{key: row.snapshot[key] for key in ("id", "documentId", "publishedAt", "author")},
+                                        "title": public_line(row.snapshot["title"])} for row in rows[:limit]], "nextCursor": encode_cursor(rows[limit - 1]) if len(rows) > limit else None})
 
     @app.get(public + "/documents/{identity}")
     def public_document(identity: uuid.UUID):
         with sessions() as db:
             require_publication_schema(db)
-            return response(current_publication(db, document_id=identity).snapshot)
+            return response(clean_document(current_publication(db, document_id=identity).snapshot))
 
     @app.get(public + "/releases/{identity}")
     def public_release(identity: uuid.UUID):
         with sessions() as db:
             require_publication_schema(db)
-            return response(current_publication(db, publication_id=identity).snapshot)
+            return response(clean_document(current_publication(db, publication_id=identity).snapshot))
 
     @app.get(public + "/documents/{identity}/materials/{material_id}")
     def public_material(identity: uuid.UUID, material_id: uuid.UUID, publicationId: uuid.UUID | None = None):
@@ -185,5 +189,5 @@ def register_publications(app, authorized, sessions, settings, response, write):
             bundle = current_publication(db, document_id=identity, publication_id=publicationId).snapshot
             for material in bundle["materials"]:
                 if material["id"] == str(material_id):
-                    return response(material)
+                    return response(clean_material(material))
             fail("not_found", "Not found", 404)

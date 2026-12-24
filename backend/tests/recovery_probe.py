@@ -34,6 +34,8 @@ def signature(connection, revoked_grants=False):
         tables += ("research.post_markdown_backups",)
     if since(marker, "0013_post_comments"):
         tables += ("research.post_comments", "research.post_comment_replies")
+    if since(marker, "0014_material_attachments"):
+        tables += ("research.attachment_objects", "research.attachments", "research.attachment_pages")
 
     def rows(name):
         values = [dict(row._mapping) for row in connection.execute(text("SELECT * FROM " + name))]

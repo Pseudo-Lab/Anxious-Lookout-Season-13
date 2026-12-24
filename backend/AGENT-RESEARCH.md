@@ -58,6 +58,14 @@ Agents get `research_commented_posts`, `research_post_comments`, `research_post_
 and `research_post_comment_resolve`; the rules text is `app/comment_rules.py`, rendered into
 llm.md and verbatim in the PAT SKILL.md. Audit rows hold the comment id and version only.
 
+`0014_material_attachments` (#106, `db/research_0014_material_attachments.sql`) adds three tables for PDF attachments of
+materials; the files live in a private Oracle Object Storage bucket ([infra/hosting/ATTACHMENTS.md](../infra/hosting/ATTACHMENTS.md)).
+One image serves 0011–0014, and attachments are off without the revision or without a store. Agents get
+`research_attachments`, `research_attachment_text_save` and `research_attachment_text`, and two binary routes outside the JSON
+operations: `POST .../agent/v1/materials/{id}/attachments` and `GET .../agent/v1/attachments/{id}/file`. The rules text is
+`app/attachment_rules.py`, rendered into llm.md and verbatim in the PAT SKILL.md. Audit rows hold the attachment id and version
+only. Contract: `agent-worktree-comm/api-contracts/issue106-material-attachments-v1.md`.
+
 ## Activation and validation
 
 `POST <basePath>/api/research/agent/v1/{operation}` takes the existing owner

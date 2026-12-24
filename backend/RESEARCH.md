@@ -33,6 +33,17 @@ The owner/key advisory transaction lock serializes identical retry keys. A singl
 
 Publications currently return policy_pending and Codex status reports unavailable/unverified. These are explicit incomplete features, not fake success. Publication reference exposure, access roles and historical public releases await user decisions. Sessions must ultimately preserve native Codex records as well as complete displayed tool arguments/results, and keep the visitor's conversations private from public authors. A public document is initial conversation context; it cannot restrict later access to the visitor's own materials or revoke their saved conversation on withdrawal.
 
+## Attachments (#106)
+
+A material's PDF files: `app/attachments.py` (upload order, versions, capacity, cleanup, page texts), `attachment_store.py` (signed
+HTTP calls to the bucket), `attachment_transfer.py` (slots, spool, verified download), `attachment_files.py` (PDF and header checks) and
+`attachment_routes.py`. An upload is reserve → PUT → finish; no database connection is held during a transfer, and every object is in
+`attachment_objects` before it is sent. Attachments are private: `app/attachment_refs.py` removes every reference, label included, from
+previews, new and old releases, search and tags. Only `p.12` remains. `ATTACHMENT_STORE=directory` with `ATTACHMENT_DIRECTORY` is the
+stand-in for tests (`APP_ENV=test` only); `tests/s3_fixture.py` is a local bucket that checks signatures.
+
 ## Backup boundary
+
+The database dump does **not** contain attachment files; see "Copy of the originals" in [ATTACHMENTS.md](../infra/hosting/ATTACHMENTS.md).
 
 The existing `infra/hosting/db-backup.sh` already makes a full DB dump, including auth and research, with atomic private archive/checksum publication. It uses --no-privileges; the existing restore-check verifies auth invariants only. M3 recovery must additionally validate research structure/data, explicitly restore reviewed application grants and preserve each user's matching original Codex home/rollout/state volume when enabled. Use separate private artifacts and checksums; never mix one account's runner home/credential with another's. Verify owner references, historical content, relations, retry records, original tool input/output and native resume. A DB dump alone cannot demonstrate native Codex recovery. Actual operations and provider resume remain unverified until authorized inputs are supplied.

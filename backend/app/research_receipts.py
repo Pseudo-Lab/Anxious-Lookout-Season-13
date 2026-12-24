@@ -12,7 +12,7 @@ ERRORS = frozenset({'validation_error', 'conflict', 'not_found', 'forbidden', 'i
     'storage_quota_exceeded', 'content_limit_exceeded', 'payload_too_large', 'duplicate',
     'unsupported_content', 'invalid_block_document', 'unsupported_schema_version',
     'research_token_expired', 'research_turn_inactive', 'research_authorization_stale', 'not_ready',
-    'formatting_would_be_lost'})
+    'formatting_would_be_lost', 'attachments_disabled', 'attachment_text_capacity_reached'})
 
 
 def receipt(name, result, arguments, request_id, *, code=None):
@@ -29,10 +29,11 @@ def receipt(name, result, arguments, request_id, *, code=None):
             value['saved'] = redact(result['saved'])
         else:
             value['target'] = {'type': 'relation' if name.startswith('research_relation_') else 'post_comment'
-                               if name.startswith('research_post_comment_') else arguments['type'],
+                               if name.startswith('research_post_comment_') else 'attachment'
+                               if name.startswith('research_attachment_') else arguments['type'],
                                'id': result['id'], 'version': result['version']}
     else:
-        target = {key: arguments[key] for key in ('type', 'id', 'versionId', 'postId', 'draftId', 'materialId')
+        target = {key: arguments[key] for key in ('type', 'id', 'versionId', 'postId', 'draftId', 'materialId', 'attachmentId')
                   if key in arguments and arguments[key] is not None}
         # Do not copy arbitrary strings from even a failed/forged lookup into history.
         for key, item in target.items():

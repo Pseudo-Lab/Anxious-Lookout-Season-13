@@ -22,6 +22,8 @@ services:
       ADMIN_DATABASE_URL: ""  # Operator fixture credentials remain in explicit ops services.
       API_DATABASE_PASSWORD: ""
       POST_IMAGE_ROOT: /var/lib/posts/images/data
+      ATTACHMENT_STORE: directory  # #106: the test-only stand-in for the bucket, on the tmpfs.
+      ATTACHMENT_DIRECTORY: /tmp
     volumes:
       - post-images:/var/lib/posts/images
   migrate:
@@ -30,7 +32,7 @@ services:
       service: test
     image: ${M3_FIXTURE_IMAGE:-anxious-hosting-api-m3-test}
     profiles: [ops]
-    command: [python, -m, app.migrate, --revision, 0013_post_comments]
+    command: [python, -m, app.migrate, --revision, 0014_material_attachments]
   admin:
     extends:
       file: compose.m3-test.yml
