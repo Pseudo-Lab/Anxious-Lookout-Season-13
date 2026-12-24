@@ -10,11 +10,12 @@ from .schema_contract import normalize
 # migration/restore; the application image serves SERVED.
 REVISIONS = ("0002_research", "0003_sessions", "0004_publication", "0005_writing", "0006_posts",
              "0007_post_blocks", "0008_version_authors", "0009_research_pats", "0010_research_wiki", "0011_ui_feedback",
-             "0012_remove_chatbot", "0013_post_comments")
+             "0012_remove_chatbot", "0013_post_comments", "0014_material_attachments")
 CURRENT = REVISIONS[-1]
 # #124: one image serves 0011 (before the chatbot data migration) and 0012 (after it). #137: also 0013, so the
 # image is deployed first and the comments migration follows; until then only the comment routes are 503.
-SERVED = ("0011_ui_feedback", "0012_remove_chatbot", "0013_post_comments")
+# #106: 0014 the same way; until then attachments are off (`enabled: false`).
+SERVED = ("0011_ui_feedback", "0012_remove_chatbot", "0013_post_comments", "0014_material_attachments")
 # #124 0012 drops these research tables, the runner schemas (applied outside Alembic) and the
 # chatbot-only NOLOGIN roles. A 0012 marker requires all of them absent; before 0012 the tables
 # are still part of the reviewed structure.
@@ -158,6 +159,10 @@ def validate_research(connection, check_privileges=True):
         expected.update(json.loads((Path(__file__).resolve().parent.parent / 'db/research_0013_post_comments_contract.json').read_text()))
         if not present():
             raise RuntimeError('Post comments schema is incomplete')
+    if since(marker, '0014_material_attachments'):
+        expected.update(json.loads((Path(__file__).resolve().parent.parent / 'db/research_0014_material_attachments_contract.json').read_text()))
+        if not present():
+            raise RuntimeError('Attachments schema is incomplete')
     if removed:
         if removed & tables:
             raise RuntimeError("Removed chatbot tables remain")
@@ -220,8 +225,12 @@ def validate_research(connection, check_privileges=True):
     if since(marker, '0009_research_pats'):
         required.update(credentials={'SELECT', 'INSERT', 'UPDATE'}, pat_issuances={'SELECT', 'INSERT'}, pat_audit={'SELECT', 'INSERT'})
     if since(marker, '0013_post_comments'):
-        # #137: the only research rows a person deletes for good; every other table keeps its history.
+        # #137: rows a person deletes for good; every other table but 0014's two keeps its history.
         required.update({name: {'SELECT', 'INSERT', 'UPDATE', 'DELETE'} for name in ('post_comments', 'post_comment_replies')})
+    if since(marker, '0014_material_attachments'):
+        # #106: a deleted attachment stays as a tombstone; its ledger row and page texts really go.
+        required.update({name: {'SELECT', 'INSERT', 'UPDATE', 'DELETE'} for name in ('attachment_objects', 'attachment_pages')},
+                        attachments={'SELECT', 'INSERT', 'UPDATE'})
     if audit is not None:
         executable_by_api_only(connection, audit, "Membership audit")
     # Check effective table AND column privileges (including inherited grants).

@@ -7,7 +7,7 @@ import { useLoad } from "@/lib/research/hooks";
 import { usePagedList } from "@/lib/research/usePagedList";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import { inputClass } from "@/components/research/ItemForms";
-import SafeMarkdown from "@/components/research/SafeMarkdown";
+import OwnerMarkdown from "@/components/research/OwnerMarkdown";
 import DocTitle from "./DocTitle";
 
 export const DOCUMENT_MAX = 50;
@@ -20,7 +20,7 @@ function DocumentBody({ id }: { id: string }) {
   return (
     <div className="max-h-[50vh] overflow-auto rounded-lg bg-white px-4 py-3 ring-1 ring-stone-200">
       <p className="mb-2 text-xs text-stone-500">현재 v{result.data.latestVersion.number}</p>
-      <SafeMarkdown content={result.data.content} />
+      <OwnerMarkdown content={result.data.content} />
     </div>
   );
 }

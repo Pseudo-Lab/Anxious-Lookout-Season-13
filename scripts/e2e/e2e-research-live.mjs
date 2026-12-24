@@ -469,6 +469,116 @@ const publicUrl = U(`/public/document/${docD.body.id}/`);
   check("LW. discard: no draft, no version", (await draftOf()) === null && (await api.get(`/research/documents/${id}`)).body.latestVersion.number === 3);
 }
 
+// LA. #106 자료 첨부(실제 API, 0014_material_attachments. 저장소는 fixture의 디렉터리)
+{
+  const pdf = (text) => Buffer.from(`%PDF-1.4\n${text}\nstartxref\n9\n%%EOF\n`);
+  const file = (name, buffer) => ({ name, mimeType: "application/pdf", buffer });
+  const mat = await api.send("POST", "/research/materials", { title: "실물 첨부 자료", sourceUrl: "https://example.com/att", collectedAt: "2026-12-24T00:00:00Z", contentKind: "summary", content: "첨부 본문 " });
+  const matUrl = U(`/research/material/${mat.body.id}/`);
+  const list = async () => (await api.get(`/research/materials/${mat.body.id}/attachments`)).body;
+  const panel = main.getByRole("region", { name: "첨부파일" });
+  const rows = panel.getByRole("list", { name: "첨부파일 목록" });
+  const queue = panel.getByRole("list", { name: "올리는 파일" });
+  const put = async (files, sources = {}) => {
+    await panel.getByLabel(/^PDF 파일/).setInputFiles(files);
+    for (const [name, source] of Object.entries(sources)) await panel.getByLabel(`${name} 출처 (선택)`).fill(source);
+    await panel.getByRole("button", { name: "올리기", exact: true }).click();
+  };
+  const bytesOf = async (link) => {
+    const [d] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), link.click()]);
+    const chunks = [];
+    for await (const c of await d.createReadStream()) chunks.push(c);
+    return { name: d.suggestedFilename(), bytes: Buffer.concat(chunks) };
+  };
+
+  check("LA. attachments are on", (await list())?.enabled === true, JSON.stringify(await list()));
+  await page.goto(matUrl);
+  // 퍼센트 인코딩해 정확히 4,096바이트인 한글 출처
+  const base = "https://example.com/";
+  const room = 4096 - encodeURIComponent(base).length;
+  const longSource = base + "a".repeat(room % 9) + "가".repeat(Math.floor(room / 9));
+  await put(file("논문 1.pdf", pdf("one")), { "논문 1.pdf": longSource });
+  check("LA. uploaded with the longest Korean source", (await appears(rows.getByText("논문 1.pdf", { exact: true }))) && (await list()).items[0]?.source === longSource);
+  await put([file("논문 1.pdf", pdf("two")), file("같은 내용.pdf", pdf("one"))]);
+  check("LA. same name is v2, same content is the existing file", (await appears(panel.getByText("이미 있는 파일입니다: 논문 1.pdf v1"))) && (await appears(rows.getByRole("button", { name: "논문 1.pdf v2 삭제" }))) && (await list()).items.map((a) => a.version).join() === "2,1");
+  await put([file("그림.pdf", Buffer.from("not a pdf at all")), file("잘림.pdf", Buffer.from("%PDF-1.4\n"))]);
+  check("LA. refused files are explained apart", (await appears(queue.getByText("PDF로 읽을 수 없는 파일", { exact: false }))) && (await appears(queue.getByText("잘렸거나 손상", { exact: false }))));
+
+  // 한도에 꼭 맞는 20 MiB(Traefik을 거친다)
+  const max = (await list()).maxBytes;
+  const big = pdf("b".repeat(max - pdf("").length));
+  await put(file("큰 파일.pdf", big));
+  check("LA. a file of exactly the limit is stored", big.length === max && (await appears(rows.getByText("큰 파일.pdf", { exact: true }), 90000)), String(big.length));
+  const back = await bytesOf(rows.getByRole("link", { name: "큰 파일.pdf v1 내려받기" }));
+  check("LA. and comes back whole under its name", back.name === "큰 파일.pdf" && back.bytes.equals(big), `${back.name} ${back.bytes.length}`);
+
+  // 본문 참조, 관계 근거, 공개
+  const v2 = (await list()).items.find((a) => a.fileName === "논문 1.pdf" && a.version === 2);
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await main.getByRole("button", { name: "첨부파일 쪽 참조 넣기" }).click();
+  await main.getByLabel("참조할 첨부파일").selectOption(v2.id);
+  await main.getByLabel("참조할 쪽").fill("12");
+  await main.getByRole("button", { name: "커서 자리에 넣기" }).click();
+  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor();
+  const reference = main.locator(".prose").first().getByRole("link", { name: "p.12" });
+  check("LA. the saved reference downloads its version", (await appears(reference)) && (await bytesOf(reference)).bytes.equals(pdf("two")));
+  const now = (await api.get(`/research/materials/${mat.body.id}`)).body;
+  const doc = await api.send("POST", "/research/documents", { title: "실물 첨부 문서", content: `공개 본문 [p.3](attachment:${v2.id}#page=3)` });
+  const rel = await api.send("POST", "/research/relations", {
+    source: { type: "document", id: doc.body.id }, target: { type: "material", id: mat.body.id }, kind: "supports", description: "첨부 근거",
+    evidence: [{ itemId: mat.body.id, versionId: now.latestVersion.id, attachment: { id: v2.id, page: 7 } }],
+  });
+  check("LA. evidence with only an attachment page is accepted", rel.status === 201 && rel.body.evidence[0].attachment.fileName === "논문 1.pdf", String(rel.status));
+  await page.goto(U(`/research/document/${doc.body.id}/`));
+  check("LA. evidence and document references are links", (await appears(main.getByRole("link", { name: "논문 1.pdf v2 p.7" }))) && (await appears(main.locator(".prose").first().getByRole("link", { name: "p.3" }))));
+  const pv = (await api.get(`/research/documents/${doc.body.id}/publication-preview`)).body;
+  const published = await api.send("POST", `/research/documents/${doc.body.id}/publications`, { versionId: pv.versionId, expectedVersion: pv.expectedVersion, previewToken: pv.previewToken });
+  const visitor = await newPage();
+  const open = await visitor.page.request.get(U(`/api/public/documents/${doc.body.id}`));
+  const text = await open.text();
+  check("LA. public result keeps only page numbers", published.status === 201 && open.status() === 200 && JSON.parse(text).content === "공개 본문 p.3" && !text.includes(v2.id) && !text.includes("논문 1.pdf"), `${published.status} ${open.status()}`);
+  check("LA. the file is not open to visitors", (await visitor.page.request.get(U(`/api/research/attachments/${v2.id}/file`))).status() === 401);
+  await visitor.context.close();
+
+  // 공개할 수 없는 모양의 참조: 미리보기와 공개 모두 고칠 자료를 알려 준다
+  {
+    const material = (content) => ({ title: "참조가 잘못된 자료", sourceUrl: "https://example.com/bad", collectedAt: "2026-12-24T00:00:00Z", contentKind: "summary", content });
+    const bad = `[비공개.pdf][r]\n\n[r]: attachment:${v2.id}#page=12 "x" y`;
+    const bm = await api.send("POST", "/research/materials", material(bad));
+    const bd = await api.send("POST", "/research/documents", { title: "참조 확인 문서", content: "본문" });
+    const br = await api.send("POST", "/research/relations", { source: { type: "document", id: bd.body.id }, target: { type: "material", id: bm.body.id }, kind: "supports", description: "근거" });
+    check("LA. unresolved reference: setup", [bm, bd, br].every((r) => r.status === 201), [bm, bd, br].map((r) => r.status).join());
+    const notice = main.getByRole("alert").filter({ hasText: "공개할 수 없는 모양의 첨부파일 참조" });
+    const fix = notice.getByRole("link", { name: "고칠 자료 열기" });
+    const plain = async () => !/[0-9a-f]{8}-[0-9a-f]{4}|attachment_reference/.test(await notice.innerText());
+    const bdUrl = U(`/research/document/${bd.body.id}/`);
+    await page.goto(bdUrl);
+    await main.getByRole("button", { name: "공개하기" }).click();
+    check("LA. unresolved reference: preview is refused with a way to fix it", (await appears(notice)) && (await notice.innerText()).includes("첨부파일 쪽 참조 넣기") && (await plain()));
+    check("LA. unresolved reference: nothing to publish", await main.getByRole("button", { name: "공개", exact: true }).isDisabled());
+    await fix.click();
+    check("LA. unresolved reference: the link opens the material", await appears(main.getByRole("heading", { name: "참조가 잘못된 자료", level: 1 })));
+    await main.getByRole("button", { name: "내용 수정" }).click();
+    await main.getByRole("textbox", { name: "내용", exact: true }).fill(`고침 [p.12](attachment:${v2.id}#page=12)`);
+    await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+    await main.getByRole("button", { name: "내용 수정" }).waitFor();
+    await page.goto(bdUrl);
+    await main.getByRole("button", { name: "공개하기" }).click();
+    const publish = main.getByRole("button", { name: "글과 참고 자료 1개 공개" });
+    check("LA. unresolved reference: publishable once fixed", (await appears(publish)) && (await publish.isEnabled()));
+    // 미리보기를 연 뒤 다른 곳에서 자료가 다시 잘못되면 공개가 거절된다
+    const again = await api.send("PATCH", `/research/materials/${bm.body.id}`, { ...material(bad), expectedVersion: bm.body.version + 1 });
+    await publish.click();
+    check("LA. unresolved reference: publishing is refused the same way", again.status === 200 && (await appears(notice.filter({ hasText: "공개하지 못했습니다." }))) && (await fix.isVisible()) && (await plain()), String(again.status));
+  }
+
+  await page.goto(matUrl);
+  await rows.getByRole("button", { name: "논문 1.pdf v2 삭제" }).click();
+  check("LA. deleted file: reference and evidence say so", (await appears(main.locator(".prose").first().getByText("p.12 (삭제된 첨부)"))) && (await appears(main.getByText("논문 1.pdf v2 p.7 (삭제된 첨부)"))));
+  check("LA. its file is gone", (await api.get(`/research/attachments/${v2.id}/file`)).status === 404);
+}
+
 // L10. 다른 승인 계정(B): A의 자료는 404로 숨김, B 목록은 비어 있음
 {
   const B = await newPage();

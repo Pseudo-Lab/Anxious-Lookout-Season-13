@@ -2,6 +2,11 @@
 
 The calls run in pat_calls. Any other bearer is 401 (the chatbot turn grants are gone).
 """
+import asyncio
+import json
+
+from starlette.requests import ClientDisconnect
+
 from .research import ResearchError, fail
 from .research_tools import TOOLS
 from .research_credentials import redact
@@ -9,6 +14,7 @@ from . import research_api_budget as budget
 from . import research_receipts as receipts
 
 OPERATIONS = frozenset(TOOLS)
+TEXT_BODY, BODY_SECONDS = 1024 * 1024, 60
 
 
 def require_schema(connection):
@@ -54,13 +60,39 @@ def bearer(request):
     return value
 
 
+async def bounded_json(request, limit):
+    """A JSON object of at most `limit` bytes; anything larger is refused before it is parsed."""
+    body = bytearray()
+    try:
+        async with asyncio.timeout(BODY_SECONDS):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > limit:
+                    fail('payload_too_large', 'The request exceeds the size limit', 413)
+                body += chunk
+    except (TimeoutError, ClientDisconnect):
+        fail('validation_error', 'The request stopped before it was complete', 408)
+    try:
+        value = json.loads(body)
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        fail('validation_error', 'Invalid request fields', 422)
+    return value
+
+
 def register(app, sessions, settings, response):
     """Route and request-local SQL/lock budget for PAT management, rate admission and agent calls."""
     from fastapi import Request
+    from starlette.concurrency import run_in_threadpool
     budget.install(app.state.engine)
+    root = settings.base_path + '/api/research/agent/v1/'
 
-    @app.post(settings.base_path + '/api/research/agent/v1/{operation}')
-    def call(operation: str, body: dict, request: Request):
+    def handle(operation, body, request):
+        token = permitted(operation, request)
+        from .pat_calls import call as pat_call
+        return pat_call(app, sessions, operation, body, token, response)
+
+    def permitted(operation, request):
         if not app.state.research_agent_api_enabled:
             fail('not_found', 'Not found', 404)
         if operation not in OPERATIONS:
@@ -68,5 +100,14 @@ def register(app, sessions, settings, response):
         token = bearer(request)
         if not token.startswith('rpat1.'):
             fail('unauthenticated', 'Research authentication required', 401)
-        from .pat_calls import call as pat_call
-        return pat_call(app, sessions, operation, body, token, response)
+        return token
+
+    @app.post(root + 'research_attachment_text_save')  # Before the general route: its body is bounded unparsed (#106).
+    async def save_attachment_text(request: Request):
+        permitted('research_attachment_text_save', request)
+        body = await bounded_json(request, TEXT_BODY)
+        return await run_in_threadpool(handle, 'research_attachment_text_save', body, request)
+
+    @app.post(root + '{operation}')
+    def call(operation: str, body: dict, request: Request):
+        return handle(operation, body, request)

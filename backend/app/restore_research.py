@@ -57,6 +57,8 @@ def restore_candidate(url, password, expected_database):
                 inputs = ['research_0012_restore_grants.sql']
             if since(marker, '0013_post_comments'):
                 inputs.append('research_0013_post_comments.sql')
+            if since(marker, '0014_material_attachments'):
+                inputs.append('research_0014_material_attachments.sql')
             for filename in inputs:
                 for statement in (frozen / filename).read_text().split(";"):
                     statement = statement.strip()

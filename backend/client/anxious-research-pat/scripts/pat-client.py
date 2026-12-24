@@ -1,6 +1,7 @@
 #!/usr/bin/env python3 -I
 """External PAT client. Public HTTPS only; no token argv/env, proxy, redirect or retry."""
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -10,7 +11,8 @@ import signal
 import ssl
 import stat
 import sys
-from urllib.parse import urlsplit
+import tempfile
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 TOKEN = re.compile(r'rpat1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}')
@@ -19,7 +21,11 @@ OPERATIONS = frozenset({'research_list', 'research_get', 'research_versions', 'r
     'research_relations', 'research_material_save', 'research_material_update', 'research_document_save',
     'research_document_update', 'research_relation_save', 'research_relation_update', 'research_archive',
     'research_post_save', 'research_post_draft_get', 'research_lint',
-    'research_commented_posts', 'research_post_comments', 'research_post_comment_reply', 'research_post_comment_resolve'})
+    'research_commented_posts', 'research_post_comments', 'research_post_comment_reply', 'research_post_comment_resolve',
+    'research_attachments', 'research_attachment_text_save', 'research_attachment_text'})
+ATTACHMENTS = {'attachment-upload': {'material', 'file', 'mutation_id', 'name', 'source'},
+               'attachment-download': {'attachment', 'output'}}
+FILE_LIMIT, FILE_SECONDS, HEADER_LIMIT = 20 * 1024 * 1024, 180, 4096
 
 
 def safe(value):
@@ -83,22 +89,92 @@ def tls_context():
     return context
 
 
+def connect(origin, timeout=20):
+    return http.client.HTTPSConnection(origin_host(origin), 443, timeout=timeout, context=tls_context())
+
+
+def decoded(response):
+    raw = response.read(8_000_001)
+    if len(raw) > 8_000_000: raise ValueError()
+    result = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(result, dict): raise ValueError()
+    return response.status, safe(result)
+
+
 def exchange(origin, path, *, token=None, body=None):
-    connection = http.client.HTTPSConnection(origin_host(origin), 443, timeout=20, context=tls_context())
+    connection = connect(origin)
     headers = {'Accept': 'application/json'}
     if token: headers['Authorization'] = 'Bearer ' + token
     if body is not None: headers['Content-Type'] = 'application/json'
     try:
         connection.request('POST' if body is not None else 'GET', path,
-                           body=json.dumps(body).encode() if body is not None else None, headers=headers)
-        response = connection.getresponse()
-        raw = response.read(8_000_001)
-        if len(raw) > 8_000_000: raise ValueError()
-        result = json.loads(raw, object_pairs_hook=unique)
-        if not isinstance(result, dict): raise ValueError()
-        return response.status, safe(result)
+                           # Compact UTF-8, so the request is never larger than the arguments that were read.
+                           body=json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode() if body is not None else None,
+                           headers=headers)
+        return decoded(connection.getresponse())
     finally:
         connection.close()
+
+
+def header(value):
+    """Percent-encoded like encodeURIComponent; the service refuses a longer value."""
+    result = quote(value, safe="!*'()")
+    if len(result) > HEADER_LIMIT: raise ValueError()
+    return result
+
+
+def upload(origin, base, token, args):
+    """Stream one PDF. The answer must carry the SHA-256 of the bytes read here."""
+    name, source = args.name or Path(args.file).name, args.source or ''
+    if safe([name, source]) != [name, source]: raise ValueError()
+    headers = {'Accept': 'application/json', 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/pdf',
+               'Idempotency-Key': str(UUID(args.mutation_id)), 'X-Attachment-Name': header(name)}
+    if source: headers['X-Attachment-Source'] = header(source)
+    descriptor = os.open(args.file, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= FILE_LIMIT: raise ValueError()
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        stream.seek(0)
+        headers['Content-Length'] = str(info.st_size)
+        # The service stores the file before it answers, so allow more silence than for JSON.
+        connection = connect(origin, 100)
+        try:
+            connection.request('POST', base + '/api/research/agent/v1/materials/' + str(UUID(args.material)) + '/attachments',
+                               body=stream, headers=headers)
+            status, result = decoded(connection.getresponse())
+        finally:
+            connection.close()
+    if 200 <= status < 300 and result.get('sha256') != digest: raise ValueError()
+    return status, result
+
+
+def download(origin, base, token, args):
+    """Stream to a private file beside the output; the output name appears only after the SHA-256 matched."""
+    output, identity = Path(args.output), str(UUID(args.attachment))
+    if os.path.lexists(output): raise ValueError()
+    connection, partial = connect(origin, 60), None
+    try:
+        connection.request('GET', base + '/api/research/agent/v1/attachments/' + identity + '/file',
+                           headers={'Accept': 'application/pdf, application/json', 'Authorization': 'Bearer ' + token})
+        response = connection.getresponse()
+        if response.status != 200: return decoded(response)
+        expected, size, digest = response.getheader('X-Attachment-SHA256'), 0, hashlib.sha256()
+        descriptor, partial = tempfile.mkstemp(prefix='.attachment-', dir=output.parent)
+        with os.fdopen(descriptor, 'wb') as stream:
+            while chunk := response.read(65536):
+                size += len(chunk)
+                if size > FILE_LIMIT: raise ValueError()
+                digest.update(chunk)
+                stream.write(chunk)
+        if not expected or digest.hexdigest() != expected: raise ValueError()
+        os.close(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # Never replaces another file.
+        os.replace(partial, output)
+        partial = None
+        return 200, {'id': identity, 'output': str(output), 'size': size, 'sha256': expected}
+    finally:
+        connection.close()
+        if partial is not None: os.unlink(partial)
 
 
 def expired(*args): raise TimeoutError()
@@ -119,12 +195,17 @@ def main(argv=None):
     parser.add_argument('operation')
     parser.add_argument('schema_operation', nargs='?')
     parser.add_argument('--path')
+    for name in sorted(set().union(*ATTACHMENTS.values())):
+        parser.add_argument('--' + name.replace('_', '-'))
     previous = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, 60)
     try:
         args = parser.parse_args(argv)
         origin_host(args.origin)
         if re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', args.base_path) is None: raise ValueError()
+        allowed = ATTACHMENTS.get(args.operation, set())
+        given = {name for name in set().union(*ATTACHMENTS.values()) if getattr(args, name) is not None}
+        if not given <= allowed or not allowed - {'name', 'source'} <= given: raise ValueError()
         if args.operation == 'schema':
             if args.path or (args.schema_operation is not None and args.schema_operation not in OPERATIONS): raise ValueError()
             status, result = exchange(args.origin, args.base_path + '/api/research/client/operations.json')
@@ -133,6 +214,11 @@ def main(argv=None):
             if args.schema_operation or not args.path or not re.fullmatch(r'/api/public/(?:documents|releases|posts|post-tags)(?:/[A-Za-z0-9_-]+)*', args.path): raise ValueError()
             status, result = exchange(args.origin, args.base_path + args.path,
                 token=read_token(args.credential_file) if args.credential_file else None)
+        elif args.operation in ATTACHMENTS:
+            if args.schema_operation or args.path or not args.credential_file: raise ValueError()
+            signal.setitimer(signal.ITIMER_REAL, FILE_SECONDS)
+            status, result = (upload if args.operation == 'attachment-upload' else download)(
+                args.origin, args.base_path, read_token(args.credential_file), args)
         else:
             if args.operation not in OPERATIONS or args.schema_operation or args.path or not args.credential_file: raise ValueError()
             data = sys.stdin.buffer.read(1_000_001)

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { checkEvidence, readSummary, type EvidenceDraft } from "@/lib/research/wikiInput";
+import { checkEvidence, evidencePayload, readSummary, savedPayload, toDraft, type EvidenceDraft } from "@/lib/research/wikiInput";
 
 const emoji = (n: number) => "😀".repeat(n);
-const row = (patch: Partial<EvidenceDraft>): EvidenceDraft => ({ key: 1, itemId: "a", versionId: "v", locator: "", quote: "", ...patch });
+const row = (patch: Partial<EvidenceDraft>): EvidenceDraft => ({ key: 1, itemId: "a", versionId: "v", locator: "", quote: "", attachmentId: "", page: "", ...patch });
 
 describe("readSummary (code points)", () => {
   it("accepts 300 and rejects 301 code points", () => {
@@ -32,5 +32,27 @@ describe("checkEvidence (code points)", () => {
   it("rejects more than 20 rows and exact duplicates", () => {
     expect(checkEvidence(Array.from({ length: 21 }, (_, i) => row({ key: i, locator: `p.${i}` })))).toMatch(/20개/);
     expect(checkEvidence([row({ key: 1, locator: "p.1" }), row({ key: 2, locator: " p.1 " })])).toMatch(/두 번/);
+  });
+});
+
+describe("evidence attachments (#106)", () => {
+  const saved = { itemId: "a", versionId: "v", versionNumber: 1, locator: null, quote: null, attachment: { id: "x", page: 12, fileName: "p.pdf", version: 1, deleted: true } };
+  it("an attachment with a page is enough on its own", () => {
+    expect(checkEvidence([row({ attachmentId: "x", page: " 12 " })])).toBeNull();
+    expect(evidencePayload([row({ attachmentId: "x", page: " 12 " })])).toEqual([{ itemId: "a", versionId: "v", locator: null, quote: null, attachment: { id: "x", page: 12 } }]);
+  });
+  it.each(["", "0", "5001", "1.5", "p.3"])("rejects page %j", (page) => {
+    expect(checkEvidence([row({ attachmentId: "x", page, locator: "p.1" })])).toMatch(/쪽을/);
+  });
+  it("different pages of one attachment are different evidence", () => {
+    expect(checkEvidence([row({ key: 1, attachmentId: "x", page: "12" }), row({ key: 2, attachmentId: "x", page: "15" })])).toBeNull();
+    expect(checkEvidence([row({ key: 1, attachmentId: "x", page: "12" }), row({ key: 2, attachmentId: "x", page: "012" })])).toMatch(/두 번/);
+  });
+  it("an untouched saved row, deleted attachment included, is sent back unchanged", () => {
+    expect(evidencePayload([toDraft(saved)])).toEqual(savedPayload([saved]));
+  });
+  it("omits the field when there is no attachment", () => {
+    expect("attachment" in evidencePayload([row({ locator: "p.1", page: "3" })])[0]).toBe(false);
+    expect("attachment" in savedPayload([{ ...saved, attachment: null }])[0]).toBe(false);
   });
 });

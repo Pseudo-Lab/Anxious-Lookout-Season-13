@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import bibliography as csl
 from . import relation_kinds
+from .attachment_refs import PAGE_LIMIT, is_address
 from .models import Account
 from .research_models import ContentVersion, Idempotency, Item, Relation
 
@@ -65,6 +66,16 @@ class Input(BaseModel):
 def nonblank(value):
     if value is not None and not value.strip():
         raise ValueError("Text must not be blank")
+    return value
+
+
+def absolute_url(value):
+    """An HTTP(S) source address. This service's own attachments are private and never a source (#106)."""
+    parsed = urlsplit(value)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username or parsed.password or any(c.isspace() for c in value) or is_address(value)):
+        raise ValueError()
+    _ = parsed.port
     return value
 
 
@@ -171,14 +182,9 @@ class MaterialInput(DocumentInput):
     @classmethod
     def source(cls, value):
         try:
-            parsed = urlsplit(value)
-            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                    or parsed.username or parsed.password or any(c.isspace() for c in value)):
-                raise ValueError()
-            _ = parsed.port
+            return absolute_url(value)
         except ValueError:
             raise ValueError("An absolute HTTP(S) source URL is required") from None
-        return value
 
     @field_validator("collectedAt")
     @classmethod
@@ -215,10 +221,22 @@ class Endpoint(Input):
         return str(parse_id(value))
 
 
+class AttachmentPoint(Input):
+    """A page of one attached file (#106): its position in the PDF, from 1, not the printed page number."""
+    id: str
+    page: int = Field(ge=1, le=PAGE_LIMIT)
+
+    @field_validator("id")
+    @classmethod
+    def identifier(cls, value):
+        return str(parse_id(value))
+
+
 class EvidenceInput(Input):
     """Where the relation's reason was checked: a version of its source or target."""
     itemId: str
     versionId: str
+    attachment: AttachmentPoint | None = Field(default=None, description="A page of an attachment of the itemId material.")
     locator: str | None = Field(default=None, min_length=1, max_length=100)
     quote: str | None = Field(default=None, min_length=1, max_length=500)
 
@@ -234,13 +252,16 @@ class EvidenceInput(Input):
 
     @model_validator(mode="after")
     def located(self):
-        if self.locator is None and self.quote is None:
-            raise ValueError("Evidence needs a locator or a quote")
+        if self.locator is None and self.quote is None and self.attachment is None:
+            raise ValueError("Evidence needs a locator, a quote or an attachment page")
         return self
+
+    def point(self):
+        return (self.attachment.id, self.attachment.page) if self.attachment else None
 
 
 def distinct_evidence(entries):
-    keys = [(entry.itemId, entry.versionId, entry.locator, entry.quote) for entry in entries]
+    keys = [(entry.itemId, entry.versionId, entry.locator, entry.quote, entry.point()) for entry in entries]
     if len(keys) != len(set(keys)):
         raise ValueError("Duplicate evidence entries")
     return entries
@@ -328,6 +349,9 @@ def page_query(statement, model, limit, cursor, *, time_field="updated_at"):
 
 
 class Store:
+    # The attachment service (#106): byte limits and the object store, if one is configured. Set by the HTTP layer.
+    attachments = None
+
     def __init__(self, db, owner, *, author=None):
         from .version_authors import VersionAuthor
         self.db, self.owner = db, owner
@@ -494,11 +518,12 @@ class Store:
         return row
 
     def serialize_relation(self, row, relative=None):
+        from .attachments import evidence_view
         source, target = self.owned_item(row.source_id), self.owned_item(row.target_id)
         result = {"id": str(row.id), "source": {"type": source.kind, "id": str(source.id), "title": self.serialize_item(source, False)["title"]},
                   "target": {"type": target.kind, "id": str(target.id), "title": self.serialize_item(target, False)["title"]},
                   "kind": row.kind, "kindKnown": relation_kinds.known(row.kind),
-                  "description": row.description, "directed": row.directed, "evidence": list(row.evidence or []),
+                  "description": row.description, "directed": row.directed, "evidence": evidence_view(self, row.evidence or []),
                   "version": row.version, "createdAt": stamp(row.created_at), "updatedAt": stamp(row.updated_at)}
         if relative is not None:
             result["direction"] = "bidirectional" if not row.directed else "outgoing" if row.source_id == relative else "incoming"
@@ -516,8 +541,9 @@ class Store:
             self.reject("relation_reason_required", "Describe why the items are related")
         return relation_kinds.DIRECTED[kind]
 
-    def evidence_values(self, entries, endpoints):
-        """Evidence may cite only versions of the relation's own (owned) endpoints."""
+    def evidence_values(self, entries, endpoints, stored=()):
+        """Evidence may cite only versions of the relation's own (owned) endpoints, and pages of attachments of
+        the cited material. A deleted attachment may stay where `stored` evidence already cites it."""
         if len(entries) > EVIDENCE_LIMIT:
             self.reject("evidence_limit_exceeded", f"At most {EVIDENCE_LIMIT} evidence entries are allowed")
         values = []
@@ -530,7 +556,11 @@ class Store:
             if version is None:
                 self.reject("evidence_version_not_found", "Evidence must cite a version of that item")
             values.append({"itemId": entry.itemId, "versionId": entry.versionId, "versionNumber": version.number,
-                           "locator": entry.locator, "quote": entry.quote})
+                           "locator": entry.locator, "quote": entry.quote,
+                           **({"attachment": entry.attachment.model_dump()} if entry.attachment else {})})
+        if any(entry.attachment for entry in entries):
+            from .attachments import check_evidence
+            check_evidence(self, entries, stored)
         return values
 
     def create_relation(self, body):
@@ -565,7 +595,7 @@ class Store:
             if self.relation_rules(body.kind, body.description) is not row.directed:
                 self.reject("relation_direction_mismatch", "Choose a kind with this relation's direction")
             if body.evidence is not None:
-                row.evidence = self.evidence_values(body.evidence, {row.source_id, row.target_id})
+                row.evidence = self.evidence_values(body.evidence, {row.source_id, row.target_id}, row.evidence or [])
         row.version += 1
         row.updated_at = datetime.now(timezone.utc)
         if archive:
@@ -628,8 +658,10 @@ def register_research(app, sessions, settings, current_session, error):
     async def domain_error(request, exc):
         if exc.details is not None:
             from .version_authors import without_version_authors
+            seconds = exc.details.get('retryAfterSeconds', 60) if exc.status == 429 else None
             return JSONResponse(redact(without_version_authors({'error': {'code': exc.code, 'message': exc.message, 'details': exc.details}})),
-                                status_code=exc.status, headers={'Cache-Control': 'no-store'})
+                                status_code=exc.status, headers={'Cache-Control': 'no-store',
+                                                                 **({'Retry-After': str(seconds)} if seconds else {})})
         result = error(exc.code, exc.message, exc.status)
         if exc.status == 429:
             result.headers['Retry-After'] = '60'
@@ -679,9 +711,13 @@ def register_research(app, sessions, settings, current_session, error):
                     raise RuntimeError('Version provenance schema is required')
             except RuntimeError:
                 fail("not_ready", "Research schema is not ready", 503)
-            yield Store(db, account.id)
+            store = Store(db, account.id)
+            store.attachments = app.state.attachments
+            yield store
 
     app.state.research_authorized = authorized
+    from .attachments import Attachments
+    app.state.attachments = Attachments.load()
 
     @app.get(prefix + "/relation-kinds")
     def relation_kind_catalog():
@@ -818,6 +854,8 @@ def register_research(app, sessions, settings, current_session, error):
     register_agent_api(app, sessions, settings, response)
     from .pat_management import register as register_pats
     register_pats(app, sessions, settings, current_session, response)
+    from .attachment_routes import register as register_attachments
+    register_attachments(app, authorized, sessions, settings, response, write)
     from .url_metadata import register as register_url_metadata
     register_url_metadata(app, authorized, settings, response)
     from .research_rate import install as install_research_rate

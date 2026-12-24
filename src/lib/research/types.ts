@@ -147,6 +147,49 @@ export interface Evidence {
   versionNumber: number;
   locator: string | null;
   quote: string | null;
+  // #106 그 자료의 첨부와 쪽. 이 필드가 없던 응답은 null로 읽는다.
+  attachment: EvidenceAttachment | null;
+}
+
+// ---- #106 자료 첨부(api-contracts/issue106-material-attachments-v1.md) ----
+
+/** 첨부 하나 = 올린 파일 하나 = 버전 하나. 같은 자료에서 이름이 같으면 버전이 올라간다. */
+export interface Attachment {
+  id: string;
+  materialId: string;
+  fileName: string;
+  version: number;
+  isLatest: boolean;
+  size: number;
+  // http/https 주소 또는 DOI
+  source: string | null;
+  author: "human" | "agent";
+  createdAt: string;
+}
+
+export interface AttachmentList {
+  // false면 올리기·내려받기를 할 수 없다(기능 꺼짐)
+  enabled: boolean;
+  maxBytes: number;
+  items: Attachment[];
+}
+
+/** 본문 참조가 가리키는 첨부의 지금 상태. 삭제한 첨부도 온다. */
+export interface AttachmentState {
+  id: string;
+  materialId: string;
+  fileName: string;
+  version: number;
+  deleted: boolean;
+}
+
+export interface EvidenceAttachment {
+  id: string;
+  // PDF의 몇 번째 장인지(첫 장이 1)
+  page: number;
+  fileName: string;
+  version: number;
+  deleted: boolean;
 }
 
 export interface Relation {
@@ -251,6 +294,13 @@ export const LIMITS = {
   evidence: 20,
   locator: 100,
   quote: 500,
+  // #106
+  attachmentName: 200,
+  attachmentPage: 5_000,
+  // 참조 상태를 한 번에 묻는 수
+  attachmentIds: 50,
+  // 퍼센트 인코딩한 길이
+  attachmentSource: 4_096,
 } as const;
 
 // 관리자 화면: 계정 승인·역할

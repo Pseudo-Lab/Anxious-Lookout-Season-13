@@ -5,6 +5,10 @@ import {
   IMAGE_LIMIT, resolvePostMaterials, handleImageDelete, handleImageRead, handlePostMutation, handlePostRead, handlePublicPosts,
   mediaBytes, uploadImage,
 } from "./mock-posts.mjs";
+import {
+  ATTACHMENT_LIMIT, dropsResponse, evidenceAttachmentProblem, evidenceAttachmentView, handleAttachmentDelete, handleAttachmentRead, publicText,
+  refuseUpload, unresolved, uploadAttachment,
+} from "./mock-attachments.mjs";
 
 export const researchMode = {
   // #36 서버가 요구하는 글 본문 계약 revision(X-Post-Contract-Revision). 다른 값으로 바꾸면 구형 화면 차단을 흉내 낸다.
@@ -88,7 +92,7 @@ function versionView(item, v, withContent) {
 const endpoint = (ref) => ({ type: ref.type, id: ref.id, title: latest(items.get(ref.id)).title });
 function evidenceView(e) {
   const v = items.get(e.itemId)?.versions.find((x) => x.id === e.versionId);
-  return { itemId: e.itemId, versionId: e.versionId, versionNumber: v?.number ?? 0, locator: e.locator ?? null, quote: e.quote ?? null };
+  return { itemId: e.itemId, versionId: e.versionId, versionNumber: v?.number ?? 0, locator: e.locator ?? null, quote: e.quote ?? null, attachment: evidenceAttachmentView(e.attachment) };
 }
 function relationView(rel, selfId) {
   const out = {
@@ -123,7 +127,7 @@ function snapshot(item) {
     documentId: item.id,
     versionId: v.id,
     title: v.title,
-    content: v.content,
+    content: publicText(v.content),
     publishedAt: pub.publishedAt,
     materials: pub.materials.map((m) => ({ ...m.snapshot })),
     author: { login: pub.authorLogin },
@@ -159,21 +163,25 @@ const structural = (path, message) => fail(422, "validation_error", "Invalid req
 const blank = (v) => typeof v !== "string" || !v.trim();
 
 // 근거 목록 확인. 문제가 있으면 오류 응답, 없으면 저장할 목록.
-function checkEvidence(list, rel, owner) {
+// saved: 수정이면 지금 저장된 근거(삭제된 첨부는 여기 있는 것만 다시 받는다, #106).
+function checkEvidence(list, rel, owner, saved = []) {
   if (!Array.isArray(list)) return { error: structural("body.evidence", "array") };
   if (list.length > 20) return { error: invalidReason("evidence_limit_exceeded", "Too many evidence items") };
   const out = [];
   for (const e of list) {
     if (!e || typeof e !== "object" || typeof e.itemId !== "string" || typeof e.versionId !== "string") return { error: structural("body.evidence", "itemId/versionId") };
-    if (Object.keys(e).some((k) => !["itemId", "versionId", "locator", "quote"].includes(k))) return { error: structural("body.evidence", "unknown key") };
+    if (Object.keys(e).some((k) => !["itemId", "versionId", "locator", "quote", "attachment"].includes(k))) return { error: structural("body.evidence", "unknown key") };
     const locator = e.locator ?? null;
     const quote = e.quote ?? null;
-    if ((locator !== null && (blank(locator) || cp(locator) > 100)) || (quote !== null && (blank(quote) || cp(quote) > 500)) || (locator === null && quote === null))
+    const attachment = e.attachment ?? null;
+    if ((locator !== null && (blank(locator) || cp(locator) > 100)) || (quote !== null && (blank(quote) || cp(quote) > 500)) || (locator === null && quote === null && attachment === null))
       return { error: structural("body.evidence", "locator/quote") };
     if (e.itemId !== rel.source.id && e.itemId !== rel.target.id) return { error: invalidReason("evidence_endpoint_mismatch", "Evidence item is not an endpoint") };
     const item = items.get(e.itemId);
     if (!item || item.owner !== owner || !item.versions.some((v) => v.id === e.versionId)) return { error: invalidReason("evidence_version_not_found", "Version not found") };
-    out.push({ itemId: e.itemId, versionId: e.versionId, locator, quote });
+    const problem = attachment && evidenceAttachmentProblem(attachment, e.itemId, owner, saved);
+    if (problem) return { error: problem === "structural" ? structural("body.evidence", "attachment") : invalidReason(problem, "Invalid attachment") };
+    out.push({ itemId: e.itemId, versionId: e.versionId, locator, quote, ...(attachment ? { attachment } : {}) });
   }
   if (new Set(out.map((e) => JSON.stringify(e))).size !== out.length) return { error: structural("body.evidence", "duplicate") };
   return { evidence: out };
@@ -451,7 +459,7 @@ function handleMutation(owner, method, path, b, user) {
       if (kind.directed !== rel.directed) return invalidReason("relation_direction_mismatch", "Direction does not match kind");
       if (blank(b.description) || cp(b.description) > 4000) return invalidReason("relation_reason_required", "Reason required");
       if (b.evidence !== undefined) {
-        const ev = checkEvidence(b.evidence, rel, owner);
+        const ev = checkEvidence(b.evidence, rel, owner, rel.evidence);
         if (ev.error) return ev.error;
         evidence = ev.evidence;
       }
@@ -481,6 +489,8 @@ function handleMutation(owner, method, path, b, user) {
     }
     const v = doc.versions.find((x) => x.id === b.versionId);
     if (!v) return fail(404, "not_found", "Not found");
+    const blocked = unresolvedItem(doc, v);
+    if (blocked) return blocked;
     const pv = previewOf(doc, v);
     if (b.previewToken !== pv.previewToken) return fail(409, "conflict", "Preview is stale");
     if (!pv.publishable) return fail(422, "validation_error", "Archived reference", { fields: [{ path: "body.previewToken", message: "archived reference" }] });
@@ -499,6 +509,13 @@ function handleMutation(owner, method, path, b, user) {
 }
 
 const retiredReleases = new Set();
+
+// #106 공개할 수 없는 첨부 참조가 있으면 422. item은 고칠 항목(문서 또는 연결된 자료).
+function unresolvedItem(doc, v) {
+  const linked = [...relations.values()].filter((r) => !r.archived && r.source.id === doc.id && r.target.type === "material").map((r) => items.get(r.target.id));
+  const bad = [[doc, v], ...linked.map((m) => [m, latest(m)])].find(([, x]) => unresolved(x.title) || unresolved(x.content));
+  return bad ? fail(422, "validation_error", "Unresolved attachment reference", { details: { reason: "attachment_reference_unresolved", item: { type: bad[0].type, id: bad[0].id } } }) : null;
+}
 
 // 공개 미리보기: 글→자료 직접 관계 전체(보관되지 않은 관계), 자료의 현재 버전. 간접 연결은 따라가지 않는다.
 function previewOf(doc, v) {
@@ -520,7 +537,7 @@ function previewOf(doc, v) {
       sourceUrl: mv.sourceUrl,
       collectedAt: mv.collectedAt,
       contentKind: mv.contentKind,
-      content: mv.content,
+      content: publicText(mv.content),
       archived: mat.archived,
       relations: rels,
     };
@@ -535,7 +552,7 @@ function previewOf(doc, v) {
     documentId: doc.id,
     versionId: v.id,
     title: v.title,
-    content: v.content,
+    content: publicText(v.content),
     expectedVersion: doc.version,
     previewToken,
     publishable: materials.every((m) => !m.archived),
@@ -616,7 +633,7 @@ function handleRead(owner, path, url) {
     if (!doc) return fail(404, "not_found", "Not found");
     const vid = url.searchParams.get("versionId");
     const v = vid ? doc.versions.find((x) => x.id === vid) : latest(doc);
-    return v ? ok(200, previewOf(doc, v)) : fail(404, "not_found", "Not found");
+    return v ? (unresolvedItem(doc, v) ?? ok(200, previewOf(doc, v))) : fail(404, "not_found", "Not found");
   }
   return fail(404, "not_found", "Not found");
 }
@@ -679,6 +696,18 @@ export async function handleResearch(req, res, path, url, session) {
   }
   const owner = session.user.accountId;
   if (req.method === "GET") {
+    const a = handleAttachmentRead(owner, path, url, (id) => owned(id, owner, "material"));
+    if (a?.file) {
+      res.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Content-Length": a.file.length,
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
+      return res.end(a.file);
+    }
+    if (a) return send(res, a.status, a.body);
     const r = handleRead(owner, path, url);
     return send(res, r.status, r.body);
   }
@@ -726,6 +755,29 @@ export async function handleResearch(req, res, path, url, session) {
     idem.set(`${owner}:${key}`, { fp, status: r.status, body: r.body });
     return send(res, r.status, r.body);
   }
+  // #106 자료 첨부 올리기: 원본 바이트. 429·503은 재생 대상으로 남기지 않는다(같은 key로 다시 보낸다).
+  const upload = req.method === "POST" && /^\/research\/materials\/([^/]+)\/attachments$/.exec(path);
+  if (upload) {
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size <= ATTACHMENT_LIMIT + 1) chunks.push(c);
+    }
+    const bytes = Buffer.concat(chunks);
+    const fp = `POST ${path} ${req.headers["x-attachment-name"]} ${req.headers["x-attachment-source"] ?? ""} ${crypto.createHash("sha256").update(bytes).digest("hex")}`;
+    const prev = idem.get(`${owner}:${key}`);
+    if (prev) return prev.fp !== fp ? send(res, 409, { error: { code: "idempotency_conflict", message: "Idempotency conflict" } }) : send(res, prev.status, prev.body);
+    const r = refuseUpload(owned(upload[1], owner, "material")) ?? uploadAttachment(owner, upload[1], req.headers, bytes);
+    if (r.status === 201) idem.set(`${owner}:${key}`, { fp, status: r.status, body: r.body });
+    if (r.status === 201 && dropsResponse()) {
+      // 응답을 시작한 뒤에 끊는다. 아무것도 보내지 않고 끊으면 브라우저가 스스로 다시 보내 버린다.
+      res.writeHead(201, { "Content-Type": "application/json", "Content-Length": 1000 });
+      res.write("{");
+      return setTimeout(() => res.destroy(), 100);
+    }
+    return send(res, r.status, r.body);
+  }
   const body = await readBody(req);
   if (body === null || typeof body !== "object") return send(res, 422, { error: { code: "validation_error", message: "Invalid JSON" } });
   const fp = `${req.method} ${path} ${JSON.stringify(body)}`;
@@ -744,7 +796,7 @@ export async function handleResearch(req, res, path, url, session) {
     postRevisionRejects.push(`${req.method} ${path}`);
     return send(res, 409, { error: { code: "post_contract_upgrade_required", message: "Reload with a compatible post editor before saving", details: { requiredRevision: researchMode.postRevision } } });
   }
-  const r = handleMutation(owner, req.method, path, body, session.user);
+  const r = handleAttachmentDelete(owner, req.method, path) ?? handleMutation(owner, req.method, path, body, session.user);
   // 일시적 정책/연결 실패는 재생 대상으로 저장하지 않는다.
   if (r.status !== 503) idem.set(`${owner}:${key}`, { fp, status: r.status, body: r.body });
   return send(res, r.status, r.body);

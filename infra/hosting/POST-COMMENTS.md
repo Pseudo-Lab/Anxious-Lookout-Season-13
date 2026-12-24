@@ -8,6 +8,7 @@
 |---|---|
 | before #137 | `0011`, `0012`. **Not ready on `0013`** |
 | #137 | `0011`, `0012`, `0013`. Before 0013 only the comment API answers 503 |
+| #106 | also `0014`; its order is in [ATTACHMENTS.md](ATTACHMENTS.md) |
 
 Use an image with #139 (comments per version) or later, so comments open with that behavior from the start.
 

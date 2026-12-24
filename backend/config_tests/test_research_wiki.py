@@ -302,7 +302,7 @@ def test_lint_finds_each_deterministic_problem():
     ids, items, latest, relations = graph()
     result = check(items, latest, relations, 200)
     assert result['counts'] == {'orphan_material': 1, 'missing_bibliography': 3, 'relation_without_reason': 1,
-                                'support_refute_conflict': 1, 'cites_superseded': 1}
+                                'support_refute_conflict': 1, 'cites_superseded': 1, 'missing_attachment': 0}
     by = {code: [finding for finding in result['items'] if finding['code'] == code] for code in CODES}
     assert by['orphan_material'][0]['item']['id'] == str(ids['lone'])
     assert {finding['item']['title']: finding['missingFields'] for finding in by['missing_bibliography']} == {
@@ -375,7 +375,7 @@ def test_lint_is_a_read_operation_everywhere():
 def test_schema_revision_order_and_contract():
     from app.research_schema_contract import CURRENT, REVISIONS, since
     from app.migrate import RESEARCH_REVISIONS
-    assert CURRENT == '0013_post_comments' and REVISIONS == RESEARCH_REVISIONS  # #137
+    assert CURRENT == '0014_material_attachments' and REVISIONS == RESEARCH_REVISIONS  # #106
     assert since('0010_research_wiki', '0009_research_pats') and not since('0009_research_pats', '0010_research_wiki')
     assert not since('9999_unknown', '0002_research')
     base = json.loads((ROOT / 'db/002_research_contract.json').read_text())

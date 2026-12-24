@@ -120,7 +120,7 @@ def test_evidence_cites_only_own_endpoint_versions(client, admin):
     a, b, c = create(client, auth), create(client, auth), create(client, auth)
     evidence = [{"itemId": b["id"], "versionId": b["latestVersion"]["id"], "locator": "p.3", "quote": "인용"}]
     saved = relate(client, auth, a, b, evidence=evidence)
-    assert saved["evidence"] == [{**evidence[0], "versionNumber": 1}]
+    assert saved["evidence"] == [{**evidence[0], "versionNumber": 1, "attachment": None}]
     url = "/api/research/relations"
     base = {"source": {"type": "material", "id": a["id"]}, "target": {"type": "material", "id": c["id"]},
             "kind": "extends", "description": "x"}

@@ -24,13 +24,13 @@ def test_revision_chain_served_pair_and_no_downgrade():
     assert loaded.revision == '0012_remove_chatbot' and loaded.down_revision == '0011_ui_feedback'
     with pytest.raises(RuntimeError):
         loaded.downgrade()
-    from app.migrate import POST_COMMENTS_REVISION, RESEARCH_REVISIONS, REMOVE_CHATBOT_REVISION, UI_FEEDBACK_REVISION
-    assert CURRENT == RESEARCH_REVISIONS[-1] and REMOVE_CHATBOT_REVISION == RESEARCH_REVISIONS[-2] and REVISIONS == RESEARCH_REVISIONS
-    assert SERVED == (UI_FEEDBACK_REVISION, REMOVE_CHATBOT_REVISION, POST_COMMENTS_REVISION)  # #137
+    from app.migrate import ATTACHMENTS_REVISION, POST_COMMENTS_REVISION, RESEARCH_REVISIONS, REMOVE_CHATBOT_REVISION, UI_FEEDBACK_REVISION
+    assert CURRENT == RESEARCH_REVISIONS[-1] and REMOVE_CHATBOT_REVISION == RESEARCH_REVISIONS[-3] and REVISIONS == RESEARCH_REVISIONS
+    assert SERVED == (UI_FEEDBACK_REVISION, REMOVE_CHATBOT_REVISION, POST_COMMENTS_REVISION, ATTACHMENTS_REVISION)  # #137, #106
 
 
 def test_proposal_references_follow_the_marker():
-    assert [proposals_retained(m) for m in REVISIONS] == [False] * 4 + [True] * 6 + [False] * 2
+    assert [proposals_retained(m) for m in REVISIONS] == [False] * 4 + [True] * 6 + [False] * 3
     for unknown in ('9999_unknown', '0014_future', ''):
         with pytest.raises(RuntimeError):
             proposals_retained(unknown)  # #124 review B4 r1: never read as "no proposals"

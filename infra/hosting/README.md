@@ -44,6 +44,7 @@ For Docker Compose file-backed secrets, preserve a root-owned mode-0700 `.local/
 | hosting-db-admin | password → PG /run/secrets/password |
 | hosting-api | database-url, transaction-key, github-secret → API /run/secrets |
 | hosting-ops | database-url (privileged), api-password → migration/approval only |
+| hosting-attachments | access-key, secret-key → API /run/attachments, only while attachments are on ([ATTACHMENTS.md](ATTACHMENTS.md)) |
 
 Create these only after target/diff/baseline/rollback review. Secret file modes/fsGroup permit the actual non-root process to read them. API never mounts operator/superuser credentials. Retain private recovery credential/key inputs separately from the DB logical dump.
 
@@ -108,6 +109,8 @@ The backup tool rejects both existing dump/checksum (including symlinks), takes 
 Restore checker creates a new non-root read-only/network-none PG container with only fresh tmpfs, no host ports/live PVC/host network. It restores atomically with errors fatal, checks auth schema/role/FK invariants and exact Alembic revision when present, and removes sessions/transactions in the copy. Legacy v1 is recognized with a notice requiring the reviewed Alembic upgrade before new app readiness; unsupported revisions fail. It prints counts, not identity/secret data, and deletes only its own container. Actual recovery must provision/re-grant DB roles, invalidate all restored sessions/transactions, reconcile post-snapshot approvals/revocations from trusted operational records, then validate/reopen auth. Backups can contain identity/session hashes/short-lived encrypted verifier data and must stay private/encrypted before any off-host transfer.
 
 Daily + pre-schema-change backups and seven verified retained copies are proposed defaults; off-host destination, retention, RPO/RTO and operator recovery testing need operational handoff. No automatic off-host transfer is started. Host-only backups do not cover host loss.
+
+The dump does not contain attachment files (#106): copy the bucket as in [ATTACHMENTS.md](ATTACHMENTS.md).
 
 ## Actual GitHub vs public operation
 

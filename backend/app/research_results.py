@@ -137,11 +137,18 @@ def relation(value):
     require(isinstance(value['evidence'], list) and len(value['evidence']) <= 20)
     ends = {value['source']['id'], value['target']['id']}
     for entry in value['evidence']:
-        require(isinstance(entry, dict) and set(entry) == {'itemId', 'versionId', 'versionNumber', 'locator', 'quote'})
+        # attachment is absent only from idempotent results stored before #106.
+        require(isinstance(entry, dict) and set(entry) - {'attachment'} == {'itemId', 'versionId', 'versionNumber', 'locator', 'quote'})
         require(identity(entry['itemId']) in ends)
         identity(entry['versionId'])
         positive(entry['versionNumber'])
-        require(entry['locator'] is not None or entry['quote'] is not None)
+        point = entry.get('attachment')
+        require(entry['locator'] is not None or entry['quote'] is not None or point is not None)
+        if point is not None:
+            require(set(point) == {'id', 'page', 'fileName', 'version', 'deleted'} and type(point['deleted']) is bool)
+            require(1 <= positive(point['page']) <= 5000 and positive(point['version']))
+            identity(point['id'])
+            text(point['fileName'], 200, nonempty=True)
         require(entry['locator'] is None or text(entry['locator'], 100, nonempty=True))
         require(entry['quote'] is None or text(entry['quote'], 500, nonempty=True))
     for endpoint in (value['source'], value['target']):
@@ -183,6 +190,13 @@ def success(name, value, arguments=None):
             comment(value)
             require(body is None or value['id'] == str(UUID(body.commentId)))
             return True
+        elif name == 'research_attachment_text_save':
+            common(value)
+            require(set(value) == {'id', 'version', 'savedPages', 'textPages', 'pageCount'})
+            require(positive(value['savedPages']) <= positive(value['textPages']) <= 5000)
+            require(value['pageCount'] is None or value['textPages'] <= positive(value['pageCount']) <= 5000)
+            require(body is None or (value['id'] == str(UUID(body.attachmentId)) and value['savedPages'] == len(body.pages)))
+            return True
         elif name.startswith('research_relation_'):
             relation(value)
             if name.endswith('_save'):
@@ -195,8 +209,11 @@ def success(name, value, arguments=None):
                 else:
                     require(value['kindKnown'] is True and value['directed'] is DIRECTED[body.kind])
                 if body.evidence is not None and 'kindKnown' in value:
-                    require([(entry['itemId'], entry['versionId'], entry['locator'], entry['quote']) for entry in value['evidence']]
-                            == [(entry.itemId, entry.versionId, entry.locator, entry.quote) for entry in body.evidence])
+                    def point(entry):
+                        given = entry.get('attachment')
+                        return (given['id'], given['page']) if given else None
+                    require([(entry['itemId'], entry['versionId'], entry['locator'], entry['quote'], point(entry)) for entry in value['evidence']]
+                            == [(entry.itemId, entry.versionId, entry.locator, entry.quote, entry.point()) for entry in body.evidence])
                 if name.endswith('_save'):
                     endpoints = [(entry['type'], entry['id']) for entry in (value['source'], value['target'])]
                     expected = [(entry.type, entry.id) for entry in (body.source, body.target)]

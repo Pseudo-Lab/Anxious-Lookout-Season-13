@@ -580,7 +580,7 @@ def test_0013_chain_serving_restore_and_no_downgrade():
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     assert (module.revision, module.down_revision) == ('0013_post_comments', '0012_remove_chatbot')
     with pytest.raises(RuntimeError): module.downgrade()
-    assert SERVED[-1] == '0013_post_comments' and not since('0012_remove_chatbot', '0013_post_comments')
+    assert '0013_post_comments' in SERVED and not since('0012_remove_chatbot', '0013_post_comments')
     assert "inputs.append('research_0013_post_comments.sql')" in (ROOT / 'app/restore_research.py').read_text()
     # The restore parser splits on ';': every grant of this file must start its own chunk.
     chunks = [chunk.strip() for chunk in (ROOT / 'db/research_0013_post_comments.sql').read_text().split(';')]

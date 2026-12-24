@@ -1,7 +1,9 @@
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { AttachmentReference } from "@/components/research/AttachmentLink";
 import ScrollBox from "@/components/research/ScrollBox";
 import { BASE_PATH } from "@/lib/constants";
+import { parseAttachmentHref } from "@/lib/research/attachments";
 
 // 사용자가 저장한 자료·문서 본문 렌더러.
 // 저장소에 포함된 글(PostContent, MDX)과 달리 본문을 실행 코드로 취급하지 않는다.
@@ -10,6 +12,7 @@ import { BASE_PATH } from "@/lib/constants";
 // - 외부 이미지는 불러오지 않고 링크로 표시한다(방문자 요청이 외부로 새지 않게).
 //   글(#28)의 자체 업로드 이미지는 정확히 `{BASE_PATH}/api/media/post-images/{소문자 UUID}`만 <img>로 띄운다(ownImages).
 //   서버가 발행 검증·공개 권한을 주는 형태와 같으며 origin·query·대문자 등 변형은 외부 이미지와 같이 다룬다.
+// - 첨부 참조(`attachment:`, #106)는 소유자 화면(OwnerMarkdown)에서만 눌린다. 그 밖에서는 글자로 남는다.
 // - 넓은 표·코드 블록은 그 안에서만 가로로 스크롤한다(좁은 화면에서도 마지막 열까지 읽을 수 있게).
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
@@ -39,6 +42,8 @@ function ImageLink({ src, alt }: { src?: unknown; alt?: string }) {
 
 const components: Components = {
   a({ href, children }) {
+    const attachment = href ? parseAttachmentHref(href) : null;
+    if (attachment) return <AttachmentReference id={attachment.id}>{children}</AttachmentReference>;
     const safe = href ? safeHref(href) : null;
     if (!safe) return <span className="text-stone-500">{children}</span>;
     if (safe.startsWith("#")) return <a href={safe}>{children}</a>;

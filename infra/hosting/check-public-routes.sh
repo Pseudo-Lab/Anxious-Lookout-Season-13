@@ -31,6 +31,16 @@ docker run --rm --network none --read-only --tmpfs /tmp \
     REVISION=0013_post_comments bash /ops/render-migration.sh >/tmp/migration-0013.yml
     grep -Fq "name: research-alembic-0013" /tmp/migration-0013.yml
     grep -Fq "command: [python, -m, app.migrate, --revision, \"0013_post_comments\"]" /tmp/migration-0013.yml
+    REVISION=0014_material_attachments bash /ops/render-migration.sh >/tmp/migration-0014.yml
+    grep -Fq "name: research-alembic-0014" /tmp/migration-0014.yml
+    grep -Fq "command: [python, -m, app.migrate, --revision, \"0014_material_attachments\"]" /tmp/migration-0014.yml
+    # #106: attachment storage is switched by patches of the api Deployment; the keys are never rendered.
+    export ATTACHMENT_ENDPOINT=https://ns.compat.objectstorage.fixture-1.oci.customer-oci.com ATTACHMENT_REGION=fixture-1 ATTACHMENT_BUCKET=fixture
+    test "$(bash /ops/render-attachments.sh enable | grep -o "ATTACHMENT_[A-Z_]*" | sort -u | wc -l)" = 8
+    test "$(bash /ops/render-attachments.sh disable | grep -o "delete" | wc -l)" = 12
+    bash /ops/render-attachments.sh check | grep -Fq "command: [python, -m, ops.attachment_store_check]"
+    bash /ops/render-attachments.sh inventory | grep -Fq "command: [python, -m, ops.attachment_inventory]"
+    if ATTACHMENT_ENDPOINT=http://fixture.invalid bash /ops/render-attachments.sh enable >/dev/null 2>&1; then exit 1; fi
     for bad in 0011_ui_feedback 0002_research unreviewed-head "0012_remove_chatbot x"; do
       if REVISION="$bad" bash /ops/render-migration.sh >/dev/null 2>&1; then exit 1; fi
     done

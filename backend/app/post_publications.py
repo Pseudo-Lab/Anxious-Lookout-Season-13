@@ -7,8 +7,9 @@ import uuid
 from datetime import datetime, timezone
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import DateTime, and_, cast, func, or_, select, text
+from sqlalchemy import DateTime, and_, cast, false, func, or_, select, text
 from . import posts
+from .attachment_refs import ADDRESS, is_plain_address, public_line, public_post, public_tags
 from .models import Account
 from .post_models import Post, PostVersion, PostPublication, PostPublicationHead
 from .research_models import ContentVersion, Publication, PublicationHead
@@ -104,9 +105,10 @@ def preview(store, identity, version_id=None, base_path=''):
     state = {'post': str(post.id), 'version': str(version.id), 'cas': post.version, 'documents': documents,
              'evidence': evidence, 'author': author, 'images': images, 'materials': materials}
     token = hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
-    return {**value, 'postId': str(post.id), 'versionId': str(version.id), 'expectedVersion': post.version,
+    # #106: the preview already shows what readers get: no attachment reference, only its page.
+    return public_post({**value, 'postId': str(post.id), 'versionId': str(version.id), 'expectedVersion': post.version,
             'previewToken': token, 'publishable': publishable, 'author': author, 'documents': documents,
-            'images': images, 'materials': materials, 'currentPublication': public_value(previous, store.db) if previous else None}
+            'images': images, 'materials': materials, 'currentPublication': public_value(previous, store.db) if previous else None}, publishing=True)
 
 
 def publish(store, identity, body, base_path):
@@ -115,6 +117,8 @@ def publish(store, identity, body, base_path):
     posts.expect(post, body.expectedVersion)
     if not hmac.compare_digest(body.previewToken, shown['previewToken']): conflict('preview_changed')
     if not shown['publishable']: fail('validation_error', 'Remove archived document or material references before publishing', 422)
+    if not all(material['sourceUrl'] for material in shown['materials']):
+        fail('validation_error', 'A source address cannot be an attachment of this service', 422)
     identity, now = uuid.uuid4(), datetime.now(timezone.utc)
     snapshot = {key: shown[key] for key in ('postId', 'versionId', 'slug', 'title', 'description', 'content', 'textProjection', 'tags', 'author', 'documents', 'materials')}
     from .post_images import url
@@ -151,11 +155,11 @@ def public_value(row, db, live=None):
     from .post_blocks import markdown_projection, format_summary, excerpt
     from .post_images import base_path
     live = live_documents(db, [row]) if live is None else live
-    return {**row.snapshot, 'materials': row.snapshot.get('materials', []), 'updatedAt': updated_at(row.snapshot),
-            'documents': [value for value in documents(row.snapshot, live) if value['publicUrl'] is not None],
-            'excerpt': excerpt(row.snapshot['content']),
-            'markdownProjection': markdown_projection(row.snapshot['content'], base_path()),
-            'formatSummary': format_summary(row.snapshot['content'])}
+    shown = public_post({**row.snapshot, 'materials': row.snapshot.get('materials', []), 'updatedAt': updated_at(row.snapshot),
+                         'documents': [value for value in documents(row.snapshot, live) if value['publicUrl'] is not None]})
+    return {**shown, 'excerpt': excerpt(shown['content']),
+            'markdownProjection': markdown_projection(shown['content'], base_path()),
+            'formatSummary': format_summary(shown['content'])}
 
 
 def public_response(request, value):
@@ -173,11 +177,12 @@ def live():
 
 
 def live_filters(tag=None, q=None, author=None):
-    """#119 A7: the public list's filters. `q` matches title or body text; `author` is the release's author login."""
+    """#119 A7: the public list's filters. `q` matches title or body text; `author` is the release's author login.
+    A release is stored as the public sees it (publish() removes attachment references, #106), so SQL searches it as it is."""
     query = live()
     if tag is not None:
         if not 1 <= len(tag) <= 50 or '\x00' in tag: fail('validation_error', 'Invalid tag', 422)
-        query = query.where(PostPublication.snapshot['tags'].contains([tag]))
+        query = query.where(false() if is_plain_address(tag) else PostPublication.snapshot['tags'].contains([tag]))
     if q is not None:
         if not 1 <= len(q) <= 200 or '\x00' in q: fail('validation_error', 'Invalid search query', 422)
         query = query.where(or_(PostPublication.snapshot['title'].astext.icontains(q, autoescape=True),
@@ -204,7 +209,7 @@ def related_queries(row):
         .order_by(published_at().desc(), PostPublication.id.desc()).limit(1)
     following = other.where(or_(published_at() > mine, and_(published_at() == mine, PostPublication.id > row.id))) \
         .order_by(published_at().asc(), PostPublication.id.asc()).limit(1)
-    tags = row.snapshot.get('tags') or []
+    tags = public_tags(row.snapshot.get('tags') or [])
     same = other.where(or_(*[PostPublication.snapshot['tags'].contains([tag]) for tag in tags])) \
         .order_by(published_at().desc(), PostPublication.id.desc()).limit(SAME_TAG_LIMIT) if tags else None
     return previous, following, same
@@ -214,8 +219,8 @@ def post_ref(row):
     if row is None: return None
     # Seeded/legacy releases carry author.login null (same as PublicPost.author); always send both keys.
     author = row.snapshot.get('author') or {}
-    return {'slug': row.snapshot['slug'], 'title': row.snapshot['title'], 'publishedAt': row.snapshot['publishedAt'],
-            'tags': row.snapshot.get('tags', []), 'author': {'login': author.get('login'), 'name': author.get('name')}}
+    return {'slug': row.snapshot['slug'], 'title': public_line(row.snapshot['title']), 'publishedAt': row.snapshot['publishedAt'],
+            'tags': public_tags(row.snapshot.get('tags', [])), 'author': {'login': author.get('login'), 'name': author.get('name')}}
 
 
 def count(query):
@@ -307,7 +312,8 @@ def register(app, authorized, sessions, settings, response, write):
                 JOIN research.post_publication_heads h ON h.publication_id=p.id
                 CROSS JOIN LATERAL jsonb_array_elements_text(p.snapshot->'tags') AS tags(tag)
                 WHERE (CAST(:after AS text) IS NULL OR tag COLLATE "C" > :after)
+                  AND tag !~* :address
                   AND (CAST(:q AS text) IS NULL OR strpos(lower(tag), lower(CAST(:q AS text))) > 0)
-                GROUP BY tag ORDER BY tag COLLATE "C" LIMIT :limit'''), {'after': after, 'q': q, 'limit': limit+1}).all()
+                GROUP BY tag ORDER BY tag COLLATE "C" LIMIT :limit'''), {'after': after, 'q': q, 'address': ADDRESS, 'limit': limit+1}).all()
             cursor = base64.urlsafe_b64encode(json.dumps(rows[limit-1].tag).encode()).decode().rstrip('=') if len(rows)>limit else None
             return public_response(request, {'items': [{'tag': row.tag, 'count': row._mapping['count']} for row in rows[:limit]], 'nextCursor': cursor})

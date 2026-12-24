@@ -25,8 +25,10 @@ function MaterialCard({ m }: { m: PublicSnapshot["materials"][number] }) {
           </a>
         ) : (
           m.sourceUrl
-        )}{" "}
-        · {CONTENT_KIND_LABELS[m.contentKind]} · 수집 {formatDateTime(m.collectedAt)}
+        )}
+        {/* #106 과거 공개본의 출처가 첨부 주소였으면 서버가 빈 값으로 준다 */}
+        {m.sourceUrl && " · "}
+        {CONTENT_KIND_LABELS[m.contentKind]} · 수집 {formatDateTime(m.collectedAt)}
       </p>
       {m.content !== null && (
         <details>

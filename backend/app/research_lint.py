@@ -8,12 +8,13 @@ from datetime import datetime, timezone
 
 from sqlalchemy import and_, select
 
+from .attachment_refs import references
 from .bibliography import missing_fields
 from .research import stamp
 from .research_models import ContentVersion, Item, Relation
 
 CODES = ("orphan_material", "missing_bibliography", "relation_without_reason",
-         "support_refute_conflict", "cites_superseded")
+         "support_refute_conflict", "cites_superseded", "missing_attachment")
 
 
 def lint(store, limit=200):
@@ -28,11 +29,17 @@ def lint(store, limit=200):
     items = [item for item, _ in rows]
     latest = {item.id: version for item, version in rows}
     relations = store.db.scalars(select(Relation).where(*store.active_relations())).all()
-    return check(items, latest, relations, limit)
+    from .attachments import by_ids
+    cited = {item.id: references(latest[item.id].content) for item in items}
+    rows = by_ids(store, {identity for found in cited.values() for identity, _ in found})
+    broken = {item: [(identity, page, identity in rows) for identity, page in found
+                     if identity not in rows or rows[identity].deleted_at is not None] for item, found in cited.items()}
+    return check(items, latest, relations, limit, broken)
 
 
-def check(items, latest, relations, limit):
-    """Pure over loaded rows: active items, their latest versions, visible relations."""
+def check(items, latest, relations, limit, broken=None):
+    """Pure over loaded rows: active items, their latest versions, visible relations, and per item the references
+    (attachment id, page, whether it is deleted rather than unknown) to an attachment that cannot be opened (#106)."""
     ref = {item.id: {"type": item.kind, "id": str(item.id), "title": latest[item.id].title}
            for item in items if item.id in latest}
     # Defensive: only relations whose endpoints are both in this snapshot.
@@ -81,6 +88,11 @@ def check(items, latest, relations, limit):
             found["cites_superseded"].append({"code": "cites_superseded", "document": ref[row.source_id],
                                               "material": ref[row.target_id], "supersededBy": [ref[end] for end in newer],
                                               "relationId": str(row.id)})
+
+    for item in sorted(items, key=lambda row: str(row.id)):
+        for identity, page, deleted in (broken or {}).get(item.id, []) if item.id in ref else []:
+            found["missing_attachment"].append({"code": "missing_attachment", "item": ref[item.id], "attachmentId": identity,
+                                                "page": page, "deleted": deleted})
 
     every = [finding for code in CODES for finding in found[code]]
     return {"checkedAt": stamp(datetime.now(timezone.utc)), "counts": {code: len(found[code]) for code in CODES},

@@ -1,10 +1,13 @@
-import { apiUrl, fetchJson, type FetchFailure, type FetchResult } from "@/lib/api/client";
+import { apiUrl, fetchBlob, fetchJson, type FailureItem, type FetchFailure, type FetchResult } from "@/lib/api/client";
 import { own } from "@/lib/research/own";
 import { parseBibliography } from "@/lib/research/bibliography";
 import { parseRelationKinds } from "@/lib/research/relationKinds";
 import {
   CONTENT_KINDS,
   type ArchiveResult,
+  type Attachment,
+  type AttachmentList,
+  type AttachmentState,
   type ContentKind,
   type DocumentSummary,
   type Draft,
@@ -12,6 +15,7 @@ import {
   LIMITS,
   type Bibliography,
   type Evidence,
+  type EvidenceAttachment,
   type ItemType,
   type Material,
   type MaterialSummary,
@@ -211,7 +215,64 @@ const isNullableText = (v: unknown): v is string | null => v === null || isStr(v
 function parseEvidence(v: unknown): Evidence | null {
   if (!isObj(v) || !isId(v.itemId) || !isId(v.versionId) || !isInt(v.versionNumber) || !isNullableText(v.locator) || !isNullableText(v.quote))
     return null;
-  return { itemId: v.itemId, versionId: v.versionId, versionNumber: v.versionNumber, locator: v.locator, quote: v.quote };
+  const attachment = v.attachment === undefined || v.attachment === null ? null : parseEvidenceAttachment(v.attachment);
+  if (v.attachment && !attachment) return null;
+  return { itemId: v.itemId, versionId: v.versionId, versionNumber: v.versionNumber, locator: v.locator, quote: v.quote, attachment };
+}
+
+function parseEvidenceAttachment(v: unknown): EvidenceAttachment | null {
+  if (!isObj(v) || !isId(v.id) || !isInt(v.page) || !isStr(v.fileName) || !isInt(v.version) || typeof v.deleted !== "boolean") return null;
+  return { id: v.id, page: v.page, fileName: v.fileName, version: v.version, deleted: v.deleted };
+}
+
+export function parseAttachment(v: unknown): Attachment | null {
+  if (
+    !isObj(v) ||
+    !isId(v.id) ||
+    !isId(v.materialId) ||
+    !isStr(v.fileName) ||
+    !isInt(v.version) ||
+    typeof v.isLatest !== "boolean" ||
+    !isInt(v.size) ||
+    !isNullableText(v.source) ||
+    (v.author !== "human" && v.author !== "agent") ||
+    !isStr(v.createdAt)
+  )
+    return null;
+  return {
+    id: v.id,
+    materialId: v.materialId,
+    fileName: v.fileName,
+    version: v.version,
+    isLatest: v.isLatest,
+    size: v.size,
+    source: v.source,
+    author: v.author,
+    createdAt: v.createdAt,
+  };
+}
+
+function parseAll<T>(list: unknown, parse: (v: unknown) => T | null): T[] | null {
+  if (!Array.isArray(list)) return null;
+  const items = list.map(parse);
+  return items.some((i) => i === null) ? null : (items as T[]);
+}
+
+export function parseAttachmentList(v: unknown): AttachmentList | null {
+  if (!isObj(v) || typeof v.enabled !== "boolean" || !isInt(v.maxBytes)) return null;
+  const items = parseAll(v.items, parseAttachment);
+  return items && { enabled: v.enabled, maxBytes: v.maxBytes, items };
+}
+
+function parseAttachmentState(v: unknown): AttachmentState | null {
+  if (!isObj(v) || !isId(v.id) || !isId(v.materialId) || !isStr(v.fileName) || !isInt(v.version) || typeof v.deleted !== "boolean") return null;
+  return { id: v.id, materialId: v.materialId, fileName: v.fileName, version: v.version, deleted: v.deleted };
+}
+
+export function parseAttachmentStates(v: unknown): { enabled: boolean; items: AttachmentState[] } | null {
+  if (!isObj(v) || typeof v.enabled !== "boolean") return null;
+  const items = parseAll(v.items, parseAttachmentState);
+  return items && { enabled: v.enabled, items };
 }
 
 function parseRelation(v: unknown): Relation | null {
@@ -550,14 +611,62 @@ export const commitDraft = (
   ctx: MutationContext
 ) => mutate(`/research/document-drafts/${enc(id)}/commit`, "POST", body, parseCommit, ctx);
 
+// ---- #106 자료 첨부(PDF) ----
+
+export const listAttachments = (materialId: string) =>
+  fetchJson(apiUrl(`/research/materials/${enc(materialId)}/attachments`), parseAttachmentList);
+
+// 서버는 전체 5분에서 끊는다. 그 응답(408)을 받을 수 있게 조금 더 기다린다.
+const ATTACHMENT_UPLOAD_TIMEOUT_MS = 330_000;
+// 서버는 전체 10분에서 끊는다.
+const ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 630_000;
+
+/** 파일 바이트를 그대로 보낸다. 이름과 출처는 헤더라 퍼센트 인코딩한다. created가 false면 내용이 같은 기존 첨부다. */
+export const uploadAttachment = (materialId: string, file: Blob, meta: { fileName: string; source: string | null }, ctx: MutationContext) =>
+  fetchJson(
+    apiUrl(`/research/materials/${enc(materialId)}/attachments`),
+    (v) => {
+      const attachment = parseAttachment(v);
+      return attachment && isObj(v) && typeof v.created === "boolean" ? { attachment, created: v.created } : null;
+    },
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/pdf",
+        "X-Attachment-Name": enc(meta.fileName),
+        ...(meta.source ? { "X-Attachment-Source": enc(meta.source) } : {}),
+        "X-CSRF-Token": ctx.csrfToken,
+        "Idempotency-Key": ctx.idempotencyKey,
+      },
+      body: file,
+    },
+    ATTACHMENT_UPLOAD_TIMEOUT_MS
+  );
+
+/** 참조가 가리키는 첨부의 상태. 한 번에 50개까지이며 없는 ID와 남의 ID는 결과에 없다. */
+export const getAttachmentStates = (ids: string[]) =>
+  fetchJson(apiUrl(`/research/attachments?ids=${ids.map(enc).join(",")}`), parseAttachmentStates);
+
+// 어떤 첨부와도 맞지 않는 ID. 계약상 결과에서 빠질 뿐 요청은 성공한다.
+const NO_ATTACHMENT = "00000000-0000-0000-0000-000000000000";
+/** 자료를 고르기 전에 첨부 기능이 켜져 있는지만 묻는다. */
+export const getAttachmentFeature = () => getAttachmentStates([NO_ATTACHMENT]);
+
+export const attachmentFileUrl = (id: string) => apiUrl(`/research/attachments/${enc(id)}/file`);
+export const fetchAttachmentFile = (id: string) => fetchBlob(attachmentFileUrl(id), ATTACHMENT_DOWNLOAD_TIMEOUT_MS);
+
+export const deleteAttachment = (id: string, ctx: MutationContext) =>
+  mutate(`/research/attachments/${enc(id)}`, "DELETE", {}, (v) => (isObj(v) && v.deleted === true ? { id } : null), ctx);
+
 // ---- 관계 ----
 
-// #105 근거 위치 입력. locator와 quote 중 하나 이상(각각 공백뿐 금지).
+// #105 근거 위치 입력. locator, quote, attachment(#106) 중 하나 이상(글은 공백뿐 금지).
 export interface EvidenceInput {
   itemId: string;
   versionId: string;
   locator?: string | null;
   quote?: string | null;
+  attachment?: { id: string; page: number };
 }
 
 // #105 directed는 보내지 않는다(서버가 kind에서 정한다). description(근거 문구)은 필수.
@@ -638,7 +747,22 @@ const VALIDATION_REASONS: Record<string, string> = {
   evidence_limit_exceeded: `근거 위치는 ${LIMITS.evidence}개까지 넣을 수 있습니다.`,
   evidence_endpoint_mismatch: "근거 위치는 이 관계로 연결된 두 항목에서만 고를 수 있습니다.",
   evidence_version_not_found: "근거로 고른 버전을 찾을 수 없습니다. 목록을 새로 불러온 뒤 다시 골라 주세요.",
+  evidence_attachment_mismatch: "근거로 고른 첨부파일을 그 자료에서 찾을 수 없습니다. 다시 골라 주세요.",
+  evidence_attachment_deleted: "근거로 고른 첨부파일이 삭제되었습니다. 다른 파일을 골라 주세요.",
 };
+
+// #106 422 validation_error의 details.field
+const VALIDATION_FIELDS: Record<string, string> = {
+  fileName: "파일 이름을 바꾼 뒤 다시 올려 주세요. .pdf로 끝나고 200자 이하여야 하며, 보이지 않는 문자가 있으면 안 됩니다.",
+  source: "출처는 http:// 또는 https:// 주소나 DOI(10.으로 시작)로 입력해 주세요. 이 서비스의 첨부파일 주소는 쓸 수 없습니다.",
+};
+
+/** #106 공개할 때 쪽 번호로 바꿀 수 없는 첨부 참조. 문서·글의 미리보기와 발행이 같은 값을 준다. 고칠 항목의 링크는 ErrorNotice가 붙인다. */
+function unresolvedReference(type?: FailureItem["type"]): string {
+  if (type === "post") return "글에 공개할 수 없는 첨부파일 주소가 있습니다. 그 주소를 지우고 새 버전을 저장한 뒤 다시 시도해 주세요.";
+  const where = type === "material" ? "자료의 " : type === "document" ? "문서의 " : "";
+  return `${where}제목이나 본문에 공개할 수 없는 모양의 첨부파일 참조가 있습니다. 그 참조를 지우고 ‘첨부파일 쪽 참조 넣기’로 다시 넣어 저장해 주세요.`;
+}
 
 /** 계약의 오류 코드를 사용자 안내 문구로 바꾼다. 알 수 없는 실패는 null(호출 측이 일반 문구 사용). */
 export function researchErrorMessage(failure: FetchFailure): string | null {
@@ -660,11 +784,31 @@ export function researchErrorMessage(failure: FetchFailure): string | null {
     case "idempotency_conflict":
       return "이전 요청과 충돌했습니다. 다시 시도해 주세요.";
     case "validation_error":
-      return own(VALIDATION_REASONS, failure.reason ?? "") ?? "입력값을 확인해 주세요.";
+      if (failure.reason === "attachment_reference_unresolved") return unresolvedReference(failure.item?.type);
+      return own(VALIDATION_REASONS, failure.reason ?? "") ?? own(VALIDATION_FIELDS, failure.field ?? "") ?? "입력값을 확인해 주세요.";
     case "policy_pending":
       return "이용 정책이 확정되기 전이라 아직 사용할 수 없습니다.";
     case "not_ready":
       return "서비스가 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.";
+    // #106 첨부
+    case "payload_too_large":
+      return "파일이 너무 큽니다.";
+    case "unsupported_media_type":
+      return failure.reason === "pdf_incomplete"
+        ? "PDF가 잘렸거나 손상되었습니다. 파일을 다시 받거나 PDF로 다시 저장해 올려 주세요."
+        : "PDF로 읽을 수 없는 파일입니다. PDF로 다시 저장해 올려 주세요.";
+    case "upload_timeout":
+      return "전송이 너무 오래 걸려 끊겼습니다. 다시 시도해 주세요.";
+    case "attachment_capacity_reached":
+      return "서비스의 저장 공간이 가득 차 더 올릴 수 없습니다. 관리자에게 알려 주세요.";
+    case "attachment_limit_exceeded":
+      return "이 자료에는 파일을 더 붙일 수 없습니다. 필요 없는 파일을 지운 뒤 다시 시도해 주세요.";
+    case "attachments_disabled":
+      return "지금은 첨부파일을 사용할 수 없습니다.";
+    case "attachment_busy":
+      return "다른 파일 전송이 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.";
+    case "attachment_store_unavailable":
+      return "파일 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.";
     default:
       return null;
   }

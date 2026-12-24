@@ -6,6 +6,9 @@ This supplements the existing full DB backup and auth-only invariant checks. It 
 
 The existing `infra/hosting/db-backup.sh` already dumps the complete DB with --no-owner/--no-privileges, private atomic archive/checksum publication and collision protection. Do not create a second dump implementation. `app.restore_research` accepts a separately supplied RESTORE_DATABASE_URL, an explicit matching `restore_*` candidate name and --confirm-isolated-candidate; it never defaults to ADMIN_DATABASE_URL or silently initializes/resets a schema. It validates the frozen M2/research structures first, then reapplies only reviewed GRANT/REVOKE statements from immutable migration inputs. Existing app role passwords remain unchanged. It validates effective table/column grants afterward and rejects unexpected privileges. It revokes old browser/OAuth/tool grants, marks interrupted conversations failed and retains private materials, versions, relations, retry records, contexts and conversation originals/cache. Reconcile approval changes made since the dump before real recovery.
 
+**Attachments (#106):** the files are not in the dump, and a restored ledger is older than the bucket. Rehearse without any `ATTACHMENT_*`
+setting, so that no cleanup can reach the live bucket. Follow part D of [ATTACHMENTS.md](../infra/hosting/ATTACHMENTS.md) for a real restore.
+
 ## Observed fixture evidence
 
 - Baseline source: unmodified `be5919120d2762c1c3849b8380da72d95a7b1793`, archived backend-only into /tmp and built with backend/Dockerfile's original runtime target and that exact release SHA. Image `anxious-hosting-m2-baseline-be59191` was started alongside a disposable M3 DB, not by switching any deployed service. Its /readyz and /api/version passed and the populated M3 versions/relations/conversations remained present. This proves the original backend image compatibility; it does not validate an old frontend rollout or real operating rollback.

@@ -9,6 +9,7 @@ case "$revision" in
   0001_auth) job=auth-alembic-0001 ;;
   0012_remove_chatbot) job=research-alembic-0012 ;;
   0013_post_comments) job=research-alembic-0013 ;;
+  0014_material_attachments) job=research-alembic-0014 ;;
   *) exit 1 ;;
 esac
 cat <<YAML
