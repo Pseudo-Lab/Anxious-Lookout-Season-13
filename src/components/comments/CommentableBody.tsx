@@ -3,6 +3,7 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
 import BlockRenderer from "@/components/blocks/BlockRenderer";
 import { quoteOf, slices, type AnchorRange } from "@/lib/comments/anchor";
+import { holdDrag } from "@/lib/comments/drag";
 import { paint } from "@/lib/comments/highlight";
 import { commentsOn, marksFor } from "@/lib/comments/marks";
 import { rangeFromSelection, rangeOf } from "@/lib/comments/selection";
@@ -130,23 +131,13 @@ export default function CommentableBody({
     };
   }, [mode, list, versionId, source, pick, write, start]);
 
-  // 본문에서 드래그하는 동안 옆 댓글이 선택에 끌려 들어오지 않게 한다(globals.css)
   function guard(e: PointerEvent) {
-    // 다른 버튼은 메뉴가 열리면서 뗀 것을 알 수 없다
-    if (e.button !== 0) return;
-    const html = document.documentElement;
-    const done = () => {
-      html.removeAttribute("data-selecting");
-      window.removeEventListener("pointerup", done);
-      window.removeEventListener("pointercancel", done);
-    };
-    html.setAttribute("data-selecting", "");
-    window.addEventListener("pointerup", done);
-    window.addEventListener("pointercancel", done);
+    // 다른 버튼은 메뉴가 열리면서 뗀 것을 알 수 없고, 터치 선택은 손잡이로 한다
+    if (root.current && e.button === 0 && e.pointerType !== "touch") holdDrag(root.current, { x: e.clientX, y: e.clientY });
   }
 
   return (
-    <div className="relative" data-version={versionId} data-beside={beside || undefined} onPointerDown={mode === "beside" ? guard : undefined}>
+    <div className="relative" data-version={versionId} data-beside={beside || undefined} onPointerDown={guard}>
       <div ref={root}>
         <Body content={content} comments={marks} />
       </div>

@@ -1,6 +1,6 @@
 // #137 글 본문 댓글 화면 검증(api-contracts/issue137-post-comments-v1.md). 모의 API(mock-posts.mjs) 뒤의 Next standalone을 실제 브라우저로 본다.
 // 위치 판정·소유권·멱등은 실제 서버 테스트가 맡는다. 여기서는 선택 → 저장 → 표시, 키보드·터치, 공개 화면에 새지 않는 것을 본다.
-import { chromium } from "playwright";
+import { chromium, firefox, webkit } from "playwright";
 
 const ORIGIN = process.env.ORIGIN ?? "http://127.0.0.1:8080";
 const BASE = process.env.BASE_PATH ?? "";
@@ -380,7 +380,8 @@ try {
   const v1 = post.latestVersion;
   await first.getByRole("button", { name: "답글", exact: true }).click();
   await newReply.fill("v1에 쓰던 답글");
-  await leaf(P3.id).selectText();
+  // 답글을 쓰던 입력칸에서 본문으로 초점이 옮겨 가도록 실제로 끈다
+  await drag(P3.id, 0, P3.id, P3.runs[0].text.length);
   await composer.getByLabel("댓글").fill("v1에 쓰던 댓글");
   post = await save([para(run("앞에 넣은 문단.")), P1, P2, { ...P3, runs: [run("완전히 다른 내용.")] }], post);
   // 이 응답으로 화면이 v2를 알게 된다
@@ -632,9 +633,10 @@ try {
     const WIDE = { id: uuid(), type: "table", rows: [{ id: uuid(), header: false, cells: Array.from({ length: 14 }, (_, i) => ({ id: uuid(), align: "left", blocks: [cellPara(`넓은 칸 ${i}`)] })) }] };
     post = await save([A, B, C, WIDE, D]);
     await open2();
+    // D는 두 버전에 모두 있다
     async function open2() {
       await page.goto(U(`/write/${post.id}/`));
-      await leaf(A.id).waitFor();
+      await leaf(D.id).waitFor();
       await main.getByRole("button", { name: /^v1 / }).waitFor();
     }
     const near = (a, b, by = 3) => Math.abs(a - b) <= by;
@@ -653,13 +655,28 @@ try {
     const topOf = (l) => l.evaluate((el) => el.getBoundingClientRect().top);
     // 저장하면 카드가 보이도록 화면이 조금 움직일 수 있어, 앞뒤를 견줄 때는 문서에서의 위치로 본다
     const pageTop = (l) => l.evaluate((el) => el.getBoundingClientRect().top + scrollY);
-    /** 문단마다 줄이 나뉜 자리와 화면 위치. 줄바꿈이 하나라도 바뀌면 달라진다 */
-    const layout = () => body.evaluate((el) => JSON.stringify([...el.querySelectorAll("[data-leaf]")].map((l) => {
-      const r = document.createRange();
-      r.selectNodeContents(l);
-      const b = l.getBoundingClientRect();
-      return [Math.round(b.left), Math.round(b.top + scrollY), Math.round(b.width), Math.round(b.height), new Set([...r.getClientRects()].map((x) => Math.round(x.bottom / 6))).size];
-    })));
+    /** 문단마다 줄이 시작하는 글자와 그 글자의 문서 좌표. 버튼은 글자가 없어 들어가지 않는다 */
+    const layout = () => body.evaluate((el) => [...el.querySelectorAll("[data-leaf]")].flatMap((l) => {
+      const lines = [];
+      const walk = document.createTreeWalker(l, NodeFilter.SHOW_TEXT);
+      let index = 0;
+      let bottom = -Infinity;
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        for (let i = 0; i < n.length; i++, index++) {
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + 1);
+          const b = r.getBoundingClientRect();
+          // 글꼴이 다른 글자(코드)는 같은 줄에서도 위쪽이 조금 다르다
+          if (b.width === 0 || b.top + b.height / 2 < bottom) continue;
+          bottom = b.bottom;
+          lines.push([index, b.left, b.top + scrollY]);
+        }
+      }
+      return lines;
+    }));
+    const still = (a, b) => a.length === b.length && a.every(([i, x, y], k) => i === b[k][0] && near(x, b[k][1], 1) && near(y, b[k][2], 1));
+    const shifted = (a, b) => JSON.stringify(a.map((l, k) => [l, b[k]]).filter(([l, m]) => !m || !still([l], [m])).slice(0, 5));
     const selected = () => page.evaluate(() => getSelection().toString());
     const painted = () => page.evaluate(() => [...(CSS.highlights.get("comment-target") ?? [])].map((r) => r.toString()).join("|"));
     const clear = async () => {
@@ -679,7 +696,7 @@ try {
     await page.keyboard.press("Shift+ArrowRight");
     await page.waitForTimeout(400);
     check("M1. the selection can still be extended, the box stays", (await selected()).length === was + 1 && (await composer.isVisible()));
-    check("M1. selecting does not move the text", (await layout()) === before);
+    check("M1. selecting does not move the text", still(before, await layout()), shifted(before, await layout()));
     const copied = await selected();
     await page.keyboard.press("Control+c");
     await page.keyboard.press("Control+Alt+m");
@@ -718,13 +735,13 @@ try {
     await drag(C.id, 0, C.id, 30);
     await page.waitForTimeout(400);
     check("M3. selecting elsewhere keeps the input, its place and its target", (await composer.getByLabel("댓글").inputValue()) === "쓰던 글" && near(await pageTop(composer), place) && (await painted()) === target);
-    check("M3. writing does not move the text", (await layout()) === before);
+    check("M3. writing does not move the text", still(before, await layout()), shifted(before, await layout()));
     await composer.getByRole("button", { name: "댓글 달기" }).click();
     await card("쓰던 글").waitFor();
     const m1 = (await listed(post.id)).find((c) => c.body === "쓰던 글");
     const cardAt = (c, root = panel) => root.locator(`#comment-${c.id}`);
     check("M3. saved where it was written", near(await pageTop(cardAt(m1)), place), `${await pageTop(cardAt(m1))} / ${place}`);
-    check("M3. the first comment does not move the text or its line breaks", (await layout()) === before, `${before} / ${await layout()}`);
+    check("M3. the first comment does not move the text or its line breaks", still(before, await layout()), shifted(before, await layout()));
     check("M3. nothing stays painted by the box", (await painted()) === "" && (await composer.count()) === 0);
 
     // M4. 여러 댓글: 자기 줄 옆, 겹치지 않음, 누른 것이 제자리
@@ -746,6 +763,11 @@ try {
       check(`M4. the clicked comment goes to its own line (${c.body})`, (await until(async () => near(await topOf(cardAt(c)), await lineOf(id, end)))) && (await apart()), `${await topOf(cardAt(c))} / ${await lineOf(id, end)}`);
     }
     check("M4. reading order follows the text", JSON.stringify(await panel.locator(".comment-card").evaluateAll((els) => els.map((e) => e.id.slice(8)))) === JSON.stringify([m1, c7, c3, c4, c6, c5].map((c) => c.id)));
+    await cardAt(c6).locator("p", { hasText: c6.body }).click();
+    check("M4. clicking a comment on a hidden table cell brings its text into view", await until(() => body.locator(`mark[data-comments~="${c6.id}"]`).evaluate((el) => {
+      const [m, box] = [el.getBoundingClientRect(), el.closest(".table-scroll").getBoundingClientRect()];
+      return m.left >= box.left - 1 && m.right <= box.right + 1 && m.top >= 0 && m.bottom <= innerHeight;
+    })));
     check("M4. a comment in a wide table does not widen the page", await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
 
     // M5. 강조: 범위 전체, 대비, 옮겨 가기, 풀기
@@ -862,6 +884,73 @@ try {
     await cardAt(many[3], oldPanel).waitFor();
     await crowded(oldPanel, old);
 
+    // M9c. 댓글이 있는 쪽으로 끌어도 그 줄의 끝까지만 골라진다. 가장 자주 할 동작이라 세 엔진에서 본다
+    const sideDrag = async (p, engine) => {
+      const text = p.locator(".post-body").first().locator(`[data-leaf="${C.id}"]`);
+      const own = p.getByRole("region", { name: "새 댓글" });
+      await p.locator(`#comment-${c3.id}`).waitFor();
+      for (const [where, goal] of [["over a card", "card"], ["to the window edge", "edge"]]) {
+        await text.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        // 이 문단의 13번째 글자(댓글이 달린 글자 뒤)와 그 줄의 끝
+        const line = await text.evaluate((el) => {
+          const chars = [];
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) for (let i = 0; i < n.length; i++) {
+            const r = document.createRange();
+            r.setStart(n, i);
+            r.setEnd(n, i + 1);
+            chars.push([n.data[i], r.getBoundingClientRect()]);
+          }
+          const [, from] = chars[13];
+          return { x: from.left + 1, y: from.top + from.height / 2, top: from.top, text: chars.slice(13).filter(([, r]) => Math.abs(r.top - from.top) < 4).map(([c]) => c).join("") };
+        });
+        const box = await p.locator(`#comment-${c3.id}`).boundingBox();
+        const x = goal === "card" ? box.x + box.width / 2 : p.viewportSize().width - 6;
+        await p.mouse.move(line.x, line.y);
+        await p.mouse.down();
+        await p.mouse.move(x, line.y, { steps: 12 });
+        await p.mouse.up();
+        await appears(own);
+        const got = await p.evaluate(() => getSelection().toString());
+        check(`M9c. dragging ${where} selects to the end of the line (${engine})`, got.trim() === line.text.trim(), JSON.stringify([got.slice(0, 80), got.length, line.text]));
+        check(`M9c. the box is at that line (${engine}, ${where})`, await until(async () => near(await topOf(own), await text.evaluate((el, end) => {
+          const r = document.createRange();
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let left = end;
+          for (let n = walk.nextNode(); n; left -= n.length, n = walk.nextNode()) if (left < n.length) {
+            r.setStart(n, left);
+            r.setEnd(n, left + 1);
+            return r.getBoundingClientRect().top;
+          }
+        }, 13))), `${await topOf(own).catch(() => "no box")} / ${line.top}`);
+        if (goal === "edge") {
+          await own.getByLabel("댓글").fill(`옆으로 끈 댓글 ${engine}`);
+          await own.getByRole("button", { name: "댓글 달기" }).click();
+          await p.locator(".comment-card", { hasText: `옆으로 끈 댓글 ${engine}` }).waitFor();
+          const saved = (await listed(post.id)).find((c) => c.body === `옆으로 끈 댓글 ${engine}`);
+          check(`M9c. the saved quote is that line (${engine})`, saved.anchor.quote.trim() === line.text.trim(), JSON.stringify(saved.anchor.quote.slice(0, 80)));
+          await api.send("DELETE", `/research/posts/${post.id}/comments/${saved.id}`, { expectedVersion: saved.version });
+        } else {
+          await p.locator("main h1").click();
+          await gone(own);
+        }
+      }
+    };
+    await open2();
+    await sideDrag(page, "chromium");
+    for (const [engine, type] of [["firefox", firefox], ["webkit", webkit]]) {
+      const another = await type.launch();
+      try {
+        const p = await (await another.newContext({ viewport: { width: 1280, height: 900 }, storageState: await context.storageState() })).newPage();
+        await p.goto(U(`/write/${post.id}/`));
+        await sideDrag(p, engine);
+      } catch (e) {
+        check(`M9c. finished (${engine})`, false, e.stack ?? String(e));
+      } finally {
+        await another.close();
+      }
+    }
+
     // M10. 이전 버전: 댓글이 없어도 고르는 대로 옆에서 쓰고, 본문이 움직이지 않는다
     const first = post;
     post = await save([D], post);
@@ -872,10 +961,10 @@ try {
     const oldBody = async () => JSON.stringify([await pageTop(old), (await old.boundingBox()).width, (await old.boundingBox()).height]);
     await leaf(A.id, old).selectText();
     await appears(composer);
-    const still = await oldBody();
+    const oldAt = await oldBody();
     const oldTop = await pageTop(composer);
     const onFirst = await write(post.id, "v1에 새로", oldPanel);
-    check("M10. old version: written beside its text, on that version", onFirst.anchor.versionId === first.latestVersion.id && near(await pageTop(cardAt(onFirst, oldPanel)), oldTop) && (await oldBody()) === still, `${await pageTop(cardAt(onFirst, oldPanel))} / ${oldTop}`);
+    check("M10. old version: written beside its text, on that version", onFirst.anchor.versionId === first.latestVersion.id && near(await pageTop(cardAt(onFirst, oldPanel)), oldTop) && (await oldBody()) === oldAt, `${await pageTop(cardAt(onFirst, oldPanel))} / ${oldTop}`);
     if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/comments-margin.png`, fullPage: true }).catch(() => {});
   }
 

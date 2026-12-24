@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { byEnd, type AnchorRange } from "@/lib/comments/anchor";
 import { cardsFor, type Card } from "@/lib/comments/draft";
 import { commentsOn } from "@/lib/comments/marks";
+import { reveal } from "@/lib/comments/reveal";
 import { rangeOf } from "@/lib/comments/selection";
 import type { PostComment } from "@/lib/comments/types";
 import CommentCard from "./CommentCard";
@@ -64,13 +65,11 @@ export default function CommentPanel({
   const own = commentsOn(items, versionId);
   const leaves = useLeaves(content);
 
-  function activate(c: PostComment, reveal: boolean) {
+  function activate(c: PostComment, show: boolean) {
     onActivate(c);
-    const body = reveal && c.anchor.versionId === versionId && bodyOf(versionId);
-    const rects = body ? [...(rangeOf(body, leaves, c.anchor)?.getClientRects() ?? [])] : [];
-    // 80: 화면 위에 붙은 상단 바에 가려진 줄은 보이지 않는 것으로 친다
-    const visible = rects.some((r) => r.bottom > 80 && r.top < window.innerHeight);
-    if (rects.length > 0 && !visible) window.scrollBy({ top: rects[0].top - window.innerHeight / 3 });
+    const body = show && c.anchor.versionId === versionId && bodyOf(versionId);
+    const range = body && rangeOf(body, leaves, c.anchor);
+    if (range) reveal(range);
   }
   const row = ({ comment: c, deleted }: Card, isStray: boolean): { key: string; at: AnchorRange | null; node: ReactNode } => ({
     key: c.id,
@@ -85,7 +84,7 @@ export default function CommentPanel({
         readOnly={readOnly || deleted}
         showVersion={isStray}
         beside={beside}
-        onActivate={deleted ? undefined : (reveal) => activate(c, reveal)}
+        onActivate={deleted ? undefined : (show) => activate(c, show)}
         onLocate={deleted ? undefined : onLocate(c)}
         onSaved={onSaved}
       />

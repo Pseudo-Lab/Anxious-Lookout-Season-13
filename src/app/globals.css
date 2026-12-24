@@ -598,7 +598,12 @@ a .comment-mark {
 [data-beside] :is(pre, .table-scroll) {
   position: relative;
 }
-/* 본문에서 드래그하는 동안 옆 댓글은 선택에 들어오지 않는다 */
+/* 본문에서 드래그하는 동안 옆자리(간격 2rem + 폭 20rem)도 본문의 것이다. 옆으로 벗어나도 그 줄의 끝까지만 골라진다.
+   여백과 같은 만큼 바깥으로 늘리므로 글자의 폭과 줄바꿈은 그대로다. */
+[data-selecting] [data-beside] {
+  margin-right: -22rem;
+  padding-right: 22rem;
+}
 [data-selecting] .comment-margin {
   pointer-events: none;
   user-select: none;
