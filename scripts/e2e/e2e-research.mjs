@@ -275,7 +275,8 @@ check("R5. incoming relation on material A reads inverse", await appears(main.ge
   await box.fill("다수 후보");
   const listbox = main.getByRole("listbox", { name: "자료 후보" });
   await listbox.getByRole("option", { name: "다수 후보 30" }).waitFor();
-  check("J2. first page holds 30 candidates", (await listbox.getByRole("option").count()) === 30);
+  const firstPage = await listbox.getByRole("option").allInnerTexts();
+  check("J2. first page holds 30 candidates", firstPage.length === 30, `${firstPage.length}: ${firstPage.join(", ")}`);
   for (let i = 0; i < 30; i++) await box.press("ArrowDown");
   await listbox.getByRole("option", { name: "다수 후보 31" }).waitFor({ timeout: 8000 });
   const activeId = await box.getAttribute("aria-activedescendant");
@@ -1126,6 +1127,33 @@ let docEUrl;
   await main.getByRole("button", { name: "내용 수정" }).waitFor();
   const v4 = await api.get(`/research/documents/${id}`);
   check("W2. restore: saved as a new version", v4.content === "원래 본문\n" && v4.latestVersion.number === v2.latestVersion.number + 1);
+
+  // #141 고쳤다가 되돌린 초안, 바꾸지 않은 자료: 새 버전 없이 안내만 보이고 편집기는 열려 있다
+  const note = main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다.");
+  const save = main.getByRole("button", { name: "새 버전으로 저장" });
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await main.getByLabel("본문").fill("잠깐 고침");
+  await main.getByText("초안 자동 저장됨").waitFor();
+  await main.getByLabel("본문").fill("원래 본문\n");
+  await save.click();
+  check("W2. undone edit: the known note, the editor stays open", (await appears(note)) && (await save.click({ trial: true, timeout: 8000 }).then(() => true, () => false)));
+  const same = await api.get(`/research/documents/${id}`);
+  check("W2. undone edit: no new version, no draft", same.version === v4.version && same.latestVersion.id === v4.latestVersion.id && (await draftOf()) === null, String(same.version));
+  await main.getByLabel("본문").fill("다시 고침");
+  await save.click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor();
+  check("W2. a real change after that makes one version", (await api.get(`/research/documents/${id}`)).latestVersion.number === v4.latestVersion.number + 1);
+
+  const mat = (await api.send("POST", "/research/materials", { title: "초가 있는 자료", sourceUrl: "https://example.com/sec", collectedAt: "2026-12-24T01:02:03.456Z", contentKind: "excerpt", content: "자료 내용" })).body;
+  await page.goto(U(`/research/material/${mat.id}/`));
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await save.click();
+  const matNow = () => api.get(`/research/materials/${mat.id}`);
+  check("W2. untouched material: the known note, no new version", (await appears(note)) && (await matNow()).version === mat.version && (await matNow()).collectedAt === mat.collectedAt);
+  await main.getByLabel("제목", { exact: true }).fill("제목만 고친 자료");
+  await save.click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor();
+  check("W2. a new material title alone makes a version, the note is gone", (await matNow()).latestVersion.number === 2 && (await note.count()) === 0);
   await page.context().close();
 }
 

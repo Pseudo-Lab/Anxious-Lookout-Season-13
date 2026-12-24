@@ -6,6 +6,7 @@ import { commitDraft, discardDraft, getDocument, getDraft, researchErrorMessage,
 import { useMutation } from "@/lib/research/hooks";
 import { formatDateTime } from "@/lib/research/format";
 import { LIMITS, type Draft, type ResearchDocument } from "@/lib/research/types";
+import { isUnchanged, UNCHANGED_NOTE } from "@/lib/research/unchanged";
 import { useDraftEditor } from "@/lib/research/useDraftEditor";
 import type { DraftLike, SaveStatus } from "@/lib/research/useServerDraft";
 import ErrorNotice from "@/components/research/ErrorNotice";
@@ -143,6 +144,21 @@ export default function DocumentEditor({
     }
   }
 
+  /** 저장 응답 처리. 새 버전이 없으면 초안이 없을 때와 같이 편집기를 연 채 알린다. */
+  function settle(saved: ResearchDocument): boolean {
+    if (!isUnchanged(doc, saved)) {
+      onCommitted(saved);
+      return true;
+    }
+    editor.restart({ title: saved.title, content: saved.content });
+    setSummary(saved.summary ?? "");
+    setSummaryTouched(false);
+    setStartBase({ version: saved.version, id: saved.latestVersion.id });
+    setComparing(false);
+    setNote(UNCHANGED_NOTE);
+    return false;
+  }
+
   // 반환값: 편집기를 닫는 단계까지 갔는지
   async function commit(): Promise<boolean> {
     setFailure(null);
@@ -177,15 +193,12 @@ export default function DocumentEditor({
         const res = await run(`document:summary:${doc.id}:${doc.version}:${JSON.stringify(input)}`, (ctx) =>
           updateDocument(doc.id, input, doc.version, ctx)
         );
-        if (res.ok) {
-          onCommitted(res.data);
-          return true;
-        }
+        if (res.ok) return settle(res.data);
         setFailure(res.failure);
         if (res.failure.kind === "http" && res.failure.code === "conflict") await onReloadDocument?.();
         return false;
       }
-      setNote("바뀐 내용이 없어 새 버전을 만들지 않았습니다.");
+      setNote(UNCHANGED_NOTE);
       return false;
     }
     if (baseChanged && !comparing) {
@@ -202,10 +215,7 @@ export default function DocumentEditor({
         }
       : { expectedDraftRevision: d.revision, ...summaryPart };
     const res = await run(`draft:commit:${d.id}:${JSON.stringify(body)}`, (ctx) => commitDraft(d.id, body, ctx));
-    if (res.ok) {
-      onCommitted(res.data.document);
-      return true;
-    }
+    if (res.ok) return settle(res.data.document);
     // 앞선 저장 요청이 실제로는 반영됐는데 응답만 잃은 경우(재로그인 뒤 등): 초안이 저장 완료로 닫혀 있으면 그 문서로 간다.
     if (isReason(res.failure, "draft_closed")) {
       const closed = await getDraft(d.id);

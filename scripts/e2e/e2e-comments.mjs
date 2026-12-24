@@ -633,6 +633,45 @@ try {
   await leaf(P1.id).selectText();
   await page.waitForTimeout(400);
   check("C14. deleted post: comments readable, nothing to write with", (await pick.count()) === 0 && (await panel.getByRole("button", { name: /^(답글|해결|수정|삭제)$/ }).count()) === 0);
+
+  // C15. #141 고쳤다가 되돌린 초안을 저장: 버전도 댓글도 그대로, 초안은 남지 않는다. 제목만 바꾸면 새 버전이다
+  {
+    const note = main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다.");
+    const saveButton = main.getByRole("button", { name: "새 버전으로 저장" });
+    const now = () => api.get(`/research/posts/${post.id}`);
+    const draftNow = async () => (await api.get(`/research/posts/${post.id}/draft`)).draft;
+    const title = main.getByLabel("제목", { exact: true });
+    post = await save([P3, P1, P2]);
+    await open();
+    await leaf(P1.id).selectText();
+    await pick.click();
+    await write(post.id, "남아 있을 댓글");
+    const before = await now();
+    await main.getByRole("button", { name: "내용 수정" }).click();
+    const editable = main.locator(".pb-editor");
+    await editable.locator("p").first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("Z");
+    check("C15. setup: the edit is kept as a draft", await until(async () => JSON.stringify((await draftNow())?.content ?? "").includes("Z")));
+    await page.keyboard.press("Backspace");
+    await saveButton.click();
+    check("C15. post: undone edit saved: the known note, the editor stays open", (await appears(note)) && (await until(() => saveButton.isEnabled())) && (await title.inputValue()) === before.latestVersion.title);
+    const after = await now();
+    check("C15. post: no new version, no draft left", after.latestVersion.id === before.latestVersion.id && after.version === before.version && (await draftNow()) === null, JSON.stringify([before.version, after.version]));
+    // 닫힌 초안에 이어 쓰지 않고 새 초안으로 저장된다
+    await title.fill("제목만 고침");
+    check("C15. post: typing again starts a new draft", await until(async () => (await draftNow())?.title === "제목만 고침"));
+    await title.fill(before.latestVersion.title);
+    await saveButton.click();
+    await until(async () => (await draftNow()) === null);
+    await main.getByRole("button", { name: /^편집 닫기/ }).click();
+    check("C15. post: closed without a draft, comments still on the version", (await appears(main.getByRole("button", { name: "내용 수정" }))) && (await appears(card("남아 있을 댓글"))) && (await now()).version === before.version);
+    await main.getByRole("button", { name: "내용 수정" }).click();
+    await title.fill("제목만 고침");
+    await saveButton.click();
+    await main.getByRole("button", { name: "내용 수정" }).waitFor();
+    check("C15. post: a new title alone makes a version", (await now()).latestVersion.number === before.latestVersion.number + 1);
+  }
 } catch (e) {
   check("scenario finished", false, e.stack ?? String(e));
   if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/comments-failure.png`, fullPage: true }).catch(() => {});

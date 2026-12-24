@@ -62,8 +62,8 @@ def install_runner(engine, logins, extra=None):
     return login
 
 
-def png():
-    stream = io.BytesIO(); Image.new('RGB', (8, 8), 'green').save(stream, format='PNG')
+def png(color='green'):
+    stream = io.BytesIO(); Image.new('RGB', (8, 8), color).save(stream, format='PNG')
     return stream.getvalue()
 
 
@@ -86,7 +86,7 @@ def seed(engine):
                         "VALUES(:owner,:item,1,:version,'Proposal','Proposed body')"), {'owner': owner, 'item': item, 'version': version})
         store = Store(db, owner)
         kept = upload(store, png(), 'image/png', '')        # referenced by a post version
-        proposed = upload(store, png(), 'image/png', '')    # referenced only by a proposal
+        proposed = upload(store, png('blue'), 'image/png', '')    # referenced only by a proposal
         body = dict(title='Post', content=convert('![kept](' + kept['url'] + ')', 'fixture')[0], description='', slug='',
                     tags=[], coverImageId=None, documentIds=[])
         post = commit_draft(store, create_draft(store, CreateDraft(**body))['id'], DraftCommit(expectedDraftRevision=1))['post']

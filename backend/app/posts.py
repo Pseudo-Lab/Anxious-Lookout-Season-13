@@ -218,7 +218,19 @@ def change_draft(store, identity, body, discard=False):
     return draft_value(row)
 
 
+def same_content(stored, value):
+    """Whether a save would repeat the latest version (#141): everything the user saves, nothing the server derives.
+
+    Not compared: node ids, conversionWarnings, materialSources, the fixed slug and the projections."""
+    from .post_blocks import without_ids
+    keys = ('title', 'description', 'tags', 'coverImageId', 'documentIds')
+    return (all(key in stored and stored[key] == value[key] for key in keys)
+            and stored.get('materialIds', []) == value['materialIds']
+            and without_ids(stored['content']) == without_ids(value['content']))
+
+
 def save_version(store, value, post=None):
+    """Return (post, created). Content equal to the latest version changes nothing, after every check of a save."""
     value = stored_payload(value)
     choose_slug(value, post)
     image_ids = validate_content(store, value, commit=True)
@@ -235,13 +247,14 @@ def save_version(store, value, post=None):
         store.db.add(post); store.db.flush()
     else:
         if post.slug != value['slug']: fail('validation_error', 'A saved post slug cannot change', 422)
+        if same_content(head(store, post).payload, value): return post, False
         post.version += 1
         post.content_number += 1
         post.updated_at = now
     snapshot = PostVersion(post_id=post.id, number=post.content_number, payload=value, image_ids=image_ids,
                            created_at=now, updated_at=now, **store.author.columns())
     store.db.add(snapshot); store.db.flush()
-    return post
+    return post, True
 
 
 def commit_draft(store, identity, body):
@@ -259,11 +272,11 @@ def commit_draft(store, identity, body):
             conflict('base_changed')
     elif body.expectedVersion is not None or body.resolvedBaseVersionId is not None:
         fail('validation_error', 'New post has no base', 422)
-    post = save_version(store, row.payload, post)
+    post, created = save_version(store, row.payload, post)
     if row.post_id is None:
         row.post_id, row.base_post_version, row.base_version_id = post.id, post.version, head(store, post).id
     finish_draft(row, 'committed'); store.db.flush()
-    return {'draft': draft_value(row), 'post': post_value(store, post)}
+    return {'draft': draft_value(row), 'post': post_value(store, post), 'versionCreated': created}
 
 
 def archive(store, identity, body):

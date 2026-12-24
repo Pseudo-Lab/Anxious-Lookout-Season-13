@@ -49,6 +49,10 @@ Post saves take `contentInput` in one of three formats; existing posts also need
 postId and expectedVersion. Saves append versions and leave human drafts and
 public snapshots unchanged. Use the schema for other fields.
 
+A save whose content equals the latest version adds nothing: `versionCreated` is
+false and version, latestVersion and comments stay as they were (block ids are not
+compared). Report it as no change; do not retry it.
+
 ## Post blocks
 
 Posts are stored as a block document (`post-blocks` v1). Read it at
@@ -79,7 +83,7 @@ research_post_save's argumentsSchema in the schema above.
 - Block errors return `error.details.path`, one JSON Pointer into your
   arguments, e.g. `/contentInput/document/blocks/3/runs/0/marks/1` or, for a
   patch, the operation that caused it: `/contentInput/operations/2/block/...`.
-- Saves return `formatChanges` (base head → new version; null for a new post).
+- Saves return `formatChanges` (base head → new version; null for a new post, [] when no version was added).
 - Size: a document is at most 1 MiB of compact UTF-8 JSON and 200,000 text
   characters. pat-client.py sends at most 1,000,000 bytes of arguments (larger
   input is not sent) and reads at most 8,000,000 bytes of response (a larger

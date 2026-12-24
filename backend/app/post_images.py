@@ -129,13 +129,28 @@ def normalize(data, mime):
             fail('validation_error', 'Invalid or oversized image', 422)
 
 
+def same_image(store, digest, mime):
+    """The owner's stored image with these normalized bytes, if its file is still intact (#141)."""
+    rows = store.db.scalars(select(PostImage).where(PostImage.owner_id == store.owner, PostImage.sha256 == digest,
+        PostImage.mime_type == mime, PostImage.deleted.is_(False)).order_by(PostImage.created_at, PostImage.id)).all()
+    for row in rows:
+        try: read_bytes(row)
+        except ResearchError: continue
+        return row
+    return None
+
+
 def upload(store, data, mime, prefix):
     posts.ready(store); store.graph_lock()
     data, width, height = normalize(data, mime)
+    digest = hashlib.sha256(data).hexdigest()
+    # Under the owner lock, before the quota: concurrent uploads share one image and reuse costs nothing.
+    existing = same_image(store, digest, mime)
+    if existing is not None: return value(existing, prefix)
     used = store.db.scalar(select(func.coalesce(func.sum(PostImage.size), 0)).where(PostImage.owner_id == store.owner, PostImage.purged.is_(False)))
     if used + len(data) > QUOTA: fail('storage_quota_exceeded', 'Image storage quota exceeded', 413)
     row = PostImage(id=uuid.uuid4(), owner_id=store.owner, mime_type=mime, size=len(data), width=width, height=height,
-                    sha256=hashlib.sha256(data).hexdigest())
+                    sha256=digest)
     directory = root()
     temporary = None
     try:

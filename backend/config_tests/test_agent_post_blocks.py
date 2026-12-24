@@ -110,7 +110,7 @@ def harness(monkeypatch, base=None):
     monkeypatch.setattr(posts, 'head', lambda store, row: SimpleNamespace(payload={'content': base}))
     def save_version(store, payload, row):
         writes.append(payload)
-        return row or SimpleNamespace(id=uuid4(), version=1)
+        return row or SimpleNamespace(id=uuid4(), version=1), True
     monkeypatch.setattr(posts, 'save_version', save_version)
     version = {'id': uid(), 'number': 2, 'title': 'Article'}
     monkeypatch.setattr(posts, 'post_value', lambda store, row: {'id': str(row.id), 'version': 2, 'latestVersion': version})

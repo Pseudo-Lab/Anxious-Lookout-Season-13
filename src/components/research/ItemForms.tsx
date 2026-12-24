@@ -208,6 +208,7 @@ export function MaterialForm({
   submitLabel,
   busy,
   failure,
+  note,
   onSubmit,
   onCancel,
 }: {
@@ -215,6 +216,7 @@ export function MaterialForm({
   submitLabel: string;
   busy: boolean;
   failure: FetchFailure | null;
+  note?: string | null;
   onSubmit: (input: MaterialInput) => void;
   onCancel?: () => void;
 }) {
@@ -270,7 +272,7 @@ export function MaterialForm({
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const collected = fromLocalInput(collectedAt);
+    const collected = fromLocalInput(collectedAt, initial?.collectedAt);
     if (!isHttpUrl(sourceUrl.trim())) return setLocalError("출처 URL은 http:// 또는 https:// 주소여야 합니다.");
     if (!collected) return setLocalError("수집 시각을 입력해 주세요.");
     const sum = readSummary(summary);
@@ -353,6 +355,7 @@ export function MaterialForm({
       </Field>
       {localError && <p role="alert" className="text-sm text-red-700">{localError}</p>}
       {failure && <ErrorNotice failure={failure} prefix="저장하지 못했습니다." />}
+      {note && <p role="alert" className="text-sm text-amber-800">{note}</p>}
       <FormActions busy={busy} submitLabel={submitLabel} onCancel={onCancel} />
     </form>
   );

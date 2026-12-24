@@ -19,8 +19,10 @@ export function toLocalInput(iso: string): string {
   return local.toISOString().slice(0, 16);
 }
 
-export function fromLocalInput(value: string): string | null {
+/** saved: 저장된 시각. 입력 칸은 분까지만 담으므로, 칸을 바꾸지 않았으면 초까지 저장된 그대로 돌려준다(#141). */
+export function fromLocalInput(value: string, saved?: string): string | null {
   if (!value) return null;
+  if (saved && value === toLocalInput(saved)) return saved;
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }

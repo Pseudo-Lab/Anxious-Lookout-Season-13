@@ -9,6 +9,7 @@ import { researchTabPath } from "@/lib/routes";
 import type { FetchFailure } from "@/lib/api/client";
 import { getMaterial, updateMaterial, type MaterialInput } from "@/lib/research/api";
 import { useLoad, useMutation } from "@/lib/research/hooks";
+import { isUnchanged, UNCHANGED_NOTE } from "@/lib/research/unchanged";
 import { CONTENT_KIND_LABELS } from "@/lib/research/types";
 import { formatDateTime } from "@/lib/research/format";
 import AuthGate from "@/components/research/AuthGate";
@@ -26,6 +27,7 @@ function MaterialDetail({ id }: { id: string }) {
   const { run, busy } = useMutation();
   const [editing, setEditing] = useState(false);
   const [failure, setFailure] = useState<FetchFailure | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   // #119 A3: 탭 제목은 자료 제목(목록·문서·글 화면과 구분되게 "· 자료")
   useDocumentTitle(result?.ok ? `${result.data.title || "(제목 없음)"} · 자료` : null);
 
@@ -38,11 +40,12 @@ function MaterialDetail({ id }: { id: string }) {
     const res = await run(`material:update:${m.id}:${m.version}:${JSON.stringify(input)}`, (ctx) =>
       updateMaterial(m.id, input, m.version, ctx)
     );
-    if (res.ok) {
-      setResult(res);
-      setEditing(false);
-      setFailure(null);
-    } else setFailure(res.failure);
+    const unchanged = res.ok && isUnchanged(m, res.data);
+    setNote(unchanged ? UNCHANGED_NOTE : null);
+    setFailure(res.ok ? null : res.failure);
+    if (!res.ok || unchanged) return;
+    setResult(res);
+    setEditing(false);
   }
 
   const conflict = failure?.kind === "http" && failure.code === "conflict";
@@ -86,10 +89,12 @@ function MaterialDetail({ id }: { id: string }) {
             submitLabel="새 버전으로 저장"
             busy={busy}
             failure={failure}
+            note={note}
             onSubmit={(i) => void save(i)}
             onCancel={() => {
               setEditing(false);
               setFailure(null);
+              setNote(null);
             }}
           />
           {conflict && (

@@ -463,7 +463,8 @@ def test_the_quote_at_another_place_is_not_same(client, admin):
     comment(client, auth, post, '1000만원')
     target = post['latestVersion']['content']['blocks'][0]['id']
     later = '서울 예산 3000만원, 부산 예산 1000만원'
-    for content, state in ((document(paragraph(later, target)), 'changed'), (later, 'missing')):
+    # New ids alone are the same content (#141), so the second save also adds a paragraph.
+    for content, state in ((document(paragraph(later, target)), 'changed'), (later + '\n\n새 문단', 'missing')):
         latest = current(client, post)
         commit(client, auth, make_draft(client, auth, latest, content=content), expectedVersion=latest['version'])
         assert client.get(path(post)).json()['items'][0]['position']['state'] == state

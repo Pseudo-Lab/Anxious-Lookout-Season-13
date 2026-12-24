@@ -57,7 +57,8 @@ def save_post(store, body):
     document, warnings = candidate(store, body, base)
     payload = {key: getattr(body, key) for key in posts.PostMetadata.model_fields}
     payload.update(content=document, conversionWarnings=warnings)
-    post = posts.save_version(store, payload, post)
+    post, created = posts.save_version(store, payload, post)
     result = saved(posts.post_value(store, post), 'post')
-    result['formatChanges'] = format_changes(base, document) if base is not None else None
+    result['versionCreated'] = created
+    result['formatChanges'] = None if base is None else format_changes(base, document) if created else []
     return result

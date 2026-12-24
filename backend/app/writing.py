@@ -148,12 +148,13 @@ def commit_draft(store, identity, body):
     else:
         if body.expectedVersion is not None or body.resolvedBaseVersionId is not None:
             fail('validation_error', 'New drafts have no document base', 422)
-        result = store.create_item('document', content)
+        result = {**store.create_item('document', content), 'versionCreated': True}
         row.document_id = parse_id(result['id'])
         row.base_document_version = result['version']
         row.base_version_id = parse_id(result['latestVersion']['id'])
+    created = result.pop('versionCreated')
     finish_draft(row, 'committed'); store.db.flush()
-    return {'draft': draft_value(row), 'document': result}
+    return {'draft': draft_value(row), 'document': result, 'versionCreated': created}
 
 
 def listing(store, model, query, serialize, limit, cursor):

@@ -10,6 +10,7 @@ import { EMPTY_TEXT, sameText, textOf, usePostDraft } from "@/lib/posts/usePostD
 import { useMutation } from "@/lib/research/hooks";
 import { formatDateTime } from "@/lib/research/format";
 import { LIMITS } from "@/lib/research/types";
+import { isUnchanged, UNCHANGED_NOTE } from "@/lib/research/unchanged";
 import { StatusLine, isReason } from "@/components/research/DocumentEditor";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import { hasVisibleContent } from "@/lib/blocks/projection";
@@ -92,7 +93,8 @@ export default function PostEditor({
   // 이미지 업로드 중에는 저장·닫기·버리기를 잠근다(완료 결과가 닫힌 편집기나 저장된 버전 밖에 남지 않게).
   const [uploading, setUploading] = useState(false);
   // 본문 문제가 있는 동안 새 버전 저장·닫기를 막는다(리뷰 M1).
-  const buffer = bufferTarget(editor.draft?.id ?? resumeDraft?.id, post?.id);
+  // 이어 쓰던 초안이 닫혔으면(#141) 다시 열 때 찾는 대상과 같게 지금 초안만 본다(처음에는 resumeDraft).
+  const buffer = bufferTarget(editor.draft?.id, post?.id);
   const [bodyProblemState, setBodyProblemState] = useState<BodyProblem | null>(null);
   const bodyProblem = bodyProblemState?.error ?? null;
   // #36: 서버가 이 화면보다 새 문서 계약을 요구해 저장을 거절했다. 저장·닫기를 막고 새로고침을 안내한다(입력은 화면과 버퍼에 남는다).
@@ -292,7 +294,7 @@ export default function PostEditor({
     }
     const d = flushed.draft;
     if (!d) {
-      setNote("바뀐 내용이 없어 새 버전을 만들지 않았습니다.");
+      setNote(UNCHANGED_NOTE);
       return false;
     }
     if (contentMoved && !comparing) {
@@ -305,7 +307,16 @@ export default function PostEditor({
       : { expectedDraftRevision: d.revision };
     const res = await run(`post-draft:commit:${d.id}:${JSON.stringify(body)}`, (ctx) => commitPostDraft(d.id, body, ctx));
     if (res.ok) {
-      onCommitted(res.data.post);
+      const saved = res.data.post;
+      if (isUnchanged(post, saved)) {
+        // 고쳤다가 되돌린 초안: 초안은 닫혔고 버전은 그대로다. 초안이 없을 때와 같이 편집기를 연 채 알린다
+        editor.restart(textOf(saved.latestVersion));
+        setStartBase({ version: saved.version, id: saved.latestVersion.id });
+        setComparing(false);
+        setNote(UNCHANGED_NOTE);
+        return false;
+      }
+      onCommitted(saved);
       return true;
     }
     // 앞선 저장 요청이 실제로는 반영됐는데 응답만 잃은 경우: 초안이 저장 완료로 닫혀 있으면 그 글로 간다.

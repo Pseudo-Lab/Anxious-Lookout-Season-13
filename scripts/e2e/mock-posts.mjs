@@ -53,6 +53,11 @@ function textFields(b, strict) {
   }
   return f;
 }
+const sorted = (x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== "id").sort(([a], [b]) => (a < b ? -1 : 1)));
+const stable = (v) => JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? sorted(x) : x));
+/** #141 사용자가 저장하는 항목이 모두 같은지. 블록 id와 서버가 정하는 값(주소·자료 출처)은 보지 않는다. */
+const SAVED = ["title", "content", "description", "tags", "coverImageId", "documentIds", "materialIds"];
+const sameSaved = (a, b) => SAVED.every((k) => stable(a[k]) === stable(b[k]));
 const invalid = (fields) => fail(422, "validation_error", "Invalid request", { fields });
 
 function text(b) {
@@ -572,11 +577,16 @@ export function handlePostMutation(owner, method, path, b, user, docs) {
       }
       const { title, content, description, tags, coverImageId, documentIds } = d;
       const sel = materialsOf(owner, documentIds, d.materialIds, docs);
-      post.versions.push({ id: uuid(), number: post.versions.length + 1, title, content, description, slug: post.slug, tags, coverImageId, documentIds: [...documentIds], ...sel, createdAt: t });
-      post.version++;
-      post.updatedAt = t;
+      const next = { title, content, description, slug: post.slug, tags, coverImageId, documentIds: [...documentIds], ...sel };
+      // #141 최신 버전과 같으면 초안만 닫는다
+      const versionCreated = !p || !sameSaved(latest(post), next);
+      if (versionCreated) {
+        post.versions.push({ id: uuid(), number: post.versions.length + 1, ...next, createdAt: t });
+        post.version++;
+        post.updatedAt = t;
+      }
       Object.assign(d, { postId: post.id, state: "committed", revision: d.revision + 1, updatedAt: t });
-      return ok(200, { draft: draftView(d), post: postView(post) });
+      return ok(200, { draft: draftView(d), post: postView(post), versionCreated });
     }
   }
   if ((m = /^\/research\/posts\/([^/]+)(\/publications|\/publication)?$/.exec(path))) {
@@ -645,7 +655,11 @@ export function uploadImage(owner, type, bytes) {
   if (!IMAGE_TYPES.includes(type)) return fail(415, "unsupported_media_type", "Unsupported image type");
   if (bytes.length > IMAGE_LIMIT) return fail(413, "payload_too_large", "Image exceeds size limit");
   if (bytes.length === 0) return fail(422, "validation_error", "Image could not be decoded");
-  const row = { id: uuid(), owner, mimeType: type, size: bytes.length, width: 1, height: 1, createdAt: now() };
+  // #141 같은 사용자가 이미 올린 이미지면 그것을 돌려준다
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const same = [...images.values()].find((i) => i.owner === owner && i.mimeType === type && i.sha256 === sha256);
+  if (same) return ok(201, imageView(same));
+  const row = { id: uuid(), owner, sha256, mimeType: type, size: bytes.length, width: 1, height: 1, createdAt: now() };
   images.set(row.id, row);
   return ok(201, imageView(row));
 }

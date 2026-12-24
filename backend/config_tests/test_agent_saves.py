@@ -102,7 +102,7 @@ def test_post_save_checks_draft_revision_and_preserves_the_human_draft(monkeypat
     from app.post_block_markdown import convert
     monkeypatch.setattr(posts, 'head', lambda store, row: SimpleNamespace(payload={'content': convert('Plain', 'base')[0]}))
     writes = []
-    monkeypatch.setattr(posts, 'save_version', lambda store, payload, row: writes.append(payload) or row)
+    monkeypatch.setattr(posts, 'save_version', lambda store, payload, row: (writes.append(payload) or row, True))
     monkeypatch.setattr(posts, 'post_value', lambda *args: current)
     store = SimpleNamespace(owner=uuid4(), graph_lock=lambda: None)
     with pytest.raises(ResearchError) as error:
