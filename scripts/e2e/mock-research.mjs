@@ -276,10 +276,17 @@ function draftFields(b) {
   if (typeof b.content !== "string" || b.content.length > 200000) fields.push({ path: "body.content", message: "string<=200000" });
   return fields;
 }
-function changeDocument(item, title, content, extra = {}) {
-  item.versions.push(newVersion("document", { title, content, ...extra }, item.versions.length + 1, latest(item)));
+const SAVED = ["title", "content", "summary", "sourceUrl", "contentKind", "bibliography"];
+/** 새 내용 버전. #141: 최신 버전과 모두 같으면 만들지 않고 false(수집 시각은 같은 순간인지 본다). */
+function saveVersion(item, b) {
+  const prev = latest(item);
+  const next = newVersion(item.type, b, item.versions.length + 1, prev);
+  const same = SAVED.every((k) => JSON.stringify(prev[k]) === JSON.stringify(next[k])) && (item.type === "document" || Date.parse(prev.collectedAt) === Date.parse(next.collectedAt));
+  if (same) return false;
+  item.versions.push(next);
   item.version++;
   item.updatedAt = now();
+  return true;
 }
 
 function handleWriting(owner, method, path, b) {
@@ -327,13 +334,14 @@ function handleWriting(owner, method, path, b) {
       const fields = validateItem("document", { title: d.title, content: d.content, summary: b.summary });
       if (fields.length) return fail(422, "validation_error", "Invalid request", { fields });
       let item;
+      let versionCreated = true;
       if (doc) {
         if (doc.archived) return conflict("archived");
         if (b.expectedVersion !== doc.version) return conflict("document_version");
         const moved = doc.version !== d.baseDocumentVersion || latest(doc).id !== d.baseVersionId;
         if (moved ? b.resolvedBaseVersionId !== latest(doc).id : b.resolvedBaseVersionId !== undefined && b.resolvedBaseVersionId !== latest(doc).id)
           return conflict("base_changed");
-        changeDocument(doc, d.title, d.content, "summary" in b ? { summary: b.summary } : {});
+        versionCreated = saveVersion(doc, { title: d.title, content: d.content, ...("summary" in b ? { summary: b.summary } : {}) });
         item = doc;
       } else {
         if (b.expectedVersion !== undefined || b.resolvedBaseVersionId !== undefined) return fail(422, "validation_error", "New drafts have no document base");
@@ -345,7 +353,7 @@ function handleWriting(owner, method, path, b) {
       d.state = "committed";
       d.revision++;
       d.updatedAt = now();
-      return ok(200, { draft: draftView(d), document: detail(item) });
+      return ok(200, { draft: draftView(d), document: detail(item), versionCreated });
     }
   }
   return null;
@@ -376,10 +384,8 @@ function handleMutation(owner, method, path, b, user) {
     if (method === "PATCH") {
       const fields = validateItem(type, b);
       if (fields.length) return fail(422, "validation_error", "Invalid request", { fields });
-      item.versions.push(newVersion(type, b, item.versions.length + 1, latest(item)));
-      item.version++;
-      item.updatedAt = now();
-      return ok(200, detail(item));
+      const versionCreated = saveVersion(item, b);
+      return ok(200, { ...detail(item), versionCreated });
     }
     if (method === "DELETE") {
       item.archived = true;

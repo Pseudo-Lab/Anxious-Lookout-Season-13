@@ -369,6 +369,21 @@ try {
   const v3 = await rewrite("실제 서버에 저장한", "완전히 다른 내용으로 바꾼다.");
   check("CM2. v3: the commented text edited, block id kept", v3.number === 3 && JSON.stringify(v3.blocks[0]) === JSON.stringify([P1.id, "완전히 다른 내용으로 바꾼다."]), JSON.stringify(v3));
   check("CM2. v3: still none", await until(onlyOnV1));
+  // #141 고쳤다가 되돌린 초안을 실제 서버에 저장: 버전은 그대로, 초안은 남지 않는다
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 20000 });
+  await bodyBox().locator("p", { hasText: "완전히 다른 내용으로 바꾼다." }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("Z");
+  const draftNow = async () => (await api.get(`/research/posts/${postId}/draft`)).body.draft;
+  const drafted = await until(async () => JSON.stringify((await draftNow())?.content ?? "").includes("Z"));
+  await page.keyboard.press("Backspace");
+  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  const told = await appears(main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다."), 20000);
+  const kept = (await api.get(`/research/posts/${postId}`)).body.latestVersion;
+  check("CM2. undone edit: the note, still v3, no draft", drafted && told && kept.number === 3 && (await draftNow()) === null, JSON.stringify([drafted, told, kept.number]));
+  await main.getByRole("button", { name: /^편집 닫기/ }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
   check("CM2. v1 row shows two open comments", await appears(main.getByRole("button", { name: /^v1 / }).getByText("열린 댓글 2")));
   await openV1();
   check("CM2. v1: both comments where they were written", (await until(() => both(oldView))) && (await oldPanel.locator(".comment-card").count()) === 2, `${await marked(one, oldView)} / ${await marked(many, oldView)}`);

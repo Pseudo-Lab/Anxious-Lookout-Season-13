@@ -292,6 +292,21 @@ export function useServerDraft<V, D extends DraftLike, B>({
     [save, setStatus]
   );
 
+  /** 서버가 새 버전 없이 초안을 닫았다(#141). 저장된 내용 v를 기준으로 초안 없이 이어 쓴다. */
+  const restart = useCallback(
+    (v: V) => {
+      // 같은 내용이면 값을 바꾸지 않는다(본문 편집기를 다시 만들지 않게)
+      const next = same(valuesRef.current, v) ? valuesRef.current : v;
+      valuesRef.current = next;
+      setValuesState(next);
+      savedRef.current = next;
+      setDraft(null);
+      setStatus({ kind: "clean" });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [setDraft, setStatus]
+  );
+
   // 저장되지 않은 입력이 있으면 떠나기 전에 확인한다. 화면을 닫을 때(언마운트)는 남은 입력을 보낸다.
   useEffect(() => {
     alive.current = true;
@@ -313,5 +328,5 @@ export function useServerDraft<V, D extends DraftLike, B>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { values, setValues, update, draft, status, flush, takeServer, keepMine, resume };
+  return { values, setValues, update, draft, status, flush, takeServer, keepMine, resume, restart };
 }

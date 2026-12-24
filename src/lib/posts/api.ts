@@ -473,7 +473,7 @@ export const savePostDraft = (id: string, input: PostText, expectedDraftRevision
   mutate(`/research/post-drafts/${enc(id)}`, "PUT", { ...input, expectedDraftRevision }, parseFullDraft, ctx, BODY_WRITE);
 export const discardPostDraft = (id: string, expectedDraftRevision: number, ctx: MutationContext) =>
   mutate(`/research/post-drafts/${enc(id)}`, "DELETE", { expectedDraftRevision }, parseDraft, ctx);
-/** 명시 저장: 버전 1개. 기존 글은 expectedVersion 필수, base가 바뀌었으면 비교 뒤 현재 snapshot ID를 resolvedBaseVersionId로. */
+/** 명시 저장: 버전 1개(최신 버전과 같으면 만들지 않는다, #141 isUnchanged). 기존 글은 expectedVersion 필수, base가 바뀌었으면 비교 뒤 현재 snapshot ID를 resolvedBaseVersionId로. */
 export const commitPostDraft = (
   id: string,
   body: { expectedDraftRevision: number; expectedVersion?: number; resolvedBaseVersionId?: string },

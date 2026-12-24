@@ -315,6 +315,14 @@ check(
   const told = await appears(main.getByText("넣을 자리가 없어져 본문에 넣지 않았습니다. 이미지를 다시 올려 주세요."));
   await page.unroute("**/api/research/post-images", hold);
   check("WP3b2. upload whose place was deleted is not inserted, and asks to upload again", told && (await bodyBox().locator("figure[data-type=post-image]").count()) === 0 && !(await main.innerText()).includes("내 이미지"));
+  // #141 이미 올린 파일을 다시 올리면 기존 이미지가 온다: 두 번 넣어도 저장된 이미지는 하나다
+  const figures = bodyBox().locator("figure[data-type=post-image] img");
+  for (const n of [1, 2]) {
+    await uploadViaToolbar({ name: `again-${n}.png`, mimeType: "image/png", buffer: PNG });
+    await figures.nth(n - 1).waitFor();
+  }
+  const srcs = await figures.evaluateAll((els) => els.map((e) => e.getAttribute("src")));
+  check("WP3b2. the same file again reuses the stored image", srcs.length === 2 && srcs.every((s) => s === `${BASE}/api/media/post-images/${IMG}`) && (await api.get("/research/post-images")).items.length === 1, JSON.stringify(srcs));
   await saved();
   await main.getByRole("button", { name: "초안 버리기…" }).click();
   await main.getByRole("button", { name: "초안 버리기", exact: true }).click();

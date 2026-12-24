@@ -542,7 +542,7 @@ export const saveDraft = (id: string, input: DraftInput, expectedDraftRevision: 
   mutate(`/research/document-drafts/${enc(id)}`, "PUT", { ...input, expectedDraftRevision }, parseDraft, ctx);
 export const discardDraft = (id: string, expectedDraftRevision: number, ctx: MutationContext) =>
   mutate(`/research/document-drafts/${enc(id)}`, "DELETE", { expectedDraftRevision }, parseDraft, ctx);
-/** 명시 저장: 버전 1개를 만든다. 기존 문서는 expectedVersion 필수, base가 바뀌었으면 비교 뒤 현재 snapshot ID를 resolvedBaseVersionId로. */
+/** 명시 저장: 버전 1개를 만든다(최신 버전과 같으면 만들지 않는다, #141 isUnchanged). 기존 문서는 expectedVersion 필수, base가 바뀌었으면 비교 뒤 현재 snapshot ID를 resolvedBaseVersionId로. */
 export const commitDraft = (
   id: string,
   // #105 summary: 생략 = 최신 값을 이어 받음(새 문서는 null), null = 지움. 초안 본문에는 summary가 없다.
