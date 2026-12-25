@@ -1,4 +1,5 @@
 """Real API publication immutability, reference previews, cache and public scope."""
+import base64
 import json
 import os
 import uuid
@@ -297,3 +298,64 @@ def test_issue119_related_for_seeded_posts_with_null_author_login(client, admin)
     authors = client.get('/api/public/post-authors').json()['items']
     assert all(item['login'] is not None for item in authors)
     assert {'login': later['author']['login'], 'count': 1} in authors  # the seed-like release is not counted for anyone
+
+
+def listed(client, **params):
+    """Slugs of the whole public list, read one post per page as `더 보기` does."""
+    slugs, cursor = [], None
+    while True:
+        reply = client.get('/api/public/posts', params={'limit': 1, **params, **({'cursor': cursor} if cursor else {})})
+        assert reply.status_code == 200, reply.text
+        slugs += [item['slug'] for item in reply.json()['items']]
+        cursor = reply.json()['nextCursor']
+        if cursor is None: return slugs
+
+
+def republish(client, auth, post, title):
+    now = client.get('/api/research/posts/'+post['id']).json()
+    return publish(client, auth, commit(client, auth, make_draft(client, auth, now, title=title, tags=now['latestVersion']['tags']),
+                                        expectedVersion=now['version']))
+
+
+def test_issue153_public_list_keeps_first_publication_order(client, admin):
+    _, auth = identity(client, admin, number='153001')
+    tag = 'order-'+uuid.uuid4().hex[:8]
+    posts = [commit(client, auth, make_draft(client, auth, title=title+' '+tag, tags=[tag])) for title in ('First', 'Second', 'Third')]
+    releases = [publish(client, auth, post) for post in posts]
+    newest = [release['slug'] for release in reversed(releases)]
+    filters = ({}, {'tag': tag}, {'q': tag}, {'author': releases[0]['author']['login']})
+    assert [listed(client, **params) for params in filters] == [newest] * 4
+    # A reader holds a cursor after the newest post while the oldest one is republished: nothing is lost or repeated.
+    page = client.get('/api/public/posts', params={'tag': tag, 'limit': 1}).json()
+    again = republish(client, auth, posts[0], 'First again '+tag)
+    assert again['id'] != releases[0]['id'] and again['publishedAt'] == releases[0]['publishedAt']
+    rest = client.get('/api/public/posts', params={'tag': tag, 'cursor': page['nextCursor']}).json()
+    assert [item['slug'] for item in page['items'] + rest['items']] == newest and rest['nextCursor'] is None
+    assert [listed(client, **params) for params in filters] == [newest] * 4
+
+
+def test_issue153_equal_publication_times_page_once_and_survive_a_republish(client, admin):
+    _, auth = identity(client, admin, number='153002')
+    tag = 'ties-'+uuid.uuid4().hex[:8]
+    posts = [commit(client, auth, make_draft(client, auth, title=f'Tie {number} '+tag, tags=[tag])) for number in range(4)]
+    releases = [publish(client, auth, post) for post in posts]
+    with admin.begin() as db:
+        db.execute(text('''UPDATE research.post_publications SET snapshot=jsonb_set(snapshot,'{publishedAt}','"2026-11-16T00:00:00Z"'::jsonb)
+            WHERE id=ANY(CAST(:ids AS uuid[]))'''), {'ids': [release['id'] for release in releases]})
+    expected = [release['slug'] for release in sorted(releases, key=lambda release: uuid.UUID(release['postId']).bytes, reverse=True)]
+    assert listed(client, tag=tag) == expected
+    for number, post in enumerate(posts):
+        assert republish(client, auth, post, f'Tie {number} again '+tag)['publishedAt'] == '2026-11-16T00:00:00Z'
+        assert listed(client, tag=tag) == expected
+    # Previous/next walk the same order as the list.
+    walked = [expected[0]]
+    while (value := client.get('/api/public/posts/'+walked[-1]+'/related').json()['previous']) is not None: walked.append(value['slug'])
+    assert walked[:4] == expected
+
+
+def test_issue153_cursor_from_before_the_change_is_422(client, admin):
+    _, auth = identity(client, admin, number='153003')
+    release = publish(client, auth, commit(client, auth, make_draft(client, auth)))
+    old = base64.urlsafe_b64encode(json.dumps([release['updatedAt'], release['id']]).encode()).decode().rstrip('=')
+    reply = client.get('/api/public/posts', params={'cursor': old})
+    assert reply.status_code == 422 and reply.json()['error']['code'] == 'validation_error'

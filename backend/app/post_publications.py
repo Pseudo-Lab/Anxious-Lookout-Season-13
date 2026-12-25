@@ -8,12 +8,12 @@ from datetime import datetime, timezone
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import DateTime, and_, cast, false, func, or_, select, text
-from . import posts
+from . import posts, research_listing
 from .attachment_refs import ADDRESS, is_plain_address, public_line, public_post, public_tags
 from .models import Account
 from .post_models import Post, PostVersion, PostPublication, PostPublicationHead
 from .research_models import ContentVersion, Publication, PublicationHead
-from .research import Expected, fail, parse_id, stamp, page_query, encode_cursor
+from .research import Expected, fail, parse_id, stamp
 from .publications import Publish
 from .writing import conflict
 
@@ -200,18 +200,47 @@ def published_at():
     return cast(PostPublication.snapshot['publishedAt'].astext, DateTime(timezone=True))
 
 
+def first_published(row):
+    return datetime.fromisoformat(row.snapshot['publishedAt'].replace('Z', '+00:00'))
+
+
+# #153: public order is (first publication time, post id). The release id is no tie-breaker: a republish makes a new one.
+def older(when, post_id):
+    return or_(published_at() < when, and_(published_at() == when, PostPublication.post_id < post_id))
+
+
+def newest_first(query):
+    return query.order_by(published_at().desc(), PostPublication.post_id.desc())
+
+
+CURSOR = 512  # ["published", time, uuid] is about 110 characters
+
+
+def list_page(query, limit, cursor):
+    """#153: limit+1 releases, newest first publication first. Cursors made before #153 ([updated_at, release id])
+    hold a place in another order, so they are 422 like any invalid cursor instead of silently skipping posts."""
+    if not 1 <= limit <= 100: fail('validation_error', 'Limit must be between 1 and 100', 422)
+    if cursor:
+        if len(cursor) > CURSOR: fail('validation_error', 'Invalid cursor', 422)
+        query = query.where(older(*research_listing.decode(cursor, 'published')))
+    return newest_first(query).limit(limit + 1)
+
+
+def list_cursor(row):
+    return research_listing.encode('published', first_published(row), row.post_id)
+
+
 def related_queries(row):
-    """#119 F2: neighbours by first publication time (ties by release id), so a republish does not reorder them;
+    """#119 F2: neighbours in the public list's order (#153), so a republish does not reorder them;
     up to SAME_TAG_LIMIT other live releases sharing a tag, newest first. sameTag is None without tags."""
-    mine = datetime.fromisoformat(row.snapshot['publishedAt'].replace('Z', '+00:00'))
+    mine = first_published(row)
     other = live().where(PostPublication.id != row.id)
-    previous = other.where(or_(published_at() < mine, and_(published_at() == mine, PostPublication.id < row.id))) \
-        .order_by(published_at().desc(), PostPublication.id.desc()).limit(1)
-    following = other.where(or_(published_at() > mine, and_(published_at() == mine, PostPublication.id > row.id))) \
-        .order_by(published_at().asc(), PostPublication.id.asc()).limit(1)
+    previous = newest_first(other.where(older(mine, row.post_id))).limit(1)
+    following = other.where(or_(published_at() > mine, and_(published_at() == mine, PostPublication.post_id > row.post_id))) \
+        .order_by(published_at().asc(), PostPublication.post_id.asc()).limit(1)
     tags = public_tags(row.snapshot.get('tags') or [])
-    same = other.where(or_(*[PostPublication.snapshot['tags'].contains([tag]) for tag in tags])) \
-        .order_by(published_at().desc(), PostPublication.id.desc()).limit(SAME_TAG_LIMIT) if tags else None
+    same = newest_first(other.where(or_(*[PostPublication.snapshot['tags'].contains([tag]) for tag in tags]))) \
+        .limit(SAME_TAG_LIMIT) if tags else None
     return previous, following, same
 
 
@@ -262,10 +291,10 @@ def register(app, authorized, sessions, settings, response, write):
         with sessions() as db:
             ready(db)
             query = live_filters(tag, q, author)
-            rows = db.scalars(page_query(query, PostPublication, limit, cursor)).all()
+            rows = db.scalars(list_page(query, limit, cursor)).all()
             live = live_documents(db, rows[:limit])
             value = {'items': [{key: value for key, value in public_value(row, db, live).items() if key != 'content'} for row in rows[:limit]],
-                     'nextCursor': encode_cursor(rows[limit-1]) if len(rows)>limit else None,
+                     'nextCursor': list_cursor(rows[limit-1]) if len(rows)>limit else None,
                      'total': db.scalar(count(query))}
             return public_response(request, value)
 
