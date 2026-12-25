@@ -10,6 +10,7 @@ from app import post_publications as pp
 
 A, B, C = '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000c'
 RELEASE = UUID('00000000-0000-4000-8000-0000000000ff')
+POST = UUID('00000000-0000-4000-8000-0000000000ee')
 
 
 def sql(statement):
@@ -22,22 +23,22 @@ def release(**snapshot):
              'documents': [{'id': A, 'title': 'Private A', 'publicUrl': None},
                            {'id': B, 'title': 'Public B', 'publicUrl': '/old/public/document/?id='+B}]}
     value.update(snapshot)
-    return SimpleNamespace(id=RELEASE, snapshot=value, post_id=None)
+    return SimpleNamespace(id=RELEASE, snapshot=value, post_id=POST)
 
 
-def test_neighbours_order_by_first_publication_cast_with_id_ties():
+def test_neighbours_order_by_first_publication_cast_with_post_id_ties():
     previous, following, same = pp.related_queries(release())
     cast = 'CAST((research.post_publications.snapshot ->> %(snapshot_1)s::TEXT) AS TIMESTAMP WITH TIME ZONE)'
     for statement, sign, order in ((previous, '<', 'DESC'), (following, '>', 'ASC')):
         rendered = sql(statement)
         assert 'research.post_publications.id != %(id_1)s::UUID' in rendered
         assert cast + f' {sign} %(param_1)s::TIMESTAMP WITH TIME ZONE OR ' in rendered
-        assert f'= %(param_2)s::TIMESTAMP WITH TIME ZONE AND research.post_publications.id {sign} %(id_2)s::UUID' in rendered
-        assert f'AS TIMESTAMP WITH TIME ZONE) {order}, research.post_publications.id {order}' in rendered
+        assert f'= %(param_2)s::TIMESTAMP WITH TIME ZONE AND research.post_publications.post_id {sign} %(post_id_1)s::UUID' in rendered
+        assert f'AS TIMESTAMP WITH TIME ZONE) {order}, research.post_publications.post_id {order}' in rendered
         assert 'JOIN research.post_publication_heads' in rendered
         params = statement.compile(dialect=postgresql.dialect()).params
         assert {params[key] for key in ('snapshot_1', 'snapshot_2', 'snapshot_3')} == {'publishedAt'}
-        assert params['id_1'] == params['id_2'] == RELEASE and params['param_3'] == 1
+        assert params['id_1'] == RELEASE and params['post_id_1'] == POST and params['param_3'] == 1
         assert params['param_1'] == params['param_2'] and params['param_1'].isoformat() == '2026-11-01T00:00:00+00:00'
     rendered = sql(same)
     assert rendered.count('@>') == 2 and ' OR ' in rendered

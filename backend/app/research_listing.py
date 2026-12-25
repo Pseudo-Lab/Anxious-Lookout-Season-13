@@ -56,7 +56,7 @@ def decode(cursor, sort):
         if not isinstance(values, list) or len(values) != 3 or values[0] != sort or not all(isinstance(v, str) for v in values):
             raise ValueError()
         _, value, identity = values
-        if sort == "created":
+        if sort in ("created", "published"):  # "published" is the public post list (#153), not a sort= option here
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
             if value.tzinfo is None:
                 raise ValueError()

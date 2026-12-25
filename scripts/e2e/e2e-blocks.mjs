@@ -356,6 +356,13 @@ page.on("dialog", (d) => {
   else void d.accept();
 });
 const H = harness(page);
+// #153 임시저장은 편집기를 연 채로 둔다. 저장한 글 화면을 보려면 편집을 닫는다.
+async function saveAndClose() {
+  await H.main.getByRole("button", { name: "임시저장", exact: true }).click();
+  await H.main.getByText(/^저장했습니다 · v\d+$/).waitFor({ timeout: 20000 });
+  await H.main.getByRole("button", { name: /^편집 닫기/ }).click();
+  await H.main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
+}
 const cdp = await context.newCDPSession(page);
 const comp = (text) => cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
 const commit = (text) => cdp.send("Input.insertText", { text });
@@ -986,7 +993,7 @@ await editingRegressions(page, H, "chromium");
     await page.keyboard.type("gate test");
     await H.main.getByText("새 버전의 편집기가 있습니다", { exact: false }).waitFor({ timeout: 15000 }).catch(() => {});
     check("G2. 409 upgrade: refresh notice shown", (await H.main.getByText("새 버전의 편집기가 있습니다", { exact: false }).count()) === 1);
-    check("G2. 409 upgrade: save and close are blocked, refresh offered", (await H.main.getByRole("button", { name: "글 저장" }).isDisabled()) && (await H.main.getByRole("button", { name: "새로고침" }).count()) === 1);
+    check("G2. 409 upgrade: save and close are blocked, refresh offered", (await H.main.getByRole("button", { name: "임시저장", exact: true }).isDisabled()) && (await H.main.getByRole("button", { name: "새로고침" }).count()) === 1);
     check("G2. 409 upgrade: input stays, no draft was created", textOf((await H.doc()).content?.[0] ?? {}) === "gate test" && !new URL(page.url()).searchParams.get("draft"), page.url());
     check("G2. 409 upgrade: the server saw the rejected write", (await counts()).postRevisionRejects > rejectsAtStart);
   } finally {
@@ -1133,7 +1140,7 @@ F6: {
   check("F6. saved table carries canonical columnWidths", saved.problem === 0 && Array.isArray(sw) && sw.length === 3, JSON.stringify(sw));
   // 공개 renderer: 같은 비율의 고정 배치
   await H.main.getByLabel("제목").fill("열 폭 글");
-  await H.main.getByRole("button", { name: "글 저장" }).click();
+  await saveAndClose();
   const committed = await page.waitForURL(/\/write\/[0-9a-f-]{36}\//, { timeout: 30000, waitUntil: "commit" }).then(() => true, () => false);
   check("F6. the post with weighted columns is saved", committed, committed ? "" : (await H.main.innerText()).slice(0, 300).replace(/\s+/g, " "));
   const art = H.main.locator(".prose").first();
@@ -1192,7 +1199,7 @@ F6b: {
   const top = blocks(d0);
   check("O11. '## ' makes a level-2 heading, '- ' makes a list", top[0]?.type === "heading" && top[0]?.attrs?.level === 2 && top[1]?.type === "bulletList", JSON.stringify(top.map((b) => [b.type, b.attrs?.level])));
   await H.fresh();
-  await H.main.getByRole("button", { name: "글 저장" }).click();
+  await H.main.getByRole("button", { name: "임시저장", exact: true }).click();
   check(
     "O11. empty post save explains what is missing",
     await H.main.getByText("제목과 본문을 모두 입력해야 저장할 수 있습니다.").first().waitFor({ timeout: 8000 }).then(() => true, () => false)
@@ -1216,7 +1223,7 @@ await page.keyboard.press("End");
 nextPrompt = ["https://youtu.be/dQw4w9WgXcQ"];
 await (await more(H.tb)).getByRole("button", { name: "YouTube 영상" }).click();
 await H.main.getByLabel("제목").fill("영상 글");
-await H.main.getByRole("button", { name: "글 저장" }).click();
+await saveAndClose();
 await page.waitForURL(/\/write\/[0-9a-f-]{36}\//, { timeout: 15000 });
 const preview = H.main.locator(".prose").first();
 await preview.waitFor({ timeout: 15000 });

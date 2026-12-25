@@ -87,6 +87,13 @@ check("setup. approved fixture account", userA.isApproved && userA.role === "edi
 
 const page = A.page;
 const main = page.locator("main");
+// #153 임시저장은 편집기를 연 채로 둔다. 저장한 글 화면을 보려면 편집을 닫는다.
+async function saveAndClose() {
+  await main.getByRole("button", { name: "임시저장", exact: true }).click();
+  await main.getByText(/^저장했습니다 · v\d+$/).waitFor({ timeout: 20000 });
+  await main.getByRole("button", { name: /^편집 닫기/ }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
+}
 // #32 글 본문은 블록 편집기다. 전부 지우고 줄마다 입력한다("# " 제목 입력 규칙, 줄 사이 Enter = 새 문단).
 const bodyBox = () => main.locator(".ProseMirror");
 async function writeBody(lines) {
@@ -175,7 +182,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     "IP2. reload restores server draft (with materials)",
     (await main.getByLabel("제목").inputValue()) === "오프라인 첫 글" && (await appears(matBox.locator("li", { hasText: "직접 고른 오프라인 자료" }).getByText("직접 추가")))
   );
-  await main.getByRole("button", { name: "글 저장" }).click();
+  await saveAndClose();
   await page.waitForURL(/\/write\/[0-9a-f-]{36}\//, { timeout: 20000 }).catch(() => {});
   const postId = /* #119 B2 경로형 */ new URL(page.url()).pathname.split("/").filter(Boolean).pop();
   const p1 = postId ? await api.get(`/research/posts/${postId}`) : null;
@@ -192,10 +199,10 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
   // 발행: 미리보기의 문서 제목 공개 안내 → 발행 → 익명 조회(문서 본문 비공개)
   const pub = main.getByRole("region", { name: "발행" });
-  await pub.getByRole("button", { name: "발행 미리보기" }).click();
+  await pub.getByRole("button", { name: "미리보기", exact: true }).click();
   check("IP3. preview lists based-on documents (#119 F4)", await appears(pub.getByText("바탕이 된 참고 문서 (1)")));
   check("IP3. W3: preview lists public material title + URL", await appears(pub.getByText("글 바탕 자료 — https://example.com/offline-source")));
-  await pub.getByRole("button", { name: "이 버전 발행" }).click();
+  await pub.getByRole("button", { name: "발행", exact: true }).click();
   check("IP3. published", await appears(pub.getByText("발행했습니다", { exact: false })));
   await anon.goto(U(`/posts/${slug}/`));
   await anon.locator("article h1").first().waitFor().catch(() => {});
@@ -232,13 +239,14 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await bodyBox().locator("figure[data-type=post-image] img").first().waitFor({ timeout: 20000 }).catch(() => {});
   check("IP4. #32: image block inserted by imageId", (await bodyBox().locator("figure[data-type=post-image] img").first().getAttribute("src").catch(() => null)) === uploaded?.url);
   await main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 20000 });
-  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
-  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
-  await pub.getByLabel("발행할 버전").selectOption((await api.get(`/research/posts/${postId}`)).body.latestVersion.id);
-  await pub.getByRole("button", { name: "발행 미리보기" }).click();
-  check("IP4. republish diff vs current publication", await appears(pub.locator('[data-diff="add"]', { hasText: "두 번째 버전 문장" })));
-  await pub.getByRole("button", { name: "이 버전으로 다시 발행" }).click();
-  check("IP4. republished", await appears(pub.getByText("발행했습니다", { exact: false })));
+  // #153 편집기에서 비교를 보고 한 번에 다시 발행한다
+  const firstPublished = (await api.get(`/public/posts/${slug}`)).body.publishedAt;
+  await main.getByRole("button", { name: "미리보기", exact: true }).click();
+  await main.getByRole("button", { name: "현재 공개본과 비교" }).click();
+  check("IP4. republish diff vs current publication", await appears(main.getByRole("region", { name: "미리보기" }).locator('[data-diff="add"]', { hasText: "두 번째 버전 문장" })));
+  await main.getByRole("button", { name: "다시 발행", exact: true }).click();
+  check("IP4. republished from the editor in one press", await appears(main.getByText("발행했습니다 · v2", { exact: false }), 20000));
+  check("IP4. #153: v2 is public, first publication time kept", (await api.get(`/research/posts/${postId}`)).body.latestVersion.number === 2 && (await api.get(`/public/posts/${slug}`)).body.publishedAt === firstPublished);
   await anon.goto(U(`/posts/${slug}/`));
   check("IP4. anonymous sees v2", await appears(anon.getByText("두 번째 버전 문장")));
   await anon.locator("article .prose img").first().waitFor({ timeout: 20000 }).catch(() => {});
@@ -346,8 +354,7 @@ try {
     await page.keyboard.press("Shift+Home");
     await page.keyboard.type(to);
     await main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 20000 });
-    await main.getByRole("button", { name: "새 버전으로 저장" }).click();
-    await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
+    await saveAndClose();
     const { latestVersion } = (await api.get(`/research/posts/${postId}`)).body;
     return { number: latestVersion.number, blocks: latestVersion.content.blocks.map((b) => [b.id, (b.runs ?? []).map((r) => r.text).join("")]) };
   }
@@ -378,7 +385,7 @@ try {
   const draftNow = async () => (await api.get(`/research/posts/${postId}/draft`)).body.draft;
   const drafted = await until(async () => JSON.stringify((await draftNow())?.content ?? "").includes("Z"));
   await page.keyboard.press("Backspace");
-  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await main.getByRole("button", { name: "임시저장", exact: true }).click();
   const told = await appears(main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다."), 20000);
   const kept = (await api.get(`/research/posts/${postId}`)).body.latestVersion;
   check("CM2. undone edit: the note, still v3, no draft", drafted && told && kept.number === 3 && (await draftNow()) === null, JSON.stringify([drafted, told, kept.number]));
@@ -414,9 +421,7 @@ try {
   check("CM3. marked again with its reply", (await until(async () => (await marked(many, oldView)) === squash(many.anchor.quote))) && (await appears(cardOf(many).getByText("실제 서버 답글"))));
 
   const pub = main.getByRole("region", { name: "발행" });
-  await pub.getByLabel("발행할 버전").selectOption((await api.get(`/research/posts/${postId}`)).body.latestVersion.id);
-  await pub.getByRole("button", { name: "발행 미리보기" }).click();
-  await pub.getByRole("button", { name: "이 버전 발행" }).click();
+  await pub.getByRole("button", { name: "발행", exact: true }).click();
   check("CM4. published with open comments", await appears(pub.getByText("발행했습니다", { exact: false })));
   await open();
   const live = await comment([P4.id, "문단을"], [P4.id, "고쳤다"], "발행 중 댓글");

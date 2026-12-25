@@ -101,7 +101,7 @@ export default function DocumentLinks({
             <li key={id} className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate">
-                  <DocTitle id={id} />
+                  <DocTitle id={id} visibility />
                 </span>
                 <span className="flex shrink-0 gap-3 text-xs">
                   <button type="button" onClick={() => setOpen(open === id ? null : id)} aria-expanded={open === id} className="font-medium text-indigo-600 hover:text-indigo-800">

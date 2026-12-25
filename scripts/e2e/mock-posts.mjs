@@ -238,12 +238,11 @@ seed("docker-basics-for-developers", "개발자를 위한 Docker 기초", "Docke
   // #32: 0007 이관은 raw HTML·외부 이미지가 있으면 중단한다. 여기 글자는 HTML이 아니라 문단 텍스트다.
   "## 컨테이너란?\n\n`docker run --rm hello-world`\n\n<b>raw html</b>은 렌더하지 않습니다.\n");
 
-// 발행본을 만든 시각(= updatedAt, 재발행하면 위로) 최신순. backend와 같다(#80).
-const releasedAt = (p) => p.publication.updatedAt ?? p.publication.publishedAt;
+// #153 최초 발행 최신순(같으면 글 id 내림차순). 공개 중인 글을 다시 발행해도 자리가 바뀌지 않는다. backend와 같다.
 const published = () =>
   [...posts.values()]
     .filter((p) => p.publication)
-    .sort((a, b) => (releasedAt(a) < releasedAt(b) ? 1 : releasedAt(a) > releasedAt(b) ? -1 : 0));
+    .sort((a, b) => Date.parse(b.publication.publishedAt) - Date.parse(a.publication.publishedAt) || (a.id < b.id ? 1 : -1));
 
 /** GET /public/posts·/public/posts/{slug}·/public/post-tags. 해당 없으면 null. */
 export function handlePublicPosts(path, url, docs) {
@@ -288,7 +287,7 @@ export function handlePublicPosts(path, url, docs) {
       const v = publicView(p, false);
       return { slug: v.slug, title: v.title, publishedAt: v.publishedAt, tags: v.tags, author: v.author };
     };
-    const byFirst = [...all].sort((a, b) => (a.publication.publishedAt < b.publication.publishedAt ? -1 : a.publication.publishedAt > b.publication.publishedAt ? 1 : 0));
+    const byFirst = [...all].reverse();
     const i = byFirst.indexOf(self);
     const tags = new Set(publicView(self, false).tags);
     const sameTag = all.filter((p) => p !== self && publicView(p, false).tags.some((t) => tags.has(t))).slice(0, 5).map(ref);
