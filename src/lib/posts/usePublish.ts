@@ -1,14 +1,14 @@
 "use client";
 
 import { getPostPublicationPreview, publishPost } from "@/lib/posts/api";
-import type { Post, PostPublicationPreview } from "@/lib/posts/types";
+import type { Post } from "@/lib/posts/types";
 import { useMutation } from "@/lib/research/hooks";
-import { publishVersion } from "./publish";
+import { publishVersion, type ShownPreview } from "./publish";
 
 /** 화면의 글을 한 번에 발행한다(#153). reload: 화면의 글을 다시 읽는다. */
 export function usePublish(reload: () => Promise<Post | null>) {
   const { run } = useMutation();
-  return (post: Post, versionId: string, shown: PostPublicationPreview | null = null) =>
+  return (post: Post, versionId: string, shown?: ShownPreview) =>
     publishVersion(
       post,
       versionId,

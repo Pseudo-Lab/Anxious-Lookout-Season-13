@@ -1105,11 +1105,92 @@ check("WP13. #37: back link from a directly opened post reaches the list", await
   await bodyBox().waitFor({ timeout: 15000 });
   await publishButton("다시 발행").click();
   check("WP14. editor: names the archived document", (await appears(archived(main))) && releases.length === sent);
+  // 저장 전에 거절된 경우: 저장했다고 하지 않는다
+  await writeBody(["보관한 문서가 연결된 채 고친 문장"]);
+  await publishButton("다시 발행").click();
+  const notSaved = main.getByRole("alert").filter({ hasText: "연결되어 있어 저장하지 못했습니다" });
+  check("WP14. editor: refused before saving, told as not saved", (await appears(notSaved.getByRole("link", { name: "보관할 문서 Z" }))) && (await main.getByText("저장은 했습니다", { exact: false }).count()) === 0 && (await now(id)).latestVersion.number === 10 && releases.length === sent);
   await main.getByRole("region", { name: "연결 문서" }).locator("li", { hasText: "보관할 문서 Z" }).getByRole("button", { name: "연결 해제" }).click();
   await publishButton("다시 발행").click();
   check("WP14. editor: published after unlinking", (await appears(done("발행했습니다 · v11"))) && (await now(id)).publication.versionId === (await now(id)).latestVersion.id);
 
+  // 리뷰 F3-1: 펼친 미리보기에 보인 자료와 다른 것은 발행하지 않는다. 새 상태를 보인 뒤 다시 눌러야 발행한다
+  const changeMaterial = async (title, sourceUrl) => {
+    const m = await api.get(`/research/materials/${matA.id}`);
+    return (await api.send("PATCH", `/research/materials/${matA.id}`, { title, sourceUrl, collectedAt: "2026-10-18T00:00:00Z", contentKind: "excerpt", content: "메모", expectedVersion: m.version })).status;
+  };
+  const publicMaterials = async () => (await api.get(`/public/posts/${slug}`)).materials.map((m) => `${m.title} — ${m.sourceUrl}`).join();
+  await main.getByRole("button", { name: "미리보기", exact: true }).click();
+  const seenBefore = await appears(preview.getByText("문서 A의 자료 — https://example.com/source-a"));
+  const changed = await changeMaterial("바뀐 자료", "https://example.com/changed");
+  sent = releases.length;
+  await publishButton("다시 발행").click();
+  check("WP14. F3-1: open preview differs from what would be public: not published, new state shown", seenBefore && changed === 200 && (await appears(main.getByText("바뀌어 발행하지 않았습니다", { exact: false }))) && (await appears(preview.getByText("바뀐 자료 — https://example.com/changed"))) && releases.length === sent && (await publicMaterials()) === "문서 A의 자료 — https://example.com/source-a");
+  await publishButton("다시 발행").click();
+  check("WP14. F3-1: pressing again publishes what the preview shows", (await appears(done("발행했습니다 · v11"))) && releases.length === sent + 1 && (await publicMaterials()) === "바뀐 자료 — https://example.com/changed");
+  await main.getByRole("button", { name: "미리보기 닫기" }).click();
+  await changeMaterial("또 바뀐 자료", "https://example.com/latest");
+  sent = releases.length;
+  const answered = page.waitForResponse((r) => /\/publications$/.test(new URL(r.url()).pathname), { timeout: 15000 }).catch(() => null);
+  await publishButton("다시 발행").click();
+  await answered;
+  check("WP14. F3-1: preview closed: one press publishes the latest material", (await appears(done("발행했습니다 · v11"))) && releases.length === sent + 1 && (await publicMaterials()) === "또 바뀐 자료 — https://example.com/latest");
+
+  // 리뷰 F3-2: 첫 요청이 끝난 뒤에 두 번째 클릭이 와도 한 번이다. 네 버튼 모두. 일부러 다시 누르면 발행한다
+  const slowDouble = async (button) => {
+    await button.scrollIntoViewIfNeeded();
+    const b = await button.boundingBox();
+    await page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2, { delay: 120 });
+    // 두 번째 클릭이 또 발행했다면 그 요청까지 나갈 시간
+    await page.waitForTimeout(1200);
+  };
+  const address = page.url();
+  sent = releases.length;
+  await slowDouble(publishButton("다시 발행"));
+  check("WP14. F3-2: editor publish: one release for a slow double click, still in the editor", releases.length === sent + 1 && (await appears(done("발행했습니다 · v11"))) && page.url() === address && (await bodyBox().isVisible()), String(releases.length - sent));
+  await publishButton("다시 발행").click();
+  await page.waitForTimeout(600);
+  check("WP14. F3-2: a deliberate second press publishes again", releases.length === sent + 2, String(releases.length - sent));
+  await writeBody(["두 번 눌러 저장한 문장"]);
+  await slowDouble(saveButton());
+  check("WP14. F3-2: editor save: one version, the result stays", (await appears(done("저장했습니다 · v12"))) && (await now(id)).latestVersion.number === 12, String((await now(id)).latestVersion.number));
+  await main.getByRole("button", { name: /^편집 닫기/ }).click();
+  await panel.waitFor();
+  sent = releases.length;
+  await slowDouble(panel.getByRole("button", { name: "다시 발행", exact: true }));
+  check("WP14. F3-2: post page, latest version: one release", releases.length === sent + 1 && (await now(id)).publication.versionId === (await now(id)).latestVersion.id, String(releases.length - sent));
+  await panel.getByText("이전 버전 발행", { exact: true }).click();
+  sent = releases.length;
+  await slowDouble(panel.getByRole("button", { name: "이 버전 발행", exact: true }));
+  check("WP14. F3-2: post page, older version: one release", releases.length === sent + 1 && (await now(id)).publication.versionId !== (await now(id)).latestVersion.id, String(releases.length - sent));
+
+  // 리뷰 M1: 저장은 됐는데 그 직후 연결 문서가 보관되어 발행하지 못한 새 글
+  {
+    const docY = (await api.send("POST", "/research/documents", { title: "그사이 보관할 문서 Y", content: "Y" })).body;
+    await page.goto(U("/write/new/"));
+    await main.getByLabel("제목").fill("저장만 된 글");
+    await writeBody(["저장된 문장"]);
+    await main.getByRole("button", { name: "문서 연결" }).click();
+    await main.getByLabel("연결할 문서 찾기").fill("그사이 보관할 문서 Y");
+    await main.getByRole("button", { name: "그사이 보관할 문서 Y 연결" }).click();
+    const archiveFirst = async (route) => {
+      await api.send("DELETE", `/research/documents/${docY.id}`, { expectedVersion: docY.version });
+      await route.continue();
+    };
+    await page.route("**/publication-preview?*", archiveFirst, { times: 1 });
+    sent = releases.length;
+    await publishButton().click();
+    const savedOnly = main.getByRole("alert").filter({ hasText: "저장은 했습니다(v1). 보관한 문서·자료가 연결되어 있어 발행하지 못했습니다." });
+    check("WP14. M1: saved but blocked: says both and names the document", (await appears(savedOnly.getByRole("link", { name: "그사이 보관할 문서 Y" }))) && releases.length === sent);
+    await main.getByRole("region", { name: "연결 문서" }).locator("li", { hasText: "그사이 보관할 문서 Y" }).getByRole("button", { name: "연결 해제" }).click();
+    await publishButton().click();
+    check("WP14. M1: published after unlinking", (await appears(done("발행했습니다 · v2"))) && releases.length === sent + 1);
+  }
+
   // 375px와 키보드
+  await page.goto(U(`/write/${id}/`));
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
   await page.setViewportSize({ width: 375, height: 740 });
   const three = [saveButton(), publishButton("다시 발행"), main.getByRole("button", { name: "미리보기", exact: true })];
   const boxes = await Promise.all(three.map((b) => b.boundingBox()));

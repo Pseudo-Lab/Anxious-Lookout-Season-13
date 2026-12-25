@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { FetchFailure } from "@/lib/api/client";
 import { getPostPublicationPreview, listPostVersions, unpublishPost } from "@/lib/posts/api";
 import { postErrorMessage } from "@/lib/posts/errors";
+import { ignoreHeldEnter, pressOnce } from "@/lib/press";
 import type { PublishOutcome } from "@/lib/posts/publish";
 import type { Post, PostPublicationPreview, PostVersion } from "@/lib/posts/types";
 import { usePublish } from "@/lib/posts/usePublish";
@@ -81,7 +82,7 @@ export default function PublishPanel({ post, onChanged }: { post: Post; onChange
     clear();
     setWorking("publish");
     const shown = preview?.versionId === version.id ? preview : null;
-    const out = await publishVersion(post, version.id, shown);
+    const out = await publishVersion(post, version.id, { preview: shown });
     if (out.kind === "published") {
       setOpened(null);
       setNote(`발행했습니다 · v${version.number}`);
@@ -148,7 +149,7 @@ export default function PublishPanel({ post, onChanged }: { post: Post; onChange
         <p className="text-xs text-stone-500">삭제한 글은 발행할 수 없습니다.</p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void publish(latest)} disabled={locked} className={PUBLISH_CLASS}>
+          <button type="button" onClick={(e) => pressOnce(e, () => void publish(latest))} onKeyDown={ignoreHeldEnter} disabled={locked} className={PUBLISH_CLASS}>
             {working === "publish" ? "발행 중..." : pub ? "다시 발행" : "발행"}
           </button>
           {previewButton(latest, "미리보기")}
@@ -157,7 +158,7 @@ export default function PublishPanel({ post, onChanged }: { post: Post; onChange
       )}
       {note && <Notice tone="success">{note}</Notice>}
       {trouble?.kind === "blocked" ? (
-        <ArchivedRefs documentIds={trouble.preview.documentIds} materialIds={trouble.preview.materialIds} always />
+        <ArchivedRefs documentIds={trouble.preview.documentIds} materialIds={trouble.preview.materialIds} stopped="발행" always />
       ) : (
         trouble && <PublishFailure outcome={trouble} />
       )}
@@ -186,7 +187,7 @@ export default function PublishPanel({ post, onChanged }: { post: Post; onChange
                 ))}
               </select>
             </label>
-            <button type="button" onClick={() => void publish(old)} disabled={locked} className="rounded-lg border border-emerald-600 px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">
+            <button type="button" onClick={(e) => pressOnce(e, () => void publish(old))} onKeyDown={ignoreHeldEnter} disabled={locked} className="rounded-lg border border-emerald-600 px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">
               이 버전 발행
             </button>
             {previewButton(old, "이 버전 미리보기")}

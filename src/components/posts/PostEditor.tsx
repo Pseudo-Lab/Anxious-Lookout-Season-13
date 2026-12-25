@@ -6,6 +6,7 @@ import type { FetchFailure } from "@/lib/api/client";
 import { useAuth } from "@/hooks/useAuth";
 import { commitPostDraft, discardPostDraft, getPost, getPostDraft, resolvePostMaterials } from "@/lib/posts/api";
 import { postErrorMessage } from "@/lib/posts/errors";
+import { ignoreHeldEnter, pressOnce } from "@/lib/press";
 import type { PublishOutcome } from "@/lib/posts/publish";
 import type { Post, PostDraft, PostMaterialSource, PostText } from "@/lib/posts/types";
 import { usePublish } from "@/lib/posts/usePublish";
@@ -24,7 +25,7 @@ import { Field, inputClass } from "@/components/research/ItemForms";
 import Notice from "@/components/research/Notice";
 import ArchivedRefs from "./ArchivedRefs";
 import DocumentLinks from "./DocumentLinks";
-import DraftPreview from "./DraftPreview";
+import DraftPreview, { usePreviewRefs } from "./DraftPreview";
 import MaterialLinks, { MATERIAL_MAX } from "./MaterialLinks";
 import PostMetaDiff from "./PostMetaDiff";
 import PublishFailure from "./PublishFailure";
@@ -248,6 +249,7 @@ export default function PostEditor({
   const [done, setDone] = useState<{ number: number; slug?: string } | null>(null);
   const [trouble, setTrouble] = useState<{ outcome: Exclude<PublishOutcome, { kind: "published" }>; savedNumber?: number } | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  const previewRefs = usePreviewRefs(previewing && !bodyProblem, values);
   const [comparing, setComparing] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [showServerDiff, setShowServerDiff] = useState(false);
@@ -403,10 +405,15 @@ export default function PostEditor({
     const stored = await store();
     if (!stored) return false;
     const version = stored.post.latestVersion;
-    const outcome = await publishVersion(stored.post, version.id);
+    const outcome = await publishVersion(stored.post, version.id, { refs: previewRefs.shown });
     if (outcome.kind === "published") {
       setDone({ number: version.number, slug: outcome.slug });
       return false;
+    }
+    // 펼쳐 둔 미리보기를 지금 상태로 바꿔 보인다. 발행은 사용자가 다시 누른다
+    if (outcome.kind === "moved" && previewRefs.shown) {
+      if (outcome.refs) previewRefs.show(outcome.refs);
+      else await previewRefs.reload();
     }
     setTrouble({ outcome, ...(stored.created ? { savedNumber: version.number } : {}) });
     if (outcome.kind === "moved" && outcome.now && outcome.now.latestVersion.id !== version.id) setComparing(true);
@@ -573,7 +580,7 @@ export default function PostEditor({
         </Notice>
       )}
 
-      {(rejected(stopped) || rejected(failure)) && <ArchivedRefs documentIds={values.documentIds} materialIds={values.materialIds} />}
+      {(rejected(stopped) || rejected(failure)) && <ArchivedRefs documentIds={values.documentIds} materialIds={values.materialIds} stopped="저장" />}
 
       {post && contentMoved && (
         <Notice tone="info">
@@ -595,7 +602,13 @@ export default function PostEditor({
       {failure && <ErrorNotice failure={failure} prefix="저장하지 못했습니다." describe={postErrorMessage} />}
       {trouble &&
         (trouble.outcome.kind === "blocked" ? (
-          <ArchivedRefs documentIds={values.documentIds} materialIds={values.materialIds} always />
+          <ArchivedRefs
+            documentIds={trouble.outcome.preview.documentIds}
+            materialIds={trouble.outcome.preview.materialIds}
+            stopped="발행"
+            savedNumber={trouble.savedNumber}
+            always
+          />
         ) : (
           <PublishFailure outcome={trouble.outcome} savedNumber={trouble.savedNumber} />
         ))}
@@ -616,7 +629,8 @@ export default function PostEditor({
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          onClick={() => void finish("commit", commit)}
+          onClick={(e) => pressOnce(e, () => void finish("commit", commit))}
+          onKeyDown={ignoreHeldEnter}
           disabled={blocked}
           className="rounded-lg border border-indigo-600 px-4 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
         >
@@ -624,8 +638,10 @@ export default function PostEditor({
         </button>
         <button
           type="button"
-          onClick={() => void finish("publish", publish)}
-          disabled={blocked}
+          onClick={(e) => pressOnce(e, () => void finish("publish", publish))}
+          onKeyDown={ignoreHeldEnter}
+          // 펼친 미리보기를 아직 읽는 중이면 무엇이 공개되는지 보이지 않는다
+          disabled={blocked || (previewing && !previewRefs.shown)}
           className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
         >
           {finishing === "publish" ? "발행 중..." : confirming ? "비교했고 이 내용으로 발행" : post?.publication ? "다시 발행" : "발행"}
@@ -666,7 +682,7 @@ export default function PostEditor({
           </button>
         )}
       </div>
-      {previewing && !bodyProblem && <DraftPreview values={values} post={post} author={user?.login ?? ""} />}
+      {previewing && !bodyProblem && <DraftPreview values={values} refs={previewRefs.shown} post={post} author={user?.login ?? ""} />}
     </div>
   );
 }
