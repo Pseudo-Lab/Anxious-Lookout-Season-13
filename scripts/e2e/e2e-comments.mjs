@@ -1115,6 +1115,8 @@ try {
     await title.fill("제목만 고침");
     check("C15. post: typing again starts a new draft", await until(async () => (await draftNow())?.title === "제목만 고침"));
     await title.fill(before.latestVersion.title);
+    // 1초 안에 이어 누른 것은 한 번으로 본다(#153)
+    await page.waitForTimeout(1100);
     await saveButton.click();
     await until(async () => (await draftNow()) === null);
     await main.getByRole("button", { name: /^편집 닫기/ }).click();

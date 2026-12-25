@@ -1,51 +1,47 @@
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 
+/** 이 안에 이어 누른 것은 한 번으로 본다. 결과를 읽고 일부러 다시 누르는 데는 이보다 오래 걸린다. */
+export const REPEAT_MS = 1000;
+/** 손가락으로 같은 자리를 두 번 누를 때 어긋나는 거리(px) */
+const NEAR = 40;
+
 export interface Press {
-  // MouseEvent.detail: 이어서 누른 횟수(운영체제의 더블클릭 간격 기준). 키보드는 0
-  detail: number;
   timeStamp: number;
-  // 키보드이거나 브라우저가 알려 주지 않으면 비어 있다
-  pointerType?: string;
-  // 앞에서 누른 버튼을 또 눌렀는지, 앞에서 누른 자리인지
-  sameTarget: boolean;
-  samePlace: boolean;
+  // MouseEvent.detail: 이어서 누른 횟수. 키보드로 누르면 0이고 그때 좌표는 뜻이 없다
+  detail: number;
+  x: number;
+  y: number;
 }
 
-/** 앞에서 받아들인 누름(before: 그 시각)에 이어진 더블클릭·더블탭인지. */
-export function isDoublePress(before: number, press: Press): boolean {
-  const gap = press.timeStamp - before;
-  if (press.detail > 1) return gap < 1000;
-  if (gap >= 500) return false;
-  // 손가락은 횟수가 늘지 않는 브라우저가 있다
-  if (press.pointerType === "touch" || press.pointerType === "pen") return press.sameTarget || press.samePlace;
-  // 결과 알림이 끼어들어 버튼이 밀리면 같은 자리의 두 번째 클릭이 다른 요소에 닿는다
-  if (press.pointerType === "mouse") return !press.sameTarget && press.samePlace;
-  return press.sameTarget;
+/**
+ * 앞의 누름에 이어진 것인지. sameTarget: 같은 버튼을 다시 눌렀는지.
+ * 입력 장치는 보지 않는다: WebKit은 더블탭도 pointerType "mouse", detail 1인 click 두 번으로 알린다.
+ */
+export function isRepeat(before: Press, next: Press, sameTarget: boolean): boolean {
+  if (next.timeStamp - before.timeStamp >= REPEAT_MS) return false;
+  if (sameTarget || next.detail > 1) return true;
+  // 결과 알림이 끼어들어 버튼이 밀리면 같은 자리의 두 번째 누름이 다른 버튼이나 링크에 닿는다
+  return before.detail > 0 && next.detail > 0 && Math.abs(next.x - before.x) <= NEAR && Math.abs(next.y - before.y) <= NEAR;
 }
+
+const pressOf = (e: { timeStamp: number; detail: number; clientX: number; clientY: number }): Press => ({ timeStamp: e.timeStamp, detail: e.detail, x: e.clientX, y: e.clientY });
 
 let stopGuard: (() => void) | null = null;
 
 /**
- * 더블클릭을 한 번으로 본다(#153 F3). 요청 중 잠금만으로는 첫 요청이 빨리 끝난 뒤에 온 두 번째 클릭을 막지 못한다.
- * 이어진 클릭은 화면 어디에 닿든 버린다. 따로 누른 클릭이 오면 거르기를 끝낸다.
+ * 이어 누른 것을 한 번으로 본다(#153 F3). 요청 중 잠금만으로는 첫 요청이 빨리 끝난 뒤에 온 두 번째 누름을 막지 못한다.
+ * 이어진 누름은 화면 어디에 닿든 버린다. 이어지지 않은 누름이 오면 거르기를 끝낸다.
  */
 export function pressOnce(e: ReactMouseEvent<HTMLElement>, action: () => void) {
   stopGuard?.();
   const button = e.currentTarget;
-  const { clientX, clientY } = e;
-  let last = e.timeStamp;
-  const guard = (next: MouseEvent) => {
-    const double = isDoublePress(last, {
-      detail: next.detail,
-      timeStamp: next.timeStamp,
-      pointerType: (next as Partial<PointerEvent>).pointerType,
-      sameTarget: button.contains(next.target as Node | null),
-      samePlace: Math.abs(next.clientX - clientX) <= 10 && Math.abs(next.clientY - clientY) <= 10,
-    });
-    if (!double) return stopGuard?.();
-    last = next.timeStamp;
-    next.preventDefault();
-    next.stopPropagation();
+  let last = pressOf(e);
+  const guard = (event: MouseEvent) => {
+    const next = pressOf(event);
+    if (!isRepeat(last, next, button.contains(event.target as Node | null))) return stopGuard?.();
+    last = next;
+    event.preventDefault();
+    event.stopPropagation();
   };
   window.addEventListener("click", guard, true);
   stopGuard = () => {

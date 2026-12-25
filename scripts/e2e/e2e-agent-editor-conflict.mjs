@@ -97,6 +97,8 @@ try {
   await main.locator('[data-diff="del"]', { hasText: "다른 작성자가 저장한 글" }).waitFor();
   await main.locator('[data-diff="add"]', { hasText: "보존할 내 글 입력" }).waitFor();
   assert.equal((await get(`/posts/${initial.id}`)).latestVersion.id, other.latestVersion.id);
+  // 1초 안에 이어 누른 것은 한 번으로 본다(#153)
+  await page.waitForTimeout(1100);
   await main.getByRole("button", { name: "비교했고 이 내용으로 저장" }).click();
   await main.getByText(/^저장했습니다 · v\d+$/).waitFor();
   const savedPost = await get(`/posts/${initial.id}`);

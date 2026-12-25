@@ -1,33 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { isDoublePress, type Press } from "./press";
+import { isRepeat, type Press } from "./press";
 
-const press = (timeStamp: number, more: Partial<Press> = {}): Press => ({ timeStamp, detail: 1, pointerType: "mouse", sameTarget: true, samePlace: true, ...more });
+const at = (timeStamp: number, more: Partial<Press> = {}): Press => ({ timeStamp, detail: 1, x: 100, y: 200, ...more });
+const first = at(1000);
 
-describe("isDoublePress (#153 F3)", () => {
-  it("the second click of a double click is not another press, wherever it lands", () => {
-    expect(isDoublePress(1000, press(1243, { detail: 2 }))).toBe(true);
-    expect(isDoublePress(1000, press(1900, { detail: 2, sameTarget: false }))).toBe(true);
-    expect(isDoublePress(1243, press(1480, { detail: 3 }))).toBe(true);
-    // 버튼이 밀려 다른 요소에 닿으면 횟수가 1로 돌아갈 수 있다
-    expect(isDoublePress(1000, press(1243, { sameTarget: false }))).toBe(true);
+describe("isRepeat (#153 F3)", () => {
+  it("the same button again within a second is one press, whatever the event says about the device", () => {
+    // WebKit 터치: 두 번 모두 pointerType "mouse", detail 1 (리뷰가 재현한 간격)
+    for (const gap of [242, 310, 999]) expect(isRepeat(first, at(1000 + gap), true)).toBe(true);
+    // 마우스 더블클릭
+    expect(isRepeat(first, at(1243, { detail: 2 }), true)).toBe(true);
+    // 키보드
+    expect(isRepeat(at(1000, { detail: 0, x: 0, y: 0 }), at(1300, { detail: 0, x: 0, y: 0 }), true)).toBe(true);
   });
-  it("a separate click is a press", () => {
-    expect(isDoublePress(1000, press(1300))).toBe(false);
-    expect(isDoublePress(1000, press(1300, { sameTarget: false, samePlace: false }))).toBe(false);
-    expect(isDoublePress(1000, press(1600, { sameTarget: false }))).toBe(false);
-    expect(isDoublePress(1000, press(9000, { detail: 2 }))).toBe(false);
+  it("a press a second later is deliberate", () => {
+    for (const detail of [0, 1, 2]) expect(isRepeat(first, at(2000, { detail }), true)).toBe(false);
   });
-  it("a double tap is one press; a tap elsewhere is not part of it", () => {
-    expect(isDoublePress(1000, press(1250, { pointerType: "touch" }))).toBe(true);
-    expect(isDoublePress(1000, press(1250, { pointerType: "touch", sameTarget: false }))).toBe(true);
-    expect(isDoublePress(1000, press(1250, { pointerType: "touch", sameTarget: false, samePlace: false }))).toBe(false);
-    expect(isDoublePress(1000, press(1700, { pointerType: "touch" }))).toBe(false);
+  it("the second press may land on another element that moved to the same place", () => {
+    expect(isRepeat(first, at(1242), false)).toBe(true);
+    expect(isRepeat(first, at(1242, { x: 125, y: 180 }), false)).toBe(true);
+    expect(isRepeat(first, at(1242, { detail: 2, x: 160 }), false)).toBe(true);
   });
-  it("keys: only the same button again right away", () => {
-    for (const pointerType of ["", undefined]) {
-      expect(isDoublePress(1000, press(1250, { detail: 0, pointerType }))).toBe(true);
-      expect(isDoublePress(1000, press(1250, { detail: 0, pointerType, sameTarget: false }))).toBe(false);
-      expect(isDoublePress(1000, press(1700, { detail: 0, pointerType }))).toBe(false);
-    }
+  it("another element somewhere else is its own press", () => {
+    expect(isRepeat(first, at(1242, { x: 190 }), false)).toBe(false);
+    expect(isRepeat(first, at(1242, { y: 300 }), false)).toBe(false);
+    // 키보드로 다른 버튼을 누르면 좌표가 같아도(0,0) 다른 누름이다
+    expect(isRepeat(at(1000, { detail: 0, x: 0, y: 0 }), at(1300, { detail: 0, x: 0, y: 0 }), false)).toBe(false);
   });
 });

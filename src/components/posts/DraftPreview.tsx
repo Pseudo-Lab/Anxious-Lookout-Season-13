@@ -39,7 +39,10 @@ export function usePreviewRefs(open: boolean, { documentIds, materialIds }: Post
   return { shown: open && result?.ok ? result.data : null, reload, show: (refs: PublishRefs) => setResult({ ok: true, status: 200, data: refs }) };
 }
 
-/** 편집기의 지금 입력을 발행했을 때의 모습(#153). 저장하지 않고 화면에서 만든다. */
+/**
+ * 편집기의 지금 입력을 발행했을 때의 모습(#153). 저장하지 않고 화면에서 만든다.
+ * refs가 오면 바로 보인다(그때부터 발행할 수 있다). 현재 공개본이 늦거나 실패하면 비교만 없다.
+ */
 export default function DraftPreview({ values, refs, post, author }: { values: PostText; refs: PublishRefs | null; post: Post | null; author: string }) {
   const shown = useDeferredValue(values);
   const pub = post?.publication ?? null;
@@ -49,7 +52,7 @@ export default function DraftPreview({ values, refs, post, author }: { values: P
   return (
     <section aria-label="미리보기" className="space-y-3">
       {current.result && !current.result.ok && <ErrorNotice failure={current.result.failure} prefix="현재 공개본을 불러오지 못해 비교를 보일 수 없습니다." describe={postErrorMessage} />}
-      {refs && current.result ? (
+      {refs ? (
         <PublicationPreview
           next={{
             ...shown,
@@ -58,7 +61,7 @@ export default function DraftPreview({ values, refs, post, author }: { values: P
             coverImageUrl: shown.coverImageId ? ownImageUrl(shown.coverImageId) : null,
             author,
           }}
-          current={current.result.ok ? current.result.data : null}
+          current={current.result?.ok ? current.result.data : null}
           authorDocs={pub?.documents}
         />
       ) : (

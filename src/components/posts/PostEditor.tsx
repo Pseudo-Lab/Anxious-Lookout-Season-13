@@ -640,7 +640,7 @@ export default function PostEditor({
           type="button"
           onClick={(e) => pressOnce(e, () => void finish("publish", publish))}
           onKeyDown={ignoreHeldEnter}
-          // 펼친 미리보기를 아직 읽는 중이면 무엇이 공개되는지 보이지 않는다
+          // 펼친 미리보기에 공개될 문서·자료가 보인 뒤에만 발행한다(DraftPreview도 같은 값으로 그린다)
           disabled={blocked || (previewing && !previewRefs.shown)}
           className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
         >
