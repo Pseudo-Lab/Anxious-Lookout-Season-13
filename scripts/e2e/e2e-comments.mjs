@@ -588,11 +588,11 @@ try {
 
   // C9. 발행 중·발행 취소 뒤에도 달 수 있고 공개 화면·미리보기에는 없다. 댓글은 글 버전을 올리지 않는다
   const before = (await api.get(`/research/posts/${post.id}`)).version;
-  await main.getByRole("button", { name: "발행 미리보기" }).click();
-  await main.getByRole("button", { name: "이 버전 발행" }).waitFor();
   const publish = main.getByRole("region", { name: "발행" });
+  await publish.getByRole("button", { name: "미리보기", exact: true }).click();
+  await publish.locator(".post-body").waitFor();
   check("C9. publish preview has no comment traces", (await publish.locator(".post-body").count()) === 1 && (await publish.locator("[data-leaf], mark, .comment-button").count()) === 0);
-  await main.getByRole("button", { name: "이 버전 발행" }).click();
+  await publish.getByRole("button", { name: "발행", exact: true }).click();
   await until(async () => (await api.get(`/research/posts/${post.id}`)).publication);
   await open();
   await leaf(P2.id).selectText();
@@ -1091,7 +1091,7 @@ try {
   // C15. #141 고쳤다가 되돌린 초안을 저장: 버전도 댓글도 그대로, 초안은 남지 않는다. 제목만 바꾸면 새 버전이다
   {
     const note = main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다.");
-    const saveButton = main.getByRole("button", { name: "새 버전으로 저장" });
+    const saveButton = main.getByRole("button", { name: "임시저장", exact: true });
     const now = () => api.get(`/research/posts/${post.id}`);
     const draftNow = async () => (await api.get(`/research/posts/${post.id}/draft`)).draft;
     const title = main.getByLabel("제목", { exact: true });
@@ -1122,7 +1122,7 @@ try {
     await main.getByRole("button", { name: "내용 수정" }).click();
     await title.fill("제목만 고침");
     await saveButton.click();
-    await main.getByRole("button", { name: "내용 수정" }).waitFor();
+    await main.getByText(/^저장했습니다 · v\d+$/).waitFor();
     check("C15. post: a new title alone makes a version", (await now()).latestVersion.number === before.latestVersion.number + 1);
   }
 } catch (e) {

@@ -92,13 +92,13 @@ try {
   await page.unroute(endpoint, failGet);
   await main.getByRole("button", { name: "최신 글을 불러와 계속" }).click();
   await main.getByText("초안 자동 저장됨").waitFor();
-  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await main.getByRole("button", { name: "임시저장", exact: true }).click();
   await main.getByRole("button", { name: "비교했고 이 내용으로 저장" }).waitFor();
   await main.locator('[data-diff="del"]', { hasText: "다른 작성자가 저장한 글" }).waitFor();
   await main.locator('[data-diff="add"]', { hasText: "보존할 내 글 입력" }).waitFor();
   assert.equal((await get(`/posts/${initial.id}`)).latestVersion.id, other.latestVersion.id);
   await main.getByRole("button", { name: "비교했고 이 내용으로 저장" }).click();
-  await main.getByRole("button", { name: "내용 수정" }).waitFor();
+  await main.getByText(/^저장했습니다 · v\d+$/).waitFor();
   const savedPost = await get(`/posts/${initial.id}`);
   assert.equal(savedPost.latestVersion.number, other.latestVersion.number + 1);
   assert.equal(savedPost.latestVersion.textProjection.trim(), "보존할 내 글 입력");

@@ -71,6 +71,14 @@ const draftParam = async () => {
 };
 const idParam = () => /* #119 B2 경로형 */ new URL(page.url()).pathname.split("/").filter(Boolean).pop();
 const saved = () => main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 10000 });
+// #153 임시저장은 편집기를 연 채로 둔다. 저장한 글 화면을 보려면 편집을 닫는다.
+const saveButton = () => main.getByRole("button", { name: "임시저장", exact: true });
+async function saveAndClose() {
+  await saveButton().click();
+  await main.getByText(/^저장했습니다 · v\d+$/).waitFor({ timeout: 20000 });
+  await main.getByRole("button", { name: /^편집 닫기/ }).click();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 20000 });
+}
 // #32 본문은 블록 편집기다. 전부 지우고 줄마다 입력한다(입력 규칙: "# " 제목, **굵게**, `코드`). 줄 사이는 Enter(새 문단).
 const bodyBox = () => main.locator(".ProseMirror");
 async function writeBody(lines) {
@@ -222,10 +230,13 @@ check(
     (await appears(mats.locator("li", { hasText: "문서 A의 자료" }).getByText("문서에서 자동 포함", { exact: false }))) &&
     (await appears(mats.locator("li", { hasText: "직접 고른 자료" }).getByText("직접 추가")))
 );
-await main.getByRole("button", { name: "글 저장" }).click();
+// 새 글을 임시저장해도 편집을 계속할 수 있고, 새로고침하면 만들어진 글로 간다
+await saveButton().click();
+check("WP3. #153: saved as v1, the editor stays open", (await appears(main.getByText("저장했습니다 · v1", { exact: true }))) && (await bodyBox().isVisible()) && (await main.getByLabel("제목").inputValue()) === "첫 글");
+await page.reload();
 await page.waitForURL(/\/write\/[0-9a-f-]{36}\//);
 const postId = idParam();
-check("WP3. commit opens post page", await appears(main.getByRole("heading", { name: "첫 글" })));
+check("WP3. reloading after the first save opens the post page", await appears(main.getByRole("heading", { name: "첫 글" })));
 const p1 = await api.get(`/research/posts/${postId}`);
 const slug1 = p1.latestVersion.slug;
 check(
@@ -263,7 +274,7 @@ check(
   await page.route("**/api/research/post-images", hold);
   await uploadViaToolbar({ name: "slow.png", mimeType: "image/png", buffer: PNG });
   await main.getByText("이미지를 올리는 중입니다", { exact: false }).waitFor();
-  check("WP3b. save/discard locked during upload", (await main.getByRole("button", { name: "글 저장" }).isDisabled()) && (await main.getByRole("button", { name: "초안 버리기…" }).isDisabled()));
+  check("WP3b. save/discard locked during upload", (await saveButton().isDisabled()) && (await main.getByRole("button", { name: "초안 버리기…" }).isDisabled()));
   await main.getByLabel("제목").fill("업로드 중 바꾼 제목");
   // #44: 도구 막대 업로드는 올리기 시작한 자리(자리표시)에 넣는다. 그 자리는 두고 앞에 글을 더 쓴다(자리를 지우는 경우는 WP3b2)
   await bodyBox().click();
@@ -283,7 +294,7 @@ check(
       (await main.getByRole("button", { name: "태그 업로드중 빼기" }).count()) === 1,
     JSON.stringify(body)
   );
-  check("WP3b. save unlocked after upload", !(await main.getByRole("button", { name: "글 저장" }).isDisabled()));
+  check("WP3b. save unlocked after upload", !(await saveButton().isDisabled()));
   await saved();
   const d = await api.get(`/research/post-drafts/${await draftParam()}`);
   check(
@@ -343,7 +354,7 @@ check(
   await page.keyboard.insertText("민감한표식" + "x".repeat(20001));
   const reason = main.getByText("저장할 수 있는 크기·개수 상한을 넘었습니다", { exact: false });
   check("WP3c. M1: over-limit body shows the reason", await appears(reason));
-  check("WP3c. M1: save blocked while the body is invalid", await main.getByRole("button", { name: "글 저장" }).isDisabled());
+  check("WP3c. M1: save blocked while the body is invalid", await saveButton().isDisabled());
   check("WP3c. M1: explicit discard stays available", !(await main.getByRole("button", { name: "초안 버리기…" }).isDisabled()));
   const prevented = await page.evaluate(() => {
     const e = new Event("beforeunload", { cancelable: true });
@@ -357,7 +368,7 @@ check(
   const restoredOk = async () =>
     (await appears(reason)) &&
     (await bodyBox().innerText()).includes("kept-valid민감한표식" + "x".repeat(100)) &&
-    (await main.getByRole("button", { name: "글 저장" }).isDisabled());
+    (await saveButton().isDisabled());
   // round3 M1: 브라우저 저장소가 가득 차 쓰기가 실패해도(QuotaExceededError) 내부 이동 뒤 입력을 잃지 않는다
   await page.evaluate(() => {
     window.__setItem = Storage.prototype.setItem;
@@ -392,8 +403,8 @@ check(
   await page.waitForURL(/\/write\/new\/\?draft=/);
   check("WP3c. round4: after cancelling the leave, the unsaved body is still restored", await restoredOk());
   await writeBody(["kept-valid 고침"]);
-  check("WP3c. M1: fixing the body lifts the block", (await reason.count()) === 0 && !(await main.getByRole("button", { name: "글 저장" }).isDisabled()));
-  await main.getByRole("button", { name: "글 저장" }).click();
+  check("WP3c. M1: fixing the body lifts the block", (await reason.count()) === 0 && !(await saveButton().isDisabled()));
+  await saveAndClose();
   await page.waitForURL(/\/write\/[0-9a-f-]{36}\//);
   const fixed = await api.get(`/research/posts/${idParam()}`);
   check("WP3c. M1: saved version equals what the screen showed", fixed.latestVersion.textProjection === "kept-valid 고침", JSON.stringify(fixed.latestVersion.textProjection));
@@ -521,7 +532,7 @@ for (const kind of ["over the limit", "rejected"]) {
   await main.getByRole("button", { name: "초안 이어서 편집" }).click();
   await bodyBox().waitFor({ timeout: 15000 });
   await title.fill("되돌린 초안");
-  await main.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await saveButton().click();
   const told = await appears(main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다."));
   check(`WP3g. ${kind}: resumed draft undone and saved: no draft left`, told && (await draftNow()) === null);
   try {
@@ -671,14 +682,14 @@ for (const kind of ["over the limit", "rejected"]) {
   await saved();
   const d4 = await api.get(`/research/post-drafts/${await draftParam()}`);
   check("WP4. W3: materials-only draft", d4.documentIds.length === 0 && JSON.stringify(d4.materialIds) === JSON.stringify([matA.id]), JSON.stringify(d4));
-  await main.getByRole("button", { name: "글 저장" }).click();
+  await saveAndClose();
   await page.waitForURL(/\/write\/[0-9a-f-]{36}\//);
   const p4 = await api.get(`/research/posts/${idParam()}`);
   check("WP4. W3: materials-only post saved", p4.latestVersion.documentIds.length === 0 && JSON.stringify(p4.latestVersion.materialIds) === JSON.stringify([matA.id]));
   const pub4 = main.getByRole("region", { name: "발행" });
-  await pub4.getByRole("button", { name: "발행 미리보기" }).click();
+  await pub4.getByRole("button", { name: "미리보기", exact: true }).click();
   check("WP4. W3: preview lists public material title + URL", await appears(pub4.getByText("문서 A의 자료 — https://example.com/source-a")));
-  await pub4.getByRole("button", { name: "이 버전 발행" }).click();
+  await pub4.getByRole("button", { name: "발행", exact: true }).click();
   await pub4.getByText("발행했습니다", { exact: false }).waitFor();
   const anon = await (await browser.newContext()).newPage();
   await anon.goto(U("/posts/"));
@@ -784,8 +795,7 @@ await writeBody(["# 첫 글 본문", "두 번째 버전 문장"]);
 await main.getByLabel("태그", { exact: true }).fill("v2");
 await main.getByLabel("태그", { exact: true }).press("Enter");
 await saved();
-await main.getByRole("button", { name: "새 버전으로 저장" }).click();
-await main.getByRole("button", { name: "내용 수정" }).waitFor();
+await saveAndClose();
 {
   const v2 = (await api.get(`/research/posts/${postId}`)).latestVersion;
   check("WP5. new version saved, slug kept, removed material gone", v2.number === 2 && v2.slug === slug1 && JSON.stringify(v2.materialIds) === JSON.stringify([matA.id]), JSON.stringify(v2));
@@ -801,13 +811,16 @@ await cmp.getByRole("button", { name: "비교 닫기" }).click();
 const pub = main.getByRole("region", { name: "발행" });
 check("WP6. not published yet", await appears(pub.getByText("미발행", { exact: true })));
 const v1Id = p1.latestVersion.id;
+// #153 이전 버전 발행은 접혀 있다
+check("WP6. #153: publishing an older version is folded away", !(await pub.getByLabel("발행할 버전").isVisible()));
+await pub.getByText("이전 버전 발행", { exact: true }).click();
 await pub.getByLabel("발행할 버전").selectOption(v1Id);
-await pub.getByRole("button", { name: "발행 미리보기" }).click();
+await pub.getByRole("button", { name: "이 버전 미리보기" }).click();
 check("WP6. preview lists based-on documents (#119 F4)", await appears(pub.getByText("바탕이 된 참고 문서 (1)")));
 check("WP6. preview marks private document hidden from readers", await appears(pub.getByText(/바탕 문서 A — 숨김/)));
 check("WP6. W3: preview lists 2 public materials (title + URL only)", await appears(pub.getByText("함께 공개되는 자료 (2)")));
 check("WP6. page preview renders the article", await appears(pub.locator("article h1", { hasText: "첫 글" })));
-await pub.getByRole("button", { name: "이 버전 발행" }).click();
+await pub.getByRole("button", { name: "이 버전 발행", exact: true }).click();
 check("WP6. published note", await appears(pub.getByText("발행했습니다", { exact: false })));
 {
   // #109: 발행된 글의 공개 주소는 발행 패널 링크로 한 번만 보인다.
@@ -867,21 +880,20 @@ check("WP6. status shows published v1 not latest", await appears(pub.getByText("
 }
 
 // WP7. 미리보기 뒤에 글이 바뀌면 발행하지 않고 다시 확인하게 한다
-await pub.getByLabel("발행할 버전").selectOption((await api.get(`/research/posts/${postId}`)).latestVersion.id);
-await pub.getByRole("button", { name: "발행 미리보기" }).click();
-await pub.getByRole("button", { name: "현재 공개본과 비교" }).waitFor();
+await pub.getByRole("button", { name: "미리보기", exact: true }).click();
+await pub.getByRole("button", { name: "현재 공개본과 비교" }).click();
 check("WP7. republish preview diffs against current publication", await appears(pub.locator('[data-diff="add"]', { hasText: "두 번째 버전 문장" })));
 {
   // 다른 탭에서 발행 취소(글 version 증가)
   const cur = await api.get(`/research/posts/${postId}`);
   await api.send("DELETE", `/research/posts/${postId}/publication`, { expectedVersion: cur.version });
-  await pub.getByRole("button", { name: "이 버전으로 다시 발행" }).click();
-  check("WP7. stale preview not published (conflict shown)", await appears(pub.getByText(/글이 그사이 바뀌었습니다|미리보기 뒤에/)));
+  await pub.getByRole("button", { name: "다시 발행", exact: true }).click();
+  check("WP7. stale state not published (told, no automatic retry)", await appears(pub.getByText("바뀌어 발행하지 않았습니다", { exact: false })));
   check("WP7. stale preview: still unpublished on server", (await api.get(`/research/posts/${postId}`)).publication === null);
 }
-// 충돌 뒤에는 새 상태(발행 취소됨)로 미리보기를 다시 보여 준다. 다시 확인하고 발행한다.
-await pub.getByRole("button", { name: "이 버전 발행" }).click();
-check("WP7. publish v2 after re-preview", await appears(pub.getByText("발행했습니다", { exact: false })));
+// 충돌 뒤에는 새 상태(발행 취소됨)를 보인다. 다시 눌러야 발행한다.
+await pub.getByRole("button", { name: "발행", exact: true }).click();
+check("WP7. publish v2 by pressing again", await appears(pub.getByText("발행했습니다", { exact: false })));
 check("WP7. server publication is v2", (await api.get(`/research/posts/${postId}`)).publication?.versionId === (await api.get(`/research/posts/${postId}`)).latestVersion.id);
 
 // WP12b. 기존 글 편집 중 도구 막대 업로드(#44): 응답을 기다리는 동안 '편집 닫기'·저장도 잠긴다(F1 terminal action).
@@ -903,7 +915,7 @@ await uploadViaToolbar({ name: "spare.webp", mimeType: "image/webp", buffer: Buf
 await main.getByText("이미지를 올리는 중입니다", { exact: false }).waitFor();
 check(
   "WP12b. close/save locked while uploading in an existing post",
-  (await main.getByRole("button", { name: "편집 닫기(초안 유지)" }).isDisabled()) && (await main.getByRole("button", { name: "새 버전으로 저장" }).isDisabled())
+  (await main.getByRole("button", { name: "편집 닫기(초안 유지)" }).isDisabled()) && (await saveButton().isDisabled())
 );
 releaseSpare();
 await main.getByText("이미지를 올리는 중입니다", { exact: false }).waitFor({ state: "detached", timeout: 15000 });
@@ -931,8 +943,7 @@ check("WP13. unpublished note", await appears(pub.getByText("발행을 취소했
   check("WP13. unpublished image no longer public", (await anon.request.get(U(`/api/media/post-images/${IMG}`))).status() === 404);
   await anon.context().close();
 }
-await pub.getByRole("button", { name: "발행 미리보기" }).click();
-await pub.getByRole("button", { name: "이 버전 발행" }).click();
+await pub.getByRole("button", { name: "발행", exact: true }).click();
 check("WP13. #37 setup: published again", await appears(pub.getByText("발행했습니다", { exact: false })));
 // 발행 뒤 글을 다시 불러온 상태(새 version)에서 지운다
 await pub.getByText("발행 중", { exact: true }).waitFor({ timeout: 10000 }).catch(() => {});
@@ -960,6 +971,160 @@ check("WP13. #37: a deleted post opened by address says it was deleted", await a
 // 주소로 바로 연 글 화면에서도 "← 내 글"이 목록으로 간다(Next 16.2 정적 경로의 client 이동이 주소를 바꾸지 않던 문제)
 await main.getByRole("link", { name: "← 내 글" }).click();
 check("WP13. #37: back link from a directly opened post reaches the list", await appears(main.getByRole("heading", { name: "내 글" }), 15000), page.url());
+
+// WP14. #153 편집기에서 한 번에 발행
+{
+  const publishButton = (name = "발행") => main.getByRole("button", { name, exact: true });
+  const done = (text) => main.getByRole("status").filter({ hasText: text });
+  const now = (id) => api.get(`/research/posts/${id}`);
+  const releases = [];
+  const onPublish = (r) => {
+    if (r.method() === "POST" && /\/publications$/.test(new URL(r.url()).pathname)) releases.push(r.url());
+  };
+  page.on("request", onPublish);
+  /** 다른 탭·에이전트의 저장 */
+  const saveElsewhere = async (id, text) => {
+    const cur = await now(id);
+    const content = { format: "post-blocks", version: 1, blocks: [{ id: crypto.randomUUID(), type: "paragraph", runs: [{ text, marks: [] }], align: "left" }] };
+    const { title, description, tags, coverImageId, documentIds, materialIds } = cur.latestVersion;
+    const d = (await api.send("POST", "/research/post-drafts", { title, description, tags, coverImageId, documentIds, materialIds, content, postId: id, basePostVersion: cur.version, baseVersionId: cur.latestVersion.id })).body;
+    return (await api.send("POST", `/research/post-drafts/${d.id}/commit`, { expectedDraftRevision: d.revision, expectedVersion: cur.version })).body.post;
+  };
+
+  // 새 글: 한 번 누르면 공개된다. 두 번 눌러도 발행은 하나다
+  await page.goto(U("/write/new/"));
+  await main.getByLabel("제목").fill("한 번에 발행");
+  await writeBody(["처음 공개한 문장"]);
+  await main.getByRole("button", { name: "문서 연결" }).click();
+  await main.getByLabel("연결할 문서 찾기").fill("바탕 문서 A");
+  await main.getByRole("button", { name: "바탕 문서 A 연결" }).click();
+  check("WP14. linked list tells what readers will see", (await appears(main.getByRole("region", { name: "연결 문서" }).getByText("비공개", { exact: true }))) && (await appears(main.getByText("글과 함께 공개", { exact: true }))));
+  await main.getByRole("button", { name: "미리보기", exact: true }).click();
+  const preview = main.getByRole("region", { name: "미리보기" });
+  check("WP14. optional preview: unsaved input as readers see it, nothing to compare yet", (await appears(preview.locator("article").getByText("처음 공개한 문장"))) && (await appears(preview.getByText(/바탕 문서 A — 숨김/))) && (await preview.getByRole("button", { name: "현재 공개본과 비교" }).count()) === 0 && releases.length === 0);
+  await main.getByRole("button", { name: "미리보기 닫기" }).click();
+  await publishButton().dblclick();
+  check("WP14. new post: one press publishes", await appears(done("발행했습니다 · v1")));
+  const href = await main.getByRole("link", { name: "공개 글 보기" }).getAttribute("href");
+  const slug = href?.split("/").filter(Boolean).pop();
+  const pubNow = await api.get(`/public/posts/${slug}`);
+  check("WP14. new post: public with the text on the screen, one release for a double click", pubNow.textProjection === "처음 공개한 문장" && releases.length === 1, JSON.stringify([pubNow.textProjection, releases.length]));
+  const id = pubNow.postId;
+
+  // 이어서 고친다: 임시저장은 공개본을 바꾸지 않고, 다시 발행은 최초 발행일과 목록 자리를 지킨다
+  check("WP14. the button now says publish again", await appears(publishButton("다시 발행")));
+  await writeBody(["고친 문장"]);
+  await saveButton().click();
+  check("WP14. saving keeps the public text", (await appears(done("저장했습니다 · v2"))) && (await api.get(`/public/posts/${slug}`)).textProjection === "처음 공개한 문장");
+  const later = async () => {
+    const text = { title: "나중에 발행한 글", description: "", tags: [], coverImageId: null, documentIds: [], materialIds: [], content: { format: "post-blocks", version: 1, blocks: [{ id: crypto.randomUUID(), type: "paragraph", runs: [{ text: "나중 글", marks: [] }], align: "left" }] } };
+    const d = (await api.send("POST", "/research/post-drafts", text)).body;
+    const { post } = (await api.send("POST", `/research/post-drafts/${d.id}/commit`, { expectedDraftRevision: d.revision })).body;
+    const pv = await api.get(`/research/posts/${post.id}/publication-preview?versionId=${post.latestVersion.id}`);
+    return (await api.send("POST", `/research/posts/${post.id}/publications`, { versionId: pv.versionId, expectedVersion: pv.expectedVersion, previewToken: pv.previewToken })).body;
+  };
+  const newer = await later();
+  await main.getByRole("button", { name: "미리보기", exact: true }).click();
+  await preview.getByRole("button", { name: "현재 공개본과 비교" }).click();
+  check("WP14. preview compares with the public text", await appears(preview.locator('[data-diff="add"]', { hasText: "고친 문장" })));
+  await main.getByRole("button", { name: "미리보기 닫기" }).click();
+  await publishButton("다시 발행").click();
+  check("WP14. published again without another version", (await appears(done("발행했습니다 · v2"))) && (await now(id)).latestVersion.number === 2);
+  const again = await api.get(`/public/posts/${slug}`);
+  check("WP14. first publication time kept", again.textProjection === "고친 문장" && again.publishedAt === pubNow.publishedAt && again.updatedAt !== pubNow.updatedAt, JSON.stringify([again.publishedAt, again.updatedAt]));
+  const listed = (await api.get("/public/posts")).items.map((p) => p.id && p.postId);
+  check("WP14. a republished post keeps its place in the list", listed.indexOf(newer.postId) === 0 && listed.indexOf(id) === 1, JSON.stringify(listed.slice(0, 3)));
+
+  // 저장은 됐는데 발행만 실패: 그렇게 알리고, 다시 누르면 버전이 늘지 않는다
+  await writeBody(["세 번째 문장"]);
+  const refuse = (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "not_ready", message: "x" } }) });
+  await page.route("**/publication-preview?*", refuse);
+  await publishButton("다시 발행").click();
+  check("WP14. saved but not published: told apart", (await appears(main.getByRole("alert").filter({ hasText: "저장은 했습니다(v3). 발행하지 못했습니다." }))) && (await now(id)).latestVersion.number === 3 && (await api.get(`/public/posts/${slug}`)).textProjection === "고친 문장");
+  await page.unroute("**/publication-preview?*", refuse);
+  await publishButton("다시 발행").click();
+  check("WP14. pressing again publishes that version", (await appears(done("발행했습니다 · v3"))) && (await now(id)).latestVersion.number === 3 && (await api.get(`/public/posts/${slug}`)).textProjection === "세 번째 문장");
+
+  // 발행됐는데 응답만 잃음: 다시 읽은 글에서 확인하고 발행된 것으로 보인다
+  await writeBody(["네 번째 문장"]);
+  const lose = async (route) => {
+    await route.fetch();
+    await route.abort();
+  };
+  await page.route("**/publications", lose);
+  await publishButton("다시 발행").click();
+  check("WP14. lost answer: the release is found, not published twice", (await appears(done("발행했습니다 · v4"))) && (await api.get(`/public/posts/${slug}`)).textProjection === "네 번째 문장");
+  await page.unroute("**/publications", lose);
+
+  // 다른 곳에서 글이 바뀜: (1) 입력 없이 (2) 입력하고 발행 → 공개하지 않고 비교를 보인다. 비교한 뒤에는 화면의 내용으로 발행한다
+  const confirmPublish = main.getByRole("button", { name: "비교했고 이 내용으로 발행" });
+  await page.goto(U(`/write/${id}/`));
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  check("WP14. only the editor publishes while editing", (await main.getByRole("region", { name: "발행" }).count()) === 0);
+  await saveElsewhere(id, "에이전트가 저장한 문장");
+  let sent = releases.length;
+  await publishButton("다시 발행").click();
+  check("WP14. changed elsewhere, no input: compared, not published", (await appears(confirmPublish)) && (await appears(main.locator('[data-diff="del"]', { hasText: "에이전트가 저장한 문장" }))) && releases.length === sent && (await api.get(`/public/posts/${slug}`)).textProjection === "네 번째 문장");
+  await confirmPublish.click();
+  check("WP14. after comparing, the text on the screen is what is published", (await appears(done("발행했습니다 · v6"))) && (await api.get(`/public/posts/${slug}`)).textProjection === "네 번째 문장" && (await now(id)).latestVersion.number === 6);
+  await saveElsewhere(id, "에이전트가 또 저장한 문장");
+  sent = releases.length;
+  await writeBody(["내가 쓴 문장"]);
+  await publishButton("다시 발행").click();
+  check("WP14. changed elsewhere, with input: compared, not published", (await appears(confirmPublish)) && (await bodyBox().innerText()).trim() === "내가 쓴 문장" && releases.length === sent);
+  await main.getByText("초안 자동 저장됨").first().waitFor({ timeout: 15000 });
+  await confirmPublish.click();
+  check("WP14. then published", (await appears(done("발행했습니다 · v8"))) && (await api.get(`/public/posts/${slug}`)).textProjection === "내가 쓴 문장");
+
+  // 글 화면: 화면에 보이는 버전만 발행한다
+  await main.getByRole("button", { name: /^편집 닫기/ }).click();
+  const panel = main.getByRole("region", { name: "발행" });
+  await panel.waitFor();
+  await saveElsewhere(id, "화면에 없던 문장");
+  sent = releases.length;
+  await panel.getByRole("button", { name: "다시 발행", exact: true }).click();
+  check("WP14. post page: a version not on the screen is not published", (await appears(panel.getByText("바뀌어 발행하지 않았습니다", { exact: false }))) && (await appears(panel.locator('[data-diff="add"]', { hasText: "화면에 없던 문장" }))) && releases.length === sent);
+  await panel.getByRole("button", { name: "다시 발행", exact: true }).click();
+  check("WP14. post page: pressing again publishes what is now shown", (await appears(panel.getByText("발행했습니다 · v9", { exact: true }))) && (await api.get(`/public/posts/${slug}`)).textProjection === "화면에 없던 문장");
+
+  // 보관한 문서: 무엇을 고칠지 알린다(글 화면, 편집기). 연결을 빼면 발행된다
+  const docZ = (await api.send("POST", "/research/documents", { title: "보관할 문서 Z", content: "Z" })).body;
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  await main.getByRole("button", { name: "문서 연결" }).click();
+  await main.getByLabel("연결할 문서 찾기").fill("보관할 문서 Z");
+  await main.getByRole("button", { name: "보관할 문서 Z 연결" }).click();
+  await saveAndClose();
+  await api.send("DELETE", `/research/documents/${docZ.id}`, { expectedVersion: docZ.version });
+  sent = releases.length;
+  const archived = (root) => root.getByRole("alert").filter({ hasText: "보관한 문서·자료가 연결되어 있어" }).getByRole("link", { name: "보관할 문서 Z" });
+  await panel.getByRole("button", { name: "다시 발행", exact: true }).click();
+  check("WP14. post page: names the archived document", (await appears(archived(panel))) && releases.length === sent);
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  await publishButton("다시 발행").click();
+  check("WP14. editor: names the archived document", (await appears(archived(main))) && releases.length === sent);
+  await main.getByRole("region", { name: "연결 문서" }).locator("li", { hasText: "보관할 문서 Z" }).getByRole("button", { name: "연결 해제" }).click();
+  await publishButton("다시 발행").click();
+  check("WP14. editor: published after unlinking", (await appears(done("발행했습니다 · v11"))) && (await now(id)).publication.versionId === (await now(id)).latestVersion.id);
+
+  // 375px와 키보드
+  await page.setViewportSize({ width: 375, height: 740 });
+  const three = [saveButton(), publishButton("다시 발행"), main.getByRole("button", { name: "미리보기", exact: true })];
+  const boxes = await Promise.all(three.map((b) => b.boundingBox()));
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  check("WP14. 375px: the three buttons fit", boxes.every((b) => b && b.x >= 0 && b.x + b.width <= 375) && overflow <= 0, JSON.stringify([boxes, overflow]));
+  await three[0].focus();
+  await page.keyboard.press("Tab");
+  const second = await three[1].evaluate((el) => el === document.activeElement);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  check("WP14. keyboard: Tab order and Enter", second && (await appears(main.getByRole("region", { name: "미리보기" }))));
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/write-publish-375.png`, fullPage: true }).catch(() => {});
+  await page.setViewportSize({ width: 1280, height: 720 });
+  page.off("request", onPublish);
+}
 
 check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 await browser.close();

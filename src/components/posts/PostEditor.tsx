@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type { FetchFailure } from "@/lib/api/client";
 import { useAuth } from "@/hooks/useAuth";
 import { commitPostDraft, discardPostDraft, getPost, getPostDraft, resolvePostMaterials } from "@/lib/posts/api";
 import { postErrorMessage } from "@/lib/posts/errors";
+import type { PublishOutcome } from "@/lib/posts/publish";
 import type { Post, PostDraft, PostMaterialSource, PostText } from "@/lib/posts/types";
+import { usePublish } from "@/lib/posts/usePublish";
 import { EMPTY_TEXT, sameText, textOf, usePostDraft } from "@/lib/posts/usePostDraft";
 import { useMutation } from "@/lib/research/hooks";
 import { formatDateTime } from "@/lib/research/format";
@@ -19,12 +22,16 @@ import PostBodyEditor, { blockProblemText, type BodyProblem } from "@/components
 import { bufferTarget, clearBodyBuffer, loadBodyBuffer, saveBodyBuffer } from "@/lib/posts/bodyBuffer";
 import { Field, inputClass } from "@/components/research/ItemForms";
 import Notice from "@/components/research/Notice";
+import ArchivedRefs from "./ArchivedRefs";
 import DocumentLinks from "./DocumentLinks";
+import DraftPreview from "./DraftPreview";
 import MaterialLinks, { MATERIAL_MAX } from "./MaterialLinks";
 import PostMetaDiff from "./PostMetaDiff";
+import PublishFailure from "./PublishFailure";
 import TagInput from "./TagInput";
 
-// #28 글 편집기: 서버 초안 자동 저장 + 명시 저장(새 버전). 초안·버전은 발행본을 바꾸지 않는다(발행은 따로).
+// #28 글 편집기: 서버 초안 자동 저장 + 명시 저장(새 버전). 초안·버전은 발행본을 바꾸지 않는다.
+// #153: 임시저장은 버전으로 저장하고, 발행은 화면의 내용을 저장한 뒤 그 버전을 바로 발행한다. 둘 다 편집기를 연 채로 둔다.
 // #31: 주소(slug)는 입력하지 않는다(서버가 첫 저장 때 정함). 바탕이 된 자료를 함께 고른다.
 // #44: 요약 입력과 이미지·표지 패널은 없다. 이미지는 본문 도구 막대(이미지 올리기)·붙여넣기·끌어놓기로 넣는다.
 //      저장된 요약·표지 값은 화면에 없고 데이터로만 이어진다(편집기가 바꾸지 않는다, 새 글은 빈 요약·표지 없음).
@@ -36,6 +43,10 @@ export function textProblem(v: PostText): string | null {
   return null;
 }
 
+const rejected = (f: FetchFailure | null) => f?.kind === "http" && f.code === "validation_error";
+
+const MOVED_NOTE = "편집을 시작한 뒤 글이 바뀌어 저장하지 않았습니다. 아래 비교를 확인한 뒤 다시 누르세요.";
+
 const sourceMap = (list: PostMaterialSource[]) => Object.fromEntries(list.map((s) => [s.materialId, s.documentIds]));
 
 
@@ -44,21 +55,23 @@ export default function PostEditor({
   draft: resumeDraft,
   seed,
   onDraft,
-  onCommitted,
+  onSaved,
   onClose,
   onDiscarded,
   onReloadPost,
 }: {
-  // 기존 글(새 글이면 null)
+  // 기존 글(새 글이면 첫 저장 전까지 null)
   post: Post | null;
   draft: PostDraft | null;
   // 편집기를 열며 넣을 내용(이전 버전으로 되돌리기 등). 초안으로 자동 저장된다.
   seed?: PostText;
   onDraft?: (draft: PostDraft) => void;
-  onCommitted: (post: Post) => void;
+  // 저장한 글. 받은 쪽은 post로 다시 넘긴다(편집은 이어진다).
+  onSaved: (post: Post) => void;
   onClose?: () => void;
   onDiscarded: () => void;
-  onReloadPost?: () => Promise<void>;
+  // 글을 다시 읽어 post로 넘기고 그 글을 돌려준다. 읽지 못했으면 null
+  onReloadPost: () => Promise<Post | null>;
 }) {
   const head = post ? textOf(post.latestVersion) : EMPTY_TEXT;
   // 화면의 본문이 계약을 넘어(상한 등) 마지막 유효 본문만 저장된 상태(리뷰 M1), 또는 서버가 새 문서 계약을 요구해 저장을
@@ -88,6 +101,7 @@ export default function PostEditor({
     onSaved: (d, saved, base) => onSavedRef.current(d, saved, base),
   });
   const { values, status } = editor;
+  const stopped = status.kind === "stopped" ? status.failure : null;
   // 모든 변경은 최신 입력에 덧붙인다(렌더 시점 값을 캡처하지 않는다).
   const set = (patch: Partial<PostText>) => editor.update((v) => ({ ...v, ...patch }));
   // 이미지 업로드 중에는 저장·닫기·버리기를 잠근다(완료 결과가 닫힌 편집기나 저장된 버전 밖에 남지 않게).
@@ -98,7 +112,7 @@ export default function PostEditor({
   const [bodyProblemState, setBodyProblemState] = useState<BodyProblem | null>(null);
   const bodyProblem = bodyProblemState?.error ?? null;
   // #36: 서버가 이 화면보다 새 문서 계약을 요구해 저장을 거절했다. 저장·닫기를 막고 새로고침을 안내한다(입력은 화면과 버퍼에 남는다).
-  const upgradeRequired = status.kind === "stopped" && status.failure.kind === "http" && status.failure.code === "post_contract_upgrade_required";
+  const upgradeRequired = stopped?.kind === "http" && stopped.code === "post_contract_upgrade_required";
   // 입력 전체를 보관하는 중인지(리뷰 round2 M1). 거절되었거나 되살려 연 입력은 본문 유효성과 상관없이, 그 내용이 실제로
   // 저장된 것을 확인하거나(onSaved) 초안을 명시적으로 버릴 때까지 보관한다. 다시 저장하는 중에 고친 입력도 버퍼에 반영한다.
   const [holdingInput, setHoldingInput] = useState(!!restored?.input);
@@ -227,8 +241,13 @@ export default function PostEditor({
   }
   const pending = uploading || resolving > 0;
   const { run, busy } = useMutation();
+  const publishVersion = usePublish(onReloadPost);
   const [failure, setFailure] = useState<FetchFailure | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // 마지막 임시저장·발행의 결과
+  const [done, setDone] = useState<{ number: number; slug?: string } | null>(null);
+  const [trouble, setTrouble] = useState<{ outcome: Exclude<PublishOutcome, { kind: "published" }>; savedNumber?: number } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [showServerDiff, setShowServerDiff] = useState(false);
@@ -263,44 +282,77 @@ export default function PostEditor({
   const contentMoved = !!post && !!startBase && startBase.id !== post.latestVersion.id;
   const baseChanged = !!post && !!startBase && (contentMoved || startBase.version !== post.version);
 
-  const [finishing, setFinishing] = useState<null | "commit" | "close" | "discard">(null);
-  async function finish(kind: "commit" | "close" | "discard", action: () => Promise<boolean>) {
+  const [finishing, setFinishing] = useState<null | "commit" | "publish" | "close" | "discard">(null);
+  // action이 true면 편집기가 닫히므로 잠근 채로 둔다
+  async function finish(kind: "commit" | "publish" | "close" | "discard", action: () => Promise<boolean>) {
     if (finishing || pending) return;
     setFinishing(kind);
-    let done = false;
+    let closed = false;
     try {
-      done = await action();
+      closed = await action();
     } finally {
-      if (!done) setFinishing(null);
+      if (!closed) setFinishing(null);
     }
   }
 
-  async function commit(): Promise<boolean> {
+  function clearResult() {
     setFailure(null);
     setNote(null);
+    setDone(null);
+    setTrouble(null);
+  }
+
+  /** 저장된 글을 새 기준으로 삼아 이어 쓴다. */
+  function settle(saved: Post) {
+    editor.restart(textOf(saved.latestVersion));
+    setStartBase({ version: saved.version, id: saved.latestVersion.id });
+    setComparing(false);
+    onSaved(saved);
+  }
+
+  /** 화면의 내용을 버전으로 저장한다(임시저장·발행 공통). 저장하지 않았으면 이유를 알리고 null. */
+  async function store(): Promise<{ post: Post; created: boolean } | null> {
+    clearResult();
     if (bodyProblem) {
       setNote(`본문을 고친 뒤 저장하세요. ${blockProblemText(bodyProblem)}`);
-      return false;
+      return null;
     }
     const problem = textProblem(values);
     if (problem) {
       setNote(problem);
-      return false;
+      return null;
     }
+    // 고치지 않고 연 이전 내용을 비교한 뒤 저장하는 경우에도 최신 버전과 다른 내용으로 저장되게 한다
+    if (contentMoved && comparing && !editor.draft) editor.rebase(head);
+    // 입력값 때문에 거절된 자동 저장은 고친 입력으로 다시 보낸다(보관한 자료를 뺀 경우 등)
+    if (rejected(stopped)) editor.resume();
     const flushed = await editor.flush();
     if (!flushed.ok) {
+      if (post && isReason(flushed.failure ?? null, "base_changed", "post_version")) {
+        // 첫 자동 저장 전에 글이 바뀌었다. 최신 글이 오면 입력을 그 위의 초안으로 저장하고 비교를 보인다
+        resumeOnReload.current = true;
+        const now = await onReloadPost();
+        if (now && now.latestVersion.id !== startBase?.id) {
+          setComparing(true);
+          setNote(MOVED_NOTE);
+          return null;
+        }
+      }
       setNote("초안을 먼저 저장하지 못해 새 버전을 만들지 않았습니다. 위 안내를 확인한 뒤 다시 시도하세요.");
-      return false;
-    }
-    const d = flushed.draft;
-    if (!d) {
-      setNote(UNCHANGED_NOTE);
-      return false;
+      return null;
     }
     if (contentMoved && !comparing) {
       setComparing(true);
-      setNote("초안을 시작한 뒤 글이 바뀌었습니다. 아래 비교를 확인한 뒤 ‘비교했고 이 내용으로 저장’을 누르세요.");
-      return false;
+      setNote(MOVED_NOTE);
+      return null;
+    }
+    const d = flushed.draft;
+    if (!d) {
+      // 최신 버전과 같은 내용이다
+      if (!post) return null;
+      setStartBase({ version: post.version, id: post.latestVersion.id });
+      setComparing(false);
+      return { post, created: false };
     }
     const body = post
       ? { expectedDraftRevision: d.revision, expectedVersion: post.version, ...(baseChanged ? { resolvedBaseVersionId: post.latestVersion.id } : {}) }
@@ -308,38 +360,61 @@ export default function PostEditor({
     const res = await run(`post-draft:commit:${d.id}:${JSON.stringify(body)}`, (ctx) => commitPostDraft(d.id, body, ctx));
     if (res.ok) {
       const saved = res.data.post;
-      if (isUnchanged(post, saved)) {
-        // 고쳤다가 되돌린 초안: 초안은 닫혔고 버전은 그대로다. 초안이 없을 때와 같이 편집기를 연 채 알린다
-        editor.restart(textOf(saved.latestVersion));
-        setStartBase({ version: saved.version, id: saved.latestVersion.id });
-        setComparing(false);
-        setNote(UNCHANGED_NOTE);
-        return false;
-      }
-      onCommitted(saved);
-      return true;
+      settle(saved);
+      return { post: saved, created: !isUnchanged(post, saved) };
     }
-    // 앞선 저장 요청이 실제로는 반영됐는데 응답만 잃은 경우: 초안이 저장 완료로 닫혀 있으면 그 글로 간다.
+    // 앞선 저장 요청이 실제로는 반영됐는데 응답만 잃은 경우: 초안이 저장 완료로 닫혀 있으면 그 글에서 이어 간다.
     if (isReason(res.failure, "draft_closed")) {
       const closed = await getPostDraft(d.id);
       if (closed.ok && closed.data.state === "committed" && closed.data.postId) {
         const saved = await getPost(closed.data.postId);
         if (saved.ok) {
-          onCommitted(saved.data);
-          return true;
+          const text = textOf(saved.data.latestVersion);
+          if (sameText(text, textOf(d))) {
+            settle(saved.data);
+            return { post: saved.data, created: true };
+          }
+          // 다른 탭이 이 초안에 다른 내용을 저장했거나 그 뒤에 또 저장했다. 화면의 내용은 비교한 뒤에만 저장한다
+          editor.rebase(text);
+          setStartBase((base) => base ?? { version: 0, id: "" });
+          onSaved(saved.data);
+          setComparing(true);
+          setNote(MOVED_NOTE);
+          return null;
         }
       }
     }
     setFailure(res.failure);
     if (isReason(res.failure, "base_changed", "post_version", "resource_version")) {
-      await onReloadPost?.();
+      await onReloadPost();
       setComparing(true);
     }
+    return null;
+  }
+
+  async function commit(): Promise<boolean> {
+    const stored = await store();
+    if (stored?.created) setDone({ number: stored.post.latestVersion.number });
+    else if (stored) setNote(UNCHANGED_NOTE);
+    return false;
+  }
+
+  async function publish(): Promise<boolean> {
+    const stored = await store();
+    if (!stored) return false;
+    const version = stored.post.latestVersion;
+    const outcome = await publishVersion(stored.post, version.id);
+    if (outcome.kind === "published") {
+      setDone({ number: version.number, slug: outcome.slug });
+      return false;
+    }
+    setTrouble({ outcome, ...(stored.created ? { savedNumber: version.number } : {}) });
+    if (outcome.kind === "moved" && outcome.now && outcome.now.latestVersion.id !== version.id) setComparing(true);
     return false;
   }
 
   async function discard(): Promise<boolean> {
-    setFailure(null);
+    clearResult();
     const flushed = await editor.flush();
     const d = flushed.draft;
     // 초안을 버리면 이 탭에 보관한 저장 못 한 본문도 함께 버린다(명시적 폐기)
@@ -373,14 +448,15 @@ export default function PostEditor({
   }
 
   const locked = finishing !== null;
-  const stopped = status.kind === "stopped" ? status.failure : null;
+  const blocked = busy || locked || pending || !!bodyProblem || upgradeRequired || status.kind === "conflict";
+  const confirming = contentMoved && comparing;
   // 연결이 남아 있는 문서만 출처로 보인다(문서를 해제해도 담긴 자료는 직접 빼기 전까지 남는다)
   const linkedSources = Object.fromEntries(
     values.materialIds.map((id) => [id, (sources[id] ?? []).filter((d) => values.documentIds.includes(d))])
   );
   return (
     <div className="space-y-4">
-      {/* #119 O1·R1: 안내 문구 없이 버튼 이름(새 버전으로 저장·첫 버전으로 글 저장)과 자동 저장 상태 줄로 드러낸다 */}
+      {/* #119 O1·R1: 안내 문구 없이 버튼 이름(임시저장·발행, #153)과 자동 저장 상태 줄로 드러낸다 */}
       <Field label="제목">
         <input value={values.title} onChange={(e) => set({ title: e.target.value })} maxLength={LIMITS.title} readOnly={locked} className={`${inputClass} read-only:bg-stone-50`} />
       </Field>
@@ -414,7 +490,7 @@ export default function PostEditor({
       />
       {locked && (
         <p role="status" className="text-xs text-stone-900">
-          {finishing === "commit" ? "저장하는 중에는 입력을 고칠 수 없습니다." : finishing === "discard" ? "초안을 버리는 중입니다." : "초안을 저장하고 닫는 중입니다."}
+          {finishing === "commit" ? "저장하는 중에는 입력을 고칠 수 없습니다." : finishing === "publish" ? "발행하는 중에는 입력을 고칠 수 없습니다." : finishing === "discard" ? "초안을 버리는 중입니다." : "초안을 저장하고 닫는 중입니다."}
         </p>
       )}
       <StatusLine status={status} onRetry={() => void editor.flush()} />
@@ -466,7 +542,7 @@ export default function PostEditor({
       {stopped && (
         <Notice tone="warn">
           자동 저장을 멈췄습니다. {postErrorMessage(stopped) ?? "초안을 저장하지 못했습니다."} 입력은 이 화면에 그대로 있습니다.{" "}
-          {isReason(stopped, "base_changed", "post_version", "resource_version") && onReloadPost && (
+          {isReason(stopped, "base_changed", "post_version", "resource_version") && (
             <button
               type="button"
               onClick={() => {
@@ -497,6 +573,8 @@ export default function PostEditor({
         </Notice>
       )}
 
+      {(rejected(stopped) || rejected(failure)) && <ArchivedRefs documentIds={values.documentIds} materialIds={values.materialIds} />}
+
       {post && contentMoved && (
         <Notice tone="info">
           이 초안을 시작한 뒤 글이 바뀌었습니다(현재 v{post.latestVersion.number}). 저장하기 전에 현재 버전과 비교하세요.{" "}
@@ -515,15 +593,51 @@ export default function PostEditor({
 
       {note && <p role="alert" className="text-sm text-amber-800">{note}</p>}
       {failure && <ErrorNotice failure={failure} prefix="저장하지 못했습니다." describe={postErrorMessage} />}
+      {trouble &&
+        (trouble.outcome.kind === "blocked" ? (
+          <ArchivedRefs documentIds={values.documentIds} materialIds={values.materialIds} always />
+        ) : (
+          <PublishFailure outcome={trouble.outcome} savedNumber={trouble.savedNumber} />
+        ))}
+      {done && (
+        <Notice tone="success">
+          {done.slug === undefined ? "저장했습니다" : "발행했습니다"} · v{done.number}
+          {done.slug !== undefined && (
+            <>
+              {" "}·{" "}
+              <Link href={`/posts/${encodeURIComponent(done.slug)}/`} className="font-medium underline hover:no-underline">
+                공개 글 보기
+              </Link>
+            </>
+          )}
+        </Notice>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={() => void finish("commit", commit)}
-          disabled={busy || locked || pending || !!bodyProblem || upgradeRequired || status.kind === "conflict"}
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          disabled={blocked}
+          className="rounded-lg border border-indigo-600 px-4 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
         >
-          {finishing === "commit" ? "저장 중..." : post ? (contentMoved && comparing ? "비교했고 이 내용으로 저장" : "새 버전으로 저장") : "첫 버전으로 글 저장"}
+          {finishing === "commit" ? "저장 중..." : confirming ? "비교했고 이 내용으로 저장" : "임시저장"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void finish("publish", publish)}
+          disabled={blocked}
+          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+        >
+          {finishing === "publish" ? "발행 중..." : confirming ? "비교했고 이 내용으로 발행" : post?.publication ? "다시 발행" : "발행"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setPreviewing(!previewing)}
+          disabled={!!bodyProblem}
+          aria-expanded={previewing}
+          className="rounded-lg px-3 py-2 text-sm font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+        >
+          {previewing ? "미리보기 닫기" : "미리보기"}
         </button>
         {onClose && (
           <button type="button" onClick={() => void finish("close", close)} disabled={busy || locked || pending || !!bodyProblem || upgradeRequired} className="rounded-lg px-4 py-2 text-sm text-stone-900 hover:bg-stone-100">
@@ -552,6 +666,7 @@ export default function PostEditor({
           </button>
         )}
       </div>
+      {previewing && !bodyProblem && <DraftPreview values={values} post={post} author={user?.login ?? ""} />}
     </div>
   );
 }

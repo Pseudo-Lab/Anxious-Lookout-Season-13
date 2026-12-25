@@ -69,7 +69,7 @@ const versionMeta = (v: PostVersion) => (
 const NO_COMMENTS: PostComment[] = [];
 
 export default function PostDetail({ id }: { id: string }) {
-  const { result, refreshFailure, reload, setResult } = useLoad(`post:${id}`, () => getPost(id));
+  const { result, refreshFailure, reload, reloadResult, setResult } = useLoad(`post:${id}`, () => getPost(id));
   const draftLoad = useLoad(`post-draft:${id}`, () => getPostDraftOf(id));
   const [editing, setEditing] = useState<{ draft: PostDraft | null; seed?: PostText } | null>(null);
   const [opening, setOpening] = useState(false);
@@ -144,10 +144,13 @@ export default function PostDetail({ id }: { id: string }) {
     setOpening(false);
     setEditing({ draft: r.ok ? r.data.draft : null, seed });
   }
-  function finish(post?: Post) {
-    if (post) setResult({ ok: true, status: 200, data: post });
+  function closeEditor() {
     setEditing(null);
     void draftLoad.reload();
+  }
+  async function reloadPost(): Promise<Post | null> {
+    const r = await reloadResult();
+    return r?.ok ? r.data : null;
   }
 
   const items = comments.list?.items ?? NO_COMMENTS;
@@ -319,10 +322,10 @@ export default function PostDetail({ id }: { id: string }) {
             post={p}
             draft={editing.draft}
             seed={editing.seed}
-            onCommitted={finish}
-            onClose={() => finish()}
-            onDiscarded={() => finish()}
-            onReloadPost={reload}
+            onSaved={(post) => setResult({ ok: true, status: 200, data: post })}
+            onClose={closeEditor}
+            onDiscarded={closeEditor}
+            onReloadPost={reloadPost}
           />
           {refreshFailure && <ErrorNotice failure={refreshFailure} prefix="최신 내용을 불러오지 못했습니다. 작성 중인 입력은 그대로 있습니다." />}
         </section>
@@ -349,7 +352,8 @@ export default function PostDetail({ id }: { id: string }) {
         </aside>
       )}
 
-      <PublishPanel post={p} onChanged={reload} />
+      {/* 편집 중에는 편집기의 발행만 둔다. 여기 발행은 화면의 입력이 아니라 저장된 버전을 공개한다(#153) */}
+      {!editing && <PublishPanel post={p} onChanged={reloadPost} />}
       <div className={wideHistory ? "col-span-2" : undefined}>
         <VersionHistoryView
           source={source}

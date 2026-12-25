@@ -232,8 +232,8 @@ export function useServerDraft<V, D extends DraftLike, B>({
   /** 최신 입력을 기준으로 바꾼다(비동기 작업 뒤에도 그 사이의 입력을 덮어쓰지 않게, #28 리뷰 F1). */
   const update = useCallback((fn: (current: V) => V) => setValues(fn(valuesRef.current)), [setValues]);
 
-  /** 남은 입력을 바로 저장하고 결과를 기다린다. 저장된 초안(없으면 null)과 성공 여부를 돌려준다. */
-  const flush = useCallback(async (): Promise<{ ok: boolean; draft: D | null }> => {
+  /** 남은 입력을 바로 저장하고 결과를 기다린다. 저장된 초안(없으면 null)과 성공 여부, 자동 저장이 멈췄으면 그 이유를 돌려준다. */
+  const flush = useCallback(async (): Promise<{ ok: boolean; draft: D | null; failure?: FetchFailure }> => {
     if (retryTimer.current) {
       clearTimeout(retryTimer.current);
       retryTimer.current = null;
@@ -245,7 +245,8 @@ export function useServerDraft<V, D extends DraftLike, B>({
       if (!pendingRef.current && same(savedRef.current, valuesRef.current)) return { ok: true, draft: draftRef.current };
       if (blocked() || statusRef.current.kind === "retrying") break;
     }
-    return { ok: false, draft: draftRef.current };
+    const s = statusRef.current;
+    return { ok: false, draft: draftRef.current, ...(s.kind === "stopped" ? { failure: s.failure } : {}) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [save, setStatus]);
 
@@ -292,7 +293,7 @@ export function useServerDraft<V, D extends DraftLike, B>({
     [save, setStatus]
   );
 
-  /** 서버가 새 버전 없이 초안을 닫았다(#141). 저장된 내용 v를 기준으로 초안 없이 이어 쓴다. */
+  /** 저장(commit)이 초안을 닫았다(#141, #153). 저장된 내용 v를 기준으로 초안 없이 이어 쓴다. */
   const restart = useCallback(
     (v: V) => {
       // 같은 내용이면 값을 바꾸지 않는다(본문 편집기를 다시 만들지 않게)
@@ -302,6 +303,18 @@ export function useServerDraft<V, D extends DraftLike, B>({
       savedRef.current = next;
       setDraft(null);
       setStatus({ kind: "clean" });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [setDraft, setStatus]
+  );
+
+  /** 저장된 내용이 화면과 달라졌다(#153). 입력은 그대로 두고 저장된 내용 v를 기준으로 삼는다. 초안은 다음 저장 때 새로 만든다. */
+  const rebase = useCallback(
+    (v: V) => {
+      savedRef.current = v;
+      pendingRef.current = null;
+      setDraft(null);
+      setStatus({ kind: same(v, valuesRef.current) ? "clean" : "dirty" });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [setDraft, setStatus]
@@ -328,5 +341,5 @@ export function useServerDraft<V, D extends DraftLike, B>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { values, setValues, update, draft, status, flush, takeServer, keepMine, resume, restart };
+  return { values, setValues, update, draft, status, flush, takeServer, keepMine, resume, restart, rebase };
 }
