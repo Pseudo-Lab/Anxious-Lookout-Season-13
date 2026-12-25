@@ -1157,17 +1157,60 @@ check("WP13. #37: back link from a directly opened post reaches the list", await
   const held = () => {
     let release;
     const wait = new Promise((r) => (release = r));
-    return { release, handler: async (route) => (await wait, route.continue()) };
+    return {
+      release,
+      handler: async (route) => {
+        await wait;
+        // 기다리다 그만둔 요청이면 이어 보낼 수 없다
+        await route.continue().catch(() => {});
+      },
+    };
   };
+  // 발행할 수 있게 된 첫 순간의 화면을 찍는다. 자료가 보일 때까지 기다리면, 버튼이 먼저 눌리게 된 것과 조회가 시간 초과된 뒤에야 보인 것을 놓친다
+  const whenPublishable = () =>
+    page
+      .waitForFunction(
+        () => {
+          const button = (name) => [...document.querySelectorAll("main button")].find((b) => b.textContent.trim() === name);
+          const publish = button("다시 발행");
+          if (!button("미리보기 닫기") || !publish || publish.disabled) return null;
+          const region = document.querySelector('main section[aria-label="미리보기"]');
+          return { all: region?.innerText ?? "", article: region?.querySelector("article")?.innerText ?? "" };
+        },
+        null,
+        { timeout: 15000 }
+      )
+      .then((h) => h.jsonValue());
   const slowPublic = held();
+  // 잡아 둔 공개본 조회: 시작한 수와, 화면이 기다리다 그만둔 수(시간 초과)
+  const reads = { started: 0, dropped: 0 };
+  const isRead = (r) => r.method() === "GET" && currentPublic(new URL(r.url()));
+  const onRead = (r) => void (isRead(r) && reads.started++);
+  const onDrop = (r) => void (isRead(r) && reads.dropped++);
+  page.on("request", onRead);
+  page.on("requestfailed", onDrop);
   await page.route(currentPublic, slowPublic.handler);
   await changeMaterial("공개본보다 먼저 보인 자료", "https://example.com/first");
   sent = releases.length;
   await openPreview();
-  const shownFirst = (await appears(preview.getByText("공개본보다 먼저 보인 자료 — https://example.com/first"))) && (await appears(preview.locator("article"))) && (await compare.count()) === 0;
-  check("WP14. F3-1: current publication slow: what will be public is shown first, then published", shownFirst && (await publishOnce()) && releases.length === sent + 1 && (await publicMaterials()) === "공개본보다 먼저 보인 자료 — https://example.com/first");
+  const atOnce = await whenPublishable();
+  const during = { ...reads };
+  check(
+    "WP14. F3-1: current publication slow: when publishing becomes possible, what will be public is already shown",
+    atOnce.all.includes("공개본보다 먼저 보인 자료 — https://example.com/first") &&
+      atOnce.article.includes("보관한 문서가 연결된 채 고친 문장") &&
+      !atOnce.all.includes("불러오는 중") &&
+      !atOnce.all.includes("비교를 보일 수 없습니다") &&
+      during.started > 0 &&
+      during.dropped === 0,
+    JSON.stringify([during, atOnce.all.slice(0, 200)])
+  );
+  check("WP14. F3-1: published while the current publication is still being read", (await publishOnce()) && releases.length === sent + 1 && (await publicMaterials()) === "공개본보다 먼저 보인 자료 — https://example.com/first");
+  const noCompareYet = (await compare.count()) === 0;
   slowPublic.release();
-  check("WP14. F3-1: the comparison follows", await appears(compare));
+  check("WP14. F3-1: the comparison follows once it arrives", noCompareYet && (await appears(compare)));
+  page.off("request", onRead);
+  page.off("requestfailed", onDrop);
   await page.unroute(currentPublic, slowPublic.handler);
   await closePreview();
 
