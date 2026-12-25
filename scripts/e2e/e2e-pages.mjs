@@ -19,6 +19,57 @@ function check(name, ok, detail = "") {
   results.push({ name, ok: !!ok });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
 }
+// #151: 페이지에 있는 아이콘 링크는 모두 새 그림을 돌려준다. SVG와 apple 링크는 어느 페이지에나 있다.
+// ICO 링크는 Next.js가 일부 페이지에 넣지 않으므로 없어도 되지만, 주소를 바로 요청하면 새 그림이 나와야 한다.
+// 상단 로고는 두 테마에서 탭 아이콘과 같은 색이다.
+async function checkSiteIcons(page) {
+  const types = { "favicon.ico": /^image\/(x-icon|vnd\.microsoft\.icon)/, "icon.svg": /^image\/svg\+xml/, "apple-icon.png": /^image\/png/ };
+  // 그림 위쪽 가운데는 어느 파일에서나 배경색 #4f46e5다(Next.js 기본 아이콘은 검은색).
+  const load = (urls) =>
+    page.evaluate(
+      (list) =>
+        Promise.all(
+          list.map(async (url) => {
+            const r = await fetch(url);
+            const img = new Image();
+            img.src = url;
+            const decoded = await img.decode().then(() => true, () => false);
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 32;
+            const ctx = canvas.getContext("2d");
+            if (decoded) ctx.drawImage(img, 0, 0, 32, 32);
+            const color = [...ctx.getImageData(16, 3, 1, 1).data];
+            return { path: new URL(url).pathname, status: r.status, type: r.headers.get("content-type") ?? "", color, width: img.naturalWidth };
+          })
+        ),
+      urls
+    );
+  const isNew = (icon) => {
+    const type = Object.entries(types).find(([file]) => icon.path === `${BASE}/${file}`)?.[1];
+    return !!type && icon.status === 200 && type.test(icon.type) && [79, 70, 229, 255].every((v, i) => Math.abs(icon.color[i] - v) <= 2);
+  };
+  for (const p of ["/posts/", "/"]) {
+    await page.goto(U(p));
+    const links = await page.locator('link[rel~="icon"], link[rel="apple-touch-icon"]').evaluateAll((all) => all.map((l) => ({ rel: l.rel, url: l.href })));
+    const icons = (await load(links.map((l) => l.url))).map((icon, i) => ({ rel: links[i].rel, ...icon }));
+    const apple = icons.find((i) => i.rel === "apple-touch-icon" && i.path === `${BASE}/apple-icon.png`);
+    check(`#151 ${p}: every icon link -> 200 new icon`, icons.length > 0 && icons.every(isNew), JSON.stringify(icons));
+    check(`#151 ${p}: has the SVG tab icon link`, icons.some((i) => i.rel === "icon" && i.path === `${BASE}/icon.svg`), icons.map((i) => `${i.rel} ${i.path}`).join(", "));
+    check(`#151 ${p}: has the 180px apple icon link`, apple?.width === 180, JSON.stringify(apple));
+  }
+  const [ico] = await load([U("/favicon.ico")]);
+  check("#151 favicon.ico requested directly -> 200 new icon", isNew(ico), JSON.stringify(ico));
+  const home = page.locator("header").first().getByRole("link", { name: "초조한 전망대", exact: true });
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const logo = await home.locator("svg").evaluate((svg) => {
+      const box = svg.getBoundingClientRect();
+      return { size: [box.width, box.height], hidden: svg.getAttribute("aria-hidden"), fill: getComputedStyle(svg.querySelector("rect")).fill };
+    });
+    check(`#151 ${scheme}: header logo is 28px, decorative, icon color`, logo.size.join() === "28,28" && logo.hidden === "true" && logo.fill === "rgb(79, 70, 229)", JSON.stringify(logo));
+  }
+  await page.emulateMedia({ colorScheme: null });
+}
 
 // #28: 글·태그는 API(DB 발행본)에서 오므로 export에는 동적 경로 자리표시(_)만 있다. /view는 제거됐다.
 for (const p of ["/", "/posts/", "/posts/_/", "/tags/", "/tags/_/", "/status/", "/write/", "/admin/", "/auth/login/", "/research/", "/research/material/", "/research/document/", "/research/material/new/", "/research/document/new/", "/public/", "/public/document/"]) {
@@ -48,6 +99,8 @@ if (process.env.EXPECT_INSECURE === "1") {
   await page.goto(U("/"));
   check("origin is not a secure context (public IP HTTP 조건)", (await page.evaluate(() => window.isSecureContext)) === false);
 }
+
+await checkSiteIcons(page);
 
 await page.goto(U("/"));
 await page.waitForLoadState("networkidle");
