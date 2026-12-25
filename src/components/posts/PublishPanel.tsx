@@ -204,15 +204,15 @@ export default function PublishPanel({ post, onChanged }: { post: Post; onChange
         <p className="text-xs text-stone-500">삭제한 글은 발행할 수 없습니다.</p>
       ) : (
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <label className="flex items-center gap-1">
-            <span className="text-stone-900">발행할 버전</span>
+          <label className="flex max-w-full items-center gap-1">
+            <span className="shrink-0 text-stone-900">발행할 버전</span>
             <select
               value={versionId}
               onChange={(e) => {
                 setVersionId(e.target.value);
                 setPreview(null);
               }}
-              className="rounded border border-stone-300 px-2 py-1"
+              className="min-w-0 rounded border border-stone-300 px-2 py-1"
             >
               {versions.items.length === 0 && <option value={post.latestVersion.id}>v{post.latestVersion.number} (최신)</option>}
               {versions.items.map((v) => (

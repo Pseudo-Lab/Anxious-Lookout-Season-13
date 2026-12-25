@@ -550,8 +550,15 @@ samp {
   cursor: pointer;
   box-shadow: inset 0 -2px 0 #d97706;
 }
+/* #148 누른 댓글과 쓰는 중인 범위는 드래그한 것처럼 칠한다. 글자색도 함께 정하므로 사용자가 고른 글자색·칸 배경, 코드,
+   링크, 다크 모드와 상관없이 대비가 같다(약 14:1). 칠을 풀면 원래 색으로 돌아간다. */
 .comment-mark[data-active] {
-  box-shadow: inset 0 -4px 0 #d97706;
+  color: #1c1917;
+  background-color: #fde68a;
+}
+::highlight(comment-target) {
+  color: #1c1917;
+  background-color: #fde68a;
 }
 a .comment-mark {
   cursor: inherit;
@@ -576,6 +583,30 @@ a .comment-mark {
 .comment-button,
 .comment-card {
   scroll-margin-top: calc(var(--site-header-height, 4.5rem) + 1rem);
+}
+/* #148 댓글이 옆에 있으면 버튼은 키보드로 왔을 때만 보인다. 자리를 차지하지 않아 댓글을 달아도 줄바꿈이 그대로다. */
+[data-beside] .comment-button {
+  position: absolute;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-beside] .comment-button:focus {
+  opacity: 1;
+}
+/* 넓은 표·코드 안의 버튼이 상자 밖으로 나가 화면이 옆으로 밀리지 않게 한다 */
+[data-beside] :is(pre, .table-scroll) {
+  position: relative;
+}
+/* 본문에서 드래그하는 동안 옆자리(간격 2rem + 폭 20rem)도 본문의 것이다. 옆으로 벗어나도 그 줄의 끝까지만 골라진다.
+   여백과 같은 만큼 바깥으로 늘리므로 글자의 폭과 줄바꿈은 그대로다. */
+[data-selecting] [data-beside] {
+  margin-right: -22rem;
+  padding-right: 22rem;
+}
+[data-selecting] .comment-margin {
+  pointer-events: none;
+  user-select: none;
 }
 .comment-button:focus-visible {
   outline: 2px solid currentColor;

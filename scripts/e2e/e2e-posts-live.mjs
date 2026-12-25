@@ -331,7 +331,7 @@ try {
     await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 5 });
     await page.mouse.move(b.x, b.y, { steps: 5 });
     await page.mouse.up();
-    await main.getByRole("button", { name: "댓글 달기", exact: true }).click();
+    // #148 넓은 화면에서는 버튼 없이 고른 글자 옆에 입력칸이 나온다
     await composer.getByLabel("댓글").fill(text);
     await composer.getByRole("button", { name: "댓글 달기" }).click();
     await panel.locator(".comment-card", { hasText: text }).waitFor({ timeout: 20000 });

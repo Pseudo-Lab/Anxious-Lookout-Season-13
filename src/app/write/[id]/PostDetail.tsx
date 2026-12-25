@@ -13,11 +13,13 @@ import { formatDateTime } from "@/lib/research/format";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
 import BodyDiff from "@/components/blocks/BodyDiff";
-import CommentableBody, { type CommentTarget } from "@/components/comments/CommentableBody";
+import CommentableBody from "@/components/comments/CommentableBody";
 import { cardId } from "@/components/comments/CommentCard";
 import CommentComposer from "@/components/comments/CommentComposer";
 import CommentPanel, { type CommentTab } from "@/components/comments/CommentPanel";
 import OldVersionComments from "@/components/comments/OldVersionComments";
+import { useBeside } from "@/components/comments/useBeside";
+import { useNewComment } from "@/components/comments/useNewComment";
 import { usePostComments } from "@/components/comments/usePostComments";
 import { commentErrorMessage } from "@/lib/comments/api";
 import { strayCards } from "@/lib/comments/draft";
@@ -74,7 +76,10 @@ export default function PostDetail({ id }: { id: string }) {
   const [deleted, setDeleted] = useState(false);
   // #137 댓글. 조회가 실패해도(적용 전 503 등) 글 화면은 그대로 보인다.
   const comments = usePostComments(id);
-  const [target, setTarget] = useState<CommentTarget | null>(null);
+  const fresh = useNewComment();
+  const { target } = fresh;
+  // #148 넓은 화면에서는 댓글마다 본문의 자기 글자 옆에 놓는다
+  const beside = useBeside();
   const [activeIds, setActiveIds] = useState<string[]>([]);
   // 버전마다 댓글 모음이 따로 있다(#139)
   const [tabs, setTabs] = useState<Readonly<Record<string, CommentTab>>>({});
@@ -96,8 +101,20 @@ export default function PostDetail({ id }: { id: string }) {
     const el = document.getElementById(cardId(focusCard.id));
     if (!el) return;
     focused.current = focusCard;
-    el.focus();
-  }, [focusCard, oldShown, comments.list]);
+    if (!beside) return el.focus();
+    // 이미 보이면 본문을 움직이지 않는다
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
+  }, [focusCard, oldShown, comments.list, beside]);
+  // 빈 곳을 누르면 강조를 푼다(#148 R3). 누른 것이 화면에서 빠지기 전에 확인하도록 먼저 듣는다
+  useEffect(() => {
+    if (activeIds.length === 0) return;
+    const onClick = (e: MouseEvent) => {
+      if (!(e.target as Element).closest(".comment-card, .comment-mark, .comment-button, [aria-label='댓글 상태']")) setActiveIds([]);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [activeIds]);
 
   // 화면의 글이 다른 버전으로 바뀌면(v2 보기, 직접 저장, 발행 등) 그 사이 다른 곳에서 바뀐 댓글도 다시 읽는다(#139).
   // 처음에는 댓글을 글보다 먼저 읽어 기준 버전이 뒤처졌을 때만 읽는다.
@@ -153,28 +170,52 @@ export default function PostDetail({ id }: { id: string }) {
       document.querySelector<HTMLElement>(`[data-version="${CSS.escape(versionId)}"] [data-comment-end~="${CSS.escape(c.id)}"]`)?.focus();
     };
   }
-  // 목록을 받은 뒤에만 새 댓글을 단다. 작성 중에는 다른 글자를 골라도 대상을 바꾸지 않는다
-  const start = comments.list && !p.archived && !target ? setTarget : undefined;
-  const commentable = (version: PostVersion) => (
+  // 목록을 받은 뒤에만 새 댓글을 단다. 아래 입력창으로 작성 중이면 다른 글자를 골라도 버튼이 나오지 않는다
+  const canComment = comments.list !== null && !p.archived;
+  const idle = !target || (target.beside && fresh.text === "");
+  const commentable = (version: PostVersion, isBeside: boolean) => (
     <CommentableBody
       content={version.content}
       versionId={version.id}
       comments={items}
       activeIds={activeIds}
+      showsResolved={tabs[version.id] === "resolved"}
       onOpen={(ids) => openComments(version.id, ids)}
-      onStart={start}
+      beside={isBeside}
+      canWrite={canComment && (isBeside || idle)}
+      fresh={fresh}
+    />
+  );
+  // 고른 본문 옆에 그 버전의 댓글 자리가 있을 때만 거기서 쓴다. 쓰는 사이 그 자리가 없어지면 화면 아래로 옮긴다
+  const besideMain = beside && !editing;
+  const spot = !target?.beside || !beside ? null : target.versionId === v.id ? (besideMain ? v.id : null) : target.versionId === oldShown ? oldShown : null;
+  const composer = target && (
+    <CommentComposer
+      postId={p.id}
+      target={target}
+      beside={spot !== null}
+      fresh={fresh}
+      store={comments}
+      onCreated={(c) => {
+        fresh.close();
+        openComments(c.anchor.versionId, [c.id]);
+      }}
     />
   );
   // 쓰던 입력이 있으면 마지막 댓글이 다른 곳에서 삭제돼도 모음을 닫지 않는다
   const hasCards = (versionId: string) => commentsOn(items, versionId).length > 0 || Object.values(comments.drafts).some((d) => d.base.anchor.versionId === versionId);
-  const panelProps = (versionId: string) => ({
+  const panelProps = ({ id: versionId, content }: PostVersion, isBeside: boolean) => ({
     items,
     versionId,
+    content,
     store: comments,
     tab: tabs[versionId] ?? "open",
     onTab: (tab: CommentTab) => setTab(versionId, tab),
     activeIds,
     readOnly: p.archived,
+    beside: isBeside,
+    composer: target && spot === versionId ? { at: target, node: composer } : null,
+    onActivate: (c: PostComment) => setActiveIds([c.id]),
     onLocate: locate,
     onSaved: showSaved,
   });
@@ -189,14 +230,16 @@ export default function PostDetail({ id }: { id: string }) {
     ownImages: true,
     body: (version) =>
       version.id === v.id ? (
-        commentable(version)
+        // 이 버전의 댓글은 위의 본문 옆에 있다
+        commentable(version, false)
       ) : (
         <OldVersionComments
           versionId={version.id}
+          beside={beside}
           onShow={setOldShown}
-          panel={hasCards(version.id) ? <CommentPanel {...panelProps(version.id)} oldNumber={version.number} /> : null}
+          panel={beside || hasCards(version.id) ? <CommentPanel {...panelProps(version, beside)} oldNumber={version.number} /> : null}
         >
-          {commentable(version)}
+          {commentable(version, beside)}
         </OldVersionComments>
       ),
     badge: (versionId) => {
@@ -207,17 +250,18 @@ export default function PostDetail({ id }: { id: string }) {
   };
 
   const hasPanel = hasCards(v.id) || stray.length > 0;
-  // 펼친 이전 버전에 댓글이 있으면 버전 기록이 페이지 폭을 모두 쓴다
-  const wideHistory = !editing && oldShown !== null && hasCards(oldShown);
-  const sideBySide = !editing && (hasPanel || wideHistory);
-  const sideColumn = `lg:col-start-2 lg:row-start-1 ${wideHistory ? "lg:row-span-3" : "lg:row-span-4"}`;
+  // 이전 버전을 펼치면 버전 기록이 페이지 폭을 모두 쓴다(그 버전의 댓글 자리)
+  const wideHistory = besideMain && oldShown !== null;
+  // 댓글 자리는 처음부터 비워 둔다. 고르거나 저장할 때 본문의 폭이 바뀌지 않는다(#148).
+  // 댓글이 본문보다 길면 마지막 줄(1fr)만 늘어나 제목과 본문은 제자리에 있다
+  const columns = `grid grid-cols-[minmax(0,1fr)_20rem] items-start gap-x-8 [&>*]:min-w-0 ${wideHistory ? "grid-rows-[auto_auto_1fr_auto]" : "grid-rows-[auto_auto_auto_1fr]"}`;
   const newer = comments.list && comments.list.latestVersion.number > v.number ? comments.list.latestVersion : null;
   return (
-    // 댓글이 있으면 넓은 화면에서 댓글 모음을 본문 오른쪽에 붙여 둔다(편집 중에는 아래로 내린다)
+    // 넓은 화면에서는 본문 오른쪽이 댓글 자리다(편집 중에는 아래로 내린다)
     <article
-      className={`space-y-10${sideBySide ? " lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-x-8 lg:[&>*]:min-w-0" : ""}`}
+      className={`space-y-10${besideMain ? ` ${columns}` : ""}`}
       data-editing={editing ? true : undefined}
-      data-comments={sideBySide || undefined}
+      data-comments={(!editing && (beside || hasPanel || (oldShown !== null && hasCards(oldShown)))) || undefined}
     >
       <header className="space-y-2">
         {/* #39: 예전 글 화면(/write/?id=)은 목록과 같은 경로라 직접 열거나 새로고침한 뒤 next/link 이동이 되지 않아 문서 전체를 다시 열었다.
@@ -292,24 +336,21 @@ export default function PostDetail({ id }: { id: string }) {
               ))}
             </div>
           )}
-          {commentable(v)}
+          {commentable(v, beside)}
         </section>
       )}
 
-      {(hasPanel || comments.failure) && (
-        <aside className={sideBySide ? sideColumn : undefined}>
-          <div className={sideBySide ? "space-y-3 lg:sticky lg:top-[calc(var(--site-header-height,4.5rem)+1rem)] lg:max-h-[calc(100vh-var(--site-header-height,4.5rem)-2rem)] lg:overflow-y-auto lg:p-1" : "space-y-3"}>
+      {(besideMain || hasPanel || comments.failure) && (
+        <aside className={besideMain ? `comment-margin col-start-2 row-start-1 ${wideHistory ? "row-span-3" : "row-span-4"}` : undefined}>
+          <div className="space-y-3">
             {comments.failure && <ErrorNotice failure={comments.failure} prefix="댓글을 불러오지 못했습니다." describe={commentErrorMessage} />}
-            {hasPanel && <CommentPanel {...panelProps(v.id)} stray={stray} />}
+            {(besideMain || hasPanel) && <CommentPanel {...panelProps(v, besideMain)} stray={stray} />}
           </div>
         </aside>
       )}
 
-      {/* 최신 버전에 댓글이 없어도 본문이 오른쪽 자리까지 넓어지지 않게 한다 */}
-      {wideHistory && !hasPanel && !comments.failure && <div className={`hidden lg:block ${sideColumn}`} />}
-
       <PublishPanel post={p} onChanged={reload} />
-      <div className={wideHistory ? "lg:col-span-2" : undefined}>
+      <div className={wideHistory ? "col-span-2" : undefined}>
         <VersionHistoryView
           source={source}
           latestVersionId={v.id}
@@ -318,19 +359,7 @@ export default function PostDetail({ id }: { id: string }) {
           onOpened={setOpenVersion}
         />
       </div>
-      {target && (
-        <CommentComposer
-          key={`${target.versionId}:${target.start.blockId}:${target.start.offset}:${target.end.blockId}:${target.end.offset}`}
-          postId={p.id}
-          target={target}
-          store={comments}
-          onClose={() => setTarget(null)}
-          onCreated={(c) => {
-            setTarget(null);
-            openComments(c.anchor.versionId, [c.id]);
-          }}
-        />
-      )}
+      {spot === null && composer}
     </article>
   );
 }

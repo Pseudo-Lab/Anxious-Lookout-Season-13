@@ -23,6 +23,8 @@ export default function CommentCard({
   active,
   readOnly,
   showVersion = false,
+  beside,
+  onActivate,
   onLocate,
   onSaved,
 }: {
@@ -32,6 +34,10 @@ export default function CommentCard({
   store: CommentStore;
   active: boolean;
   readOnly: boolean;
+  // 자기 글자 옆에 놓인다(#148). 자리는 useMargin이 정한다
+  beside: boolean;
+  // 카드를 누름. reveal이면 가리키는 글자가 보이게 한다(버튼이나 입력칸을 눌렀으면 화면을 옮기지 않는다)
+  onActivate?: (reveal: boolean) => void;
   // 본문의 그 자리로 이동. 표시된 자리가 없으면 넘기지 않는다
   onLocate?: () => void;
   // 다른 버전의 목록에 섞여 보일 때 어느 버전의 댓글인지 알린다(#139)
@@ -118,11 +124,16 @@ export default function CommentCard({
       id={cardId(c.id)}
       tabIndex={-1}
       data-active={active || undefined}
-      className="comment-card space-y-3 rounded-lg bg-white p-4 text-sm ring-1 ring-stone-200 focus:outline-none data-active:ring-2 data-active:ring-amber-600"
+      onClick={(e) => {
+        const control = (e.target as Element).closest("button, textarea") !== null;
+        // 댓글의 글자를 드래그해 고른 것은 누른 것이 아니다
+        if (control || window.getSelection()?.isCollapsed !== false) onActivate?.(!control);
+      }}
+      className={`comment-card space-y-3 rounded-lg bg-white p-4 text-sm ring-1 ring-stone-200 focus:outline-none data-active:ring-2 data-active:ring-amber-600 ${beside ? "absolute inset-x-0" : ""}`}
     >
       <div className="space-y-1">
         {showVersion && <p className="text-xs text-stone-500">v{c.anchor.versionNumber}</p>}
-        <CommentQuote text={c.anchor.quote} onLocate={onLocate} />
+        <CommentQuote text={c.anchor.quote} compact={beside} onLocate={onLocate} />
       </div>
 
       {draft?.kind === "body" ? (

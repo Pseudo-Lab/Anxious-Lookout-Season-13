@@ -4,8 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import BlockRenderer from "@/components/blocks/BlockRenderer";
 import type { BlockDocument } from "@/lib/blocks/types";
-import { leaves, quoteOf, rangeFromParts, segmentsByLeaf, slices, splitText, toCodePoints, toUtf16 } from "./anchor";
-import { offsetInLeaf, type NodeLike } from "./selection";
+import { byEnd, leaves, quoteOf, rangeFromParts, segmentsByLeaf, slices, splitText, toCodePoints, toUtf16 } from "./anchor";
+import { charAt, offsetInLeaf, type NodeLike } from "./selection";
 
 const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const run = (text: string, marks: ("bold" | "italic")[] = []) => ({ text, marks });
@@ -173,5 +173,25 @@ describe("offsetInLeaf", () => {
   });
   it("is null outside the leaf", () => {
     expect(offsetInLeaf(leaf, text("밖"), 0)).toBeNull();
+  });
+  it("charAt finds the node of every character and is its inverse", () => {
+    expect(charAt(leaf, 3)).toEqual({ node: bold, offset: 2 });
+    expect(charAt(leaf, 5)).toEqual({ node: br, offset: 0 });
+    for (const i of [0, 1, 2, 3, 4, 6]) {
+      const found = charAt(leaf, i)!;
+      expect(offsetInLeaf(leaf, found.node, found.offset)).toBe(i);
+    }
+    expect(charAt(leaf, 7)).toBeNull();
+    expect(charAt(leaf, -1)).toBeNull();
+  });
+});
+
+describe("byEnd", () => {
+  it("orders by where the range ends, then by where it starts", () => {
+    const range = (start: [number, number], end: [number, number]) => ({ start: { blockId: ID(start[0]), offset: start[1] }, end: { blockId: ID(end[0]), offset: end[1] } });
+    const long = range([1, 0], [6, 2]);
+    const early = range([2, 0], [2, 3]);
+    const late = range([6, 1], [6, 2]);
+    expect([late, long, early].sort(byEnd(leaves(doc)))).toEqual([early, long, late]);
   });
 });
