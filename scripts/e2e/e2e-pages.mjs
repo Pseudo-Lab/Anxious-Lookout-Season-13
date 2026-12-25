@@ -19,6 +19,36 @@ function check(name, ok, detail = "") {
   results.push({ name, ok: !!ok });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
 }
+// #151: 페이지가 가리키는 아이콘 주소가 실제 그림을 돌려주고, 상단 로고는 두 테마에서 탭 아이콘과 같은 그림이다.
+async function checkSiteIcons(page) {
+  await page.goto(U("/"));
+  const icons = await page.evaluate(async () => {
+    const load = async (href) => {
+      const r = await fetch(href);
+      const img = new Image();
+      img.src = href;
+      const ok = await img.decode().then(() => true, () => false);
+      return { path: new URL(href).pathname, status: r.status, type: r.headers.get("content-type") ?? "", ok, width: img.naturalWidth };
+    };
+    return Promise.all([...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map((l) => load(l.href)));
+  });
+  for (const [file, type] of [["favicon.ico", /^image\/(x-icon|vnd\.microsoft\.icon)/], ["icon.svg", /^image\/svg\+xml/], ["apple-icon.png", /^image\/png/]]) {
+    const found = icons.filter((i) => i.path === `${BASE}/${file}`);
+    check(`#151 ${file} link -> 200 image`, found.length === 1 && found[0].status === 200 && type.test(found[0].type) && found[0].ok, JSON.stringify(found));
+  }
+  check("#151 no other icon links", icons.length === 3, icons.map((i) => i.path).join(","));
+  check("#151 apple icon is 180px", icons.find((i) => i.path.endsWith("/apple-icon.png"))?.width === 180);
+  const home = page.locator("header").first().getByRole("link", { name: "초조한 전망대", exact: true });
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const logo = await home.locator("svg").evaluate((svg) => {
+      const box = svg.getBoundingClientRect();
+      return { size: [box.width, box.height], hidden: svg.getAttribute("aria-hidden"), fill: getComputedStyle(svg.querySelector("rect")).fill };
+    });
+    check(`#151 ${scheme}: header logo is 28px, decorative, icon color`, logo.size.join() === "28,28" && logo.hidden === "true" && logo.fill === "rgb(79, 70, 229)", JSON.stringify(logo));
+  }
+  await page.emulateMedia({ colorScheme: null });
+}
 
 // #28: 글·태그는 API(DB 발행본)에서 오므로 export에는 동적 경로 자리표시(_)만 있다. /view는 제거됐다.
 for (const p of ["/", "/posts/", "/posts/_/", "/tags/", "/tags/_/", "/status/", "/write/", "/admin/", "/auth/login/", "/research/", "/research/material/", "/research/document/", "/research/material/new/", "/research/document/new/", "/public/", "/public/document/"]) {
@@ -48,6 +78,8 @@ if (process.env.EXPECT_INSECURE === "1") {
   await page.goto(U("/"));
   check("origin is not a secure context (public IP HTTP 조건)", (await page.evaluate(() => window.isSecureContext)) === false);
 }
+
+await checkSiteIcons(page);
 
 await page.goto(U("/"));
 await page.waitForLoadState("networkidle");

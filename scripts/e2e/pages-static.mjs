@@ -7,7 +7,7 @@ import path from "node:path";
 const ROOT = process.env.OUT_DIR ?? "/out";
 const PREFIX = process.env.PREFIX ?? "";
 const PORT = Number(process.env.PORT ?? 8080);
-const types = { ".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css", ".json": "application/json", ".txt": "text/plain", ".woff2": "font/woff2", ".ico": "image/x-icon", ".svg": "image/svg+xml" };
+const types = { ".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css", ".json": "application/json", ".txt": "text/plain", ".woff2": "font/woff2", ".ico": "image/x-icon", ".svg": "image/svg+xml", ".png": "image/png" };
 
 function send(res, status, file) {
   res.writeHead(status, { "Content-Type": types[path.extname(file)] ?? "application/octet-stream" });
