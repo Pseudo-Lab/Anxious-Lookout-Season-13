@@ -1426,8 +1426,9 @@ try {
               const range = document.createRange();
               range.setStart(n, i);
               range.setEnd(n, i + 1);
-              const r = range.getBoundingClientRect();
-              if (!r.width || !n.data[i].trim()) {
+              // WebKit은 줄의 첫 글자에 앞줄 끝의 폭 0 상자도 준다. 글자가 실제로 그려진 마지막 상자만 본다
+              const r = [...range.getClientRects()].filter((b) => b.width).at(-1);
+              if (!r || !n.data[i].trim()) {
                 out[out.length - 1] += n.data[i];
                 continue;
               }

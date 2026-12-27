@@ -27,6 +27,7 @@ import DraftPreview, { usePreviewRefs } from "./DraftPreview";
 import MaterialLinks, { MATERIAL_MAX } from "./MaterialLinks";
 import PostMetaDiff from "./PostMetaDiff";
 import PublishFailure from "./PublishFailure";
+import { PUBLISH_COLORS } from "./publishButton";
 import TagInput from "./TagInput";
 import TitleInput from "./TitleInput";
 
@@ -639,7 +640,7 @@ export default function PostEditor({
           onKeyDown={ignoreHeldEnter}
           // 펼친 미리보기에 공개될 문서·자료가 보인 뒤에만 발행한다(DraftPreview도 같은 값으로 그린다)
           disabled={blocked || (previewing && !previewRefs.shown)}
-          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+          className={`rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${PUBLISH_COLORS}`}
         >
           {finishing === "publish" ? "발행 중..." : confirming ? "비교했고 이 내용으로 발행" : post?.publication ? "다시 발행" : "발행"}
         </button>
