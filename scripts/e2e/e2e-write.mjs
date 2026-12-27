@@ -1549,6 +1549,45 @@ try {
   await page.mouse.up();
   check("WP15. dragging a border of a content-sized table moves it by that much", (await fixed()) && Math.abs((await firstWidth()) - drawn - 60) <= 3, `${drawn} → ${await firstWidth()}`);
 
+  // 본문보다 넓어 스크롤되는 표: 본문 폭에 맞춘 열 폭이 기준이다. 끈 거리만큼 바뀌고, 안내선 자리가 실제 경계가 된다
+  const wide = bodyBox().locator("table").nth(1);
+  const look = () =>
+    wide.evaluate((el) => {
+      const frame = el.parentElement.getBoundingClientRect();
+      const cells = [...el.rows[0].cells].map((c) => c.getBoundingClientRect());
+      return { fixed: el.classList.contains("pb-weighted"), frame: [frame.left, frame.width], widths: cells.map((c) => c.width), edge: cells[0].right, y: cells[0].top + cells[0].height / 2 };
+    });
+  const gone = async () => (await page.getByTestId(/^column-resize-/).count()) === 0;
+  await wide.locator("th").first().click();
+  await wide.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const w0 = await look();
+  const total = w0.widths.reduce((a, b) => a + b, 0);
+  const fit = (w0.widths[0] * w0.frame[1]) / total;
+  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.down();
+  await page.mouse.move(w0.edge - 2, w0.y + 5);
+  await page.mouse.up();
+  const still = await look();
+  check("WP15. wide table: a press without moving sideways changes nothing", total > w0.frame[1] + 1 && !still.fixed && Math.abs(still.widths[0] - w0.widths[0]) <= 1 && (await gone()), JSON.stringify([w0, still]));
+  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.down();
+  await page.mouse.move(w0.edge + 58, w0.y, { steps: 6 });
+  const guide = await page.getByTestId("column-resize-guide").boundingBox();
+  const fitBox = await page.getByTestId("column-resize-fit").boundingBox();
+  const others = await page.getByTestId("column-resize-edge").count();
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/155-wide-table-drag.png` }).catch(() => {});
+  await page.mouse.up();
+  const dragged = await look();
+  check("WP15. wide table: while dragging, the table's coming size and other borders are shown", !!fitBox && Math.abs(fitBox.x - w0.frame[0]) <= 1 && Math.abs(fitBox.width - w0.frame[1]) <= 1 && others === 3 && (await gone()), JSON.stringify([fitBox, w0.frame, others]));
+  check("WP15. wide table: the column changes by the dragged distance from its fitted width", dragged.fixed && Math.abs(dragged.widths[0] - fit - 60) <= 2 && Math.abs(dragged.widths.reduce((a, b) => a + b, 0) - w0.frame[1]) <= 1, JSON.stringify([fit, dragged.widths]));
+  check("WP15. wide table: the border lands where the guide was", !!guide && Math.abs(guide.x + 1 - dragged.edge) <= 1, JSON.stringify([guide, dragged.edge]));
+  await page.keyboard.press("Control+z");
+  const undone = await look();
+  check("WP15. wide table: one undo brings back the table without set widths", !undone.fixed && Math.abs(undone.widths[0] - w0.widths[0]) <= 1, JSON.stringify(undone.widths));
+
   // 제목: Enter와 여러 줄 붙여넣기로 줄바꿈이 들어가지 않고, 커서는 넣은 글자 뒤에 남는다
   const titleBox = main.getByLabel("제목", { exact: true });
   await titleBox.fill("앞뒤");

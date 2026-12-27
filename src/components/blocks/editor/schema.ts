@@ -1,4 +1,5 @@
 import { Extension, InputRule, Node, commands as coreCommands, mergeAttributes, type Extensions } from "@tiptap/core";
+import { closeHistory } from "@tiptap/pm/history";
 import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { Node as PMNode, ResolvedPos } from "@tiptap/pm/model";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
@@ -476,6 +477,30 @@ export function drawnWeights(view: EditorView): number[] | undefined {
   return Math.max(...w) - Math.min(...w) <= 2 ? w.map(() => 100) : w;
 }
 
+/** 열 폭을 정하면 표는 본문 폭에 맞춰진다. 그때의 열 폭(px): 넘친 표는 비율대로 줄이고, 아니면 그대로다. 끌기의 기준이다(#155). */
+export function fittedWidths(px: number[], frame: number): number[] {
+  const total = px.reduce((a, b) => a + b, 0);
+  return total > frame + 1 ? px.map((w) => (w * frame) / total) : px;
+}
+
+/**
+ * index 열의 오른쪽 경계를 dx만큼 끌었을 때의 열 폭. 오른쪽 열과 폭을 나눠 가진다. 바뀌지 않으면 null.
+ * 좁아지는 열은 최소 폭(24px 또는 표 폭의 3%)에서 멈춘다. 이미 그보다 좁은 열은 더 좁아지지 않는다.
+ */
+export function draggedWidths(base: number[], index: number, dx: number): number[] | null {
+  const min = Math.max(24, base.reduce((a, b) => a + b, 0) * 0.03);
+  const [own, next] = [base[index], base[index + 1]];
+  const pair = own + next;
+  if (pair < min * 2) return null;
+  const width = Math.min(pair - Math.min(min, next), Math.max(Math.min(min, own), own + dx));
+  return width === own ? null : base.map((w, j) => (j === index ? width : j === index + 1 ? pair - width : w));
+}
+
+/**
+ * 사람이 정한 폭이 모두 같아진 경우. 같은 가중치는 저장되지 않아(계약) 내용에 맞춘 배치로 돌아가 버리므로, 그 열만 0.2% 다르게 둔다(#155).
+ */
+export const chosenWeights = (w: number[], index: number, dir: 1 | -1) => (w.every((x) => x === w[0]) ? w.map((_, j) => (j === index ? 500 + dir : 500)) : w);
+
 // #36 F6 표 열 폭: 표 테두리를 끌거나(ColumnResize) 표 도구의 넓게·좁게·자동으로 바꾼다. 열을 넣고 빼면 가중치도 같이 고친다.
 // 편집기와 공개 renderer 모두 가중치가 있는 표만 고정 배치(colgroup %)로 그린다. 없으면 내용에 맞추고 넘치면 표 안에서 가로로 스크롤한다.
 // 같은 CSS(.table-scroll)를 쓰도록 바깥 상자도 renderer와 같게 둔다(#155).
@@ -535,7 +560,7 @@ const PostTable = Table.extend({
         ({ state, tr, dispatch }) => {
           if (!isInTable(state)) return false;
           const rect = selectedRect(state);
-          const w = resizedWeights(drawn ?? weightsOf(rect.table), rect.left, dir);
+          const w = chosenWeights(resizedWeights(drawn ?? weightsOf(rect.table), rect.left, dir), rect.left, dir);
           if (dispatch) tr.setNodeMarkup(rect.tableStart - 1, undefined, { ...rect.table.attrs, columnWidths: weightsAttr(w) });
           return true;
         },
@@ -629,33 +654,46 @@ const ColumnResize = Extension.create({
               e.preventDefault();
               dragging = true;
               const i = cell.cellIndex;
-              const start = Array.from(table.rows[0].cells).map((c) => c.getBoundingClientRect().width);
-              const total = start.reduce((a, b) => a + b, 0);
-              const min = Math.max(24, total * 0.03);
+              const first = table.rows[0].cells[0].getBoundingClientRect();
               const box = table.getBoundingClientRect();
-              const edge0 = cell.getBoundingClientRect().right;
+              const frame = (table.parentElement ?? table).getBoundingClientRect();
+              const base = fittedWidths(Array.from(table.rows[0].cells, (c) => c.getBoundingClientRect().width), frame.width);
+              // 놓은 뒤 표가 놓일 왼쪽 끝. 넘쳐서 옆으로 스크롤한 표도 본문 폭에 맞춰지면 처음 자리로 온다
+              const left = frame.left + first.left - box.left;
+              const edges = base.map((_, j) => left + base.slice(0, j + 1).reduce((x, y) => x + y, 0));
               const x0 = e.clientX;
-              // 끄는 동안은 편집 DOM 밖의 안내선만 움직인다
-              const guide = document.createElement("div");
-              guide.setAttribute("data-testid", "column-resize-guide");
-              Object.assign(guide.style, { position: "fixed", top: `${box.top}px`, height: `${box.height}px`, width: "2px", left: `${edge0 - 1}px`, background: "var(--accent)", zIndex: "40", pointerEvents: "none" });
-              document.body.appendChild(guide);
-              let cur = start;
+              // 끄는 동안은 편집 DOM 밖의 안내선만 움직인다. 안내선은 놓았을 때 실제 경계가 될 자리에 있다(#155)
+              const overlay = (testId: string, style: Partial<CSSStyleDeclaration>) => {
+                const el = document.createElement("div");
+                el.setAttribute("data-testid", testId);
+                Object.assign(el.style, { position: "fixed", top: `${box.top}px`, height: `${box.height}px`, zIndex: "40", pointerEvents: "none", ...style });
+                document.body.appendChild(el);
+                return el;
+              };
+              // 넘친 표는 놓으면 본문 폭으로 줄어든다. 줄어든 표의 테두리와 나머지 열 경계를 흐린 바탕 위에 미리 보인다
+              const preview =
+                box.width > frame.width + 1
+                  ? [
+                      overlay("column-resize-fit", { left: `${frame.left}px`, width: `${frame.width}px`, background: "color-mix(in srgb, var(--card-bg) 75%, transparent)", outline: "1px solid var(--muted)" }),
+                      ...edges.slice(0, -1).flatMap((x, j) => (j === i ? [] : [overlay("column-resize-edge", { left: `${x - 0.5}px`, width: "1px", background: "var(--muted)" })])),
+                    ]
+                  : [];
+              const guide = overlay("column-resize-guide", { left: `${edges[i] - 1}px`, width: "2px", background: "var(--accent)" });
+              let cur: number[] | null = null;
               const move = (ev: MouseEvent) => {
-                const pair = start[i] + start[i + 1];
-                const left = Math.min(pair - min, Math.max(min, start[i] + ev.clientX - x0));
-                cur = start.map((w, j) => (j === i ? left : j === i + 1 ? pair - left : w));
-                guide.style.left = `${edge0 - start[i] + left - 1}px`;
+                cur = draggedWidths(base, i, ev.clientX - x0);
+                guide.style.left = `${edges[i] + (cur ? cur[i] - base[i] : 0) - 1}px`;
               };
               const up = () => {
                 window.removeEventListener("mousemove", move);
                 window.removeEventListener("mouseup", up);
-                guide.remove();
+                for (const el of [guide, ...preview]) el.remove();
                 dragging = false;
                 view.dom.parentElement?.classList.remove("pb-col-resize");
                 const node = view.state.doc.nodeAt(tablePos);
-                if (cur === start || node?.type.name !== "table") return;
-                view.dispatch(view.state.tr.setNodeMarkup(tablePos, undefined, { ...node.attrs, columnWidths: weightsAttr(weightsFromPixels(cur)) }));
+                if (!cur || node?.type.name !== "table") return;
+                // 앞의 입력과 묶이지 않게 따로 되돌린다
+                view.dispatch(closeHistory(view.state.tr).setNodeMarkup(tablePos, undefined, { ...node.attrs, columnWidths: weightsAttr(chosenWeights(weightsFromPixels(cur), i, 1)) }));
               };
               window.addEventListener("mousemove", move);
               window.addEventListener("mouseup", up);
