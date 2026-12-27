@@ -284,7 +284,8 @@ export default function PostDetail({ id }: { id: string }) {
           </Notice>
         )}
         {p.archived && <Notice tone="info">삭제한 글입니다.</Notice>}
-        <h1 className="text-2xl font-bold text-stone-900">{v.title || "(제목 없음)"}</h1>
+        {/* 편집 중에는 제목 입력 칸이 있어 저장된 제목을 겹쳐 보이지 않는다(#155) */}
+        <h1 className="text-2xl font-bold text-stone-900">{editing ? "글 수정" : v.title || "(제목 없음)"}</h1>
         {/* #109: 공개 주소는 발행 패널의 '공개 글 보기' 링크(발행 중일 때만)로 보여 주므로 여기서는 버전·수정 시각만 둔다. */}
         <p className="text-xs text-stone-500">
           v{v.number} · 수정 {formatDateTime(p.updatedAt)}

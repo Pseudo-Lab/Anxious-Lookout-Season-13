@@ -400,7 +400,7 @@ function Toolbar({ editor, onPickImage, uploading }: { editor: Editor; onPickIma
           {/* #36 F6: 열 폭(가중치). 표 칸 오른쪽 테두리를 끌어도 된다 */}
           <Btn label="열 넓게" onClick={() => c().resizeColumn(1, drawnWeights(editor.view)).run()}>↔+</Btn>
           <Btn label="열 좁게" onClick={() => c().resizeColumn(-1, drawnWeights(editor.view)).run()}>↔−</Btn>
-          <Btn label="열 폭 같게" onClick={() => c().evenColumns().run()}>↔=</Btn>
+          <Btn label="열 폭 자동" onClick={() => c().evenColumns().run()}>↔ 자동</Btn>
           <Btn label="첫 행 머리글" onClick={() => c().toggleHeaderRow().run()}>머리글</Btn>
           <span className="flex items-center gap-0.5 px-1" role="group" aria-label="칸 배경">
             {CELL_BACKGROUNDS.map((hex) => (

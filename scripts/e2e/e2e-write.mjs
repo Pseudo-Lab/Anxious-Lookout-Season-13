@@ -1511,7 +1511,12 @@ try {
 
   // 고쳤다가 되돌린 글을 저장해도 새 버전이 없다(#141)
   await page.goto(U(`/write/${post.id}/`));
+  const pageTitle = () => main.locator("h1").first().innerText();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 15000 });
+  const reading = await pageTitle();
   await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  check("WP15. the saved title gives way to the title field while editing", reading === title && (await pageTitle()) === "글 수정", JSON.stringify([reading, await pageTitle()]));
   await bodyBox().locator("p").first().click();
   await page.keyboard.type("가");
   await page.keyboard.press("Backspace");
@@ -1527,7 +1532,7 @@ try {
   const drawn = await firstWidth();
   await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 넓게" }).click();
   check("WP15. widening a column of a content-sized table makes it wider", (await fixed()) && (await firstWidth()) > drawn, `${drawn} → ${await firstWidth()}`);
-  await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 폭 같게" }).click();
+  await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 폭 자동" }).click();
   check("WP15. without widths the table goes back to the published layout", !(await fixed()) && Math.abs((await firstWidth()) - drawn) <= 1, `${drawn} / ${await firstWidth()}`);
   await auto.evaluate((el) => el.scrollIntoView({ block: "center" }));
   const edge = await auto.locator("th").first().boundingBox();

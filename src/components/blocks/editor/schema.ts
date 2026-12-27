@@ -476,7 +476,7 @@ export function drawnWeights(view: EditorView): number[] | undefined {
   return Math.max(...w) - Math.min(...w) <= 2 ? w.map(() => 100) : w;
 }
 
-// #36 F6 표 열 폭: 표 테두리를 끌거나(ColumnResize) 표 도구의 넓게·좁게·같게로 바꾼다. 열을 넣고 빼면 가중치도 같이 고친다.
+// #36 F6 표 열 폭: 표 테두리를 끌거나(ColumnResize) 표 도구의 넓게·좁게·자동으로 바꾼다. 열을 넣고 빼면 가중치도 같이 고친다.
 // 편집기와 공개 renderer 모두 가중치가 있는 표만 고정 배치(colgroup %)로 그린다. 없으면 내용에 맞추고 넘치면 표 안에서 가로로 스크롤한다.
 // 같은 CSS(.table-scroll)를 쓰도록 바깥 상자도 renderer와 같게 둔다(#155).
 const PostTable = Table.extend({
