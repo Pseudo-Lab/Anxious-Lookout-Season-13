@@ -8,7 +8,6 @@ import type { Post, PostDraft } from "@/lib/posts/types";
 import { useAddressedDraft, type DraftLookup } from "@/lib/research/useAddressedDraft";
 import AuthGate from "@/components/research/AuthGate";
 import Notice from "@/components/research/Notice";
-import { ARTICLE_COLUMN } from "@/components/posts/articleLayout";
 import PostEditor from "@/components/posts/PostEditor";
 import { writePostPath } from "@/lib/routes";
 
@@ -63,7 +62,7 @@ function NewPostForm({ draft, onDraft, onDiscarded }: { draft: PostDraft | null;
 
 export default function NewPostPage() {
   return (
-    <div className={ARTICLE_COLUMN}>
+    <div className="mx-auto max-w-6xl">
       <Link href="/write/" className="text-sm text-stone-500 hover:text-stone-800">
         ← 내 글
       </Link>

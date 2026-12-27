@@ -1152,7 +1152,7 @@ F6: {
   await H.main.getByRole("button", { name: "내용 수정" }).click();
   await H.editor.waitFor({ timeout: 15000 });
   if (!(await reach(page, "F6. a table cell", H.editor.locator("table td, table th").first()))) break F6;
-  if (!(await reach(page, "F6. even", H.tb.getByRole("group", { name: "표" }).getByRole("button", { name: "열 폭 자동" }), inTable))) break F6;
+  if (!(await reach(page, "F6. even", H.tb.getByRole("group", { name: "표" }).getByRole("button", { name: "열 폭 같게" }), inTable))) break F6;
   check("F6. 'even' removes the weights (equal = omitted)", (await tableAttr()) === null);
   await H.main.getByRole("button", { name: "초안 버리기…" }).click();
   await H.main.getByRole("button", { name: "초안 버리기", exact: true }).click();

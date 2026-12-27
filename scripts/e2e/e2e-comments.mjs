@@ -878,7 +878,7 @@ try {
     await composer.getByRole("button", { name: "취소" }).click();
 
     // M9. 넓은 터치 화면
-    const pad = await browser.newContext({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true, storageState: await context.storageState() });
+    const pad = await browser.newContext({ viewport: { width: 1366, height: 1024 }, hasTouch: true, isMobile: true, storageState: await context.storageState() });
     const tablet = await pad.newPage();
     await tablet.goto(U(`/write/${post.id}/`));
     await tablet.locator(`[data-leaf="${D.id}"]`).first().selectText();
@@ -889,6 +889,17 @@ try {
     await padComposer.getByLabel("댓글").fill("태블릿 댓글");
     await padComposer.getByRole("button", { name: "댓글 달기" }).tap();
     check("M9. wide touch screen: saved", await appears(tablet.locator(".comment-card", { hasText: "태블릿 댓글" })));
+    // #157 1280px보다 좁은 태블릿: 글이 가운데 있어 옆자리가 없으므로 고른 글자 아래에 버튼이 나오고, 댓글은 본문 아래에 있다
+    await tablet.setViewportSize({ width: 1180, height: 820 });
+    await tablet.reload();
+    const padBody = tablet.locator("[data-version]").first();
+    const padCard = tablet.locator(".comment-card", { hasText: "태블릿 댓글" });
+    await padCard.waitFor();
+    const [padText, padAt] = [await padBody.boundingBox(), await padCard.boundingBox()];
+    check("M9. 1180px touch screen: the body is in the middle, comments below it", near(2 * padText.x + padText.width, 1180, 2) && padAt.y >= padText.y + padText.height, JSON.stringify([padText, padAt]));
+    await tablet.locator(`[data-leaf="${D.id}"]`).first().selectText();
+    await tablet.locator("main [data-version] > button").tap();
+    check("M9. 1180px touch screen: the button opens the box", await appears(padComposer));
     await pad.close();
 
     // M9b. 첫 줄 가까이에 몰린 댓글(답글 포함): 누른 것과 쓰는 것은 언제나 자기 줄에 있고 다른 것이 비킨다
