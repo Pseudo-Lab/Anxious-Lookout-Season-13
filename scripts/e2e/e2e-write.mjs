@@ -1379,6 +1379,8 @@ try {
     version: 1,
     blocks: [
       para(LONG, run(" 굵은 글자", ["bold"]), run(" inline_code()", ["code"]), run(" 큰 코드", ["code", { fontSize: 24 }]), run(" 큰 글자로 이어 쓴 문장", [{ fontSize: 24 }])),
+      // 코드 안의 줄바꿈과, 서식이 다른 코드가 이어진 곳
+      para("코드 ", run("first line()\nsecond line() 다음 줄까지 이어지는 긴 코드 글자입니다", ["code"]), run("bold()", ["bold", "code"]), run("color()", ["code", { color: "#DC2626" }]), run(" 뒤에 이어 쓴 문장도 같은 자리에서 줄이 바뀝니다")),
       ...[2, 3, 4].map((level) => heading(level, `소제목 ${level}도 한 줄을 넘기면 같은 자리에서 바뀌어야 하므로 조금 길게 적어 둡니다`)),
       list(false, item(LONG, list(true, item(LONG)))),
       { id: uid(), type: "quote", blocks: [para(LONG)] },
@@ -1386,6 +1388,8 @@ try {
       { id: uid(), type: "divider" },
       image(50, "center"),
       image(100, "left"),
+      image(10, "right"),
+      image(10, "left"),
       { id: uid(), type: "embed", provider: "youtube", resourceId: "dQw4w9WgXcQ", caption: [run("영상 설명")] },
       table([["짧은 열", "긴 열"], ["가", "이 칸은 내용이 길어 열이 넓어집니다"]]),
       table([["하나", "둘", "셋", "넷", "다섯"], Array(5).fill("칸마다 내용이 길어 표가 본문보다 넓어지면 가로로 스크롤합니다")]),
@@ -1504,6 +1508,9 @@ try {
       d = firstDiff(m.scroll, published.scroll, (a, b) => Math.abs(a - b) <= 1);
       check(`${tag}: the same tables and code scroll inside their box`, published.scroll.some((n) => n > 0) && !d, d);
       check(`${tag}: page does not scroll sideways`, m.sideways <= 0, String(m.sideways));
+      // 작은 이미지의 도구도 화면 안에서 누를 수 있다
+      const tools = await bodyBox().locator("figure").getByRole("textbox", { name: "대체 텍스트" }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.right), Math.round(r.width)]));
+      check(`${tag}: image tools stay on screen and usable`, tools.length === 5 && tools.every(([l, r, w]) => l >= 0 && r <= width && w >= 60), JSON.stringify(tools));
     }
   }
   await page.setViewportSize({ width: 1280, height: 720 });

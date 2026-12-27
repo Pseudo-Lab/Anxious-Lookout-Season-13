@@ -77,6 +77,13 @@ function MoveButtons({ editor, getPos, what }: Pick<ReactNodeViewProps, "editor"
   );
 }
 
+/** 이미지 도구의 자리: 이미지가 작아도 부모(본문·단) 폭을 다 써서, 도구가 화면 밖으로 나가거나 눌리지 않게 한다(#155). %는 이미지 폭 기준이다. */
+export function toolsBox(widthPercent: number, align: Align) {
+  const width = 10000 / widthPercent;
+  const outside = width - 100;
+  return { width: `${width}%`, marginLeft: `${align === "left" ? 0 : align === "center" ? -outside / 2 : -outside}%` };
+}
+
 function ImageView({ node, updateAttributes, selected, editor, getPos }: ReactNodeViewProps) {
   const { imageId, alt, widthPercent, align } = node.attrs as { imageId: string; alt: string; widthPercent: number; align: Align };
   const editable = editor.isEditable;
@@ -135,9 +142,9 @@ function ImageView({ node, updateAttributes, selected, editor, getPos }: ReactNo
         />
       )}
       {editable && (
-        <div contentEditable={false} className="mt-1 flex flex-wrap items-center gap-2 text-xs text-stone-900">
-          <label className="flex flex-1 items-center gap-1">
-            <span>대체 텍스트</span>
+        <div contentEditable={false} style={toolsBox(shown, align)} className="mt-1 flex flex-wrap items-center gap-2 text-xs text-stone-900">
+          <label className="flex min-w-[min(100%,12rem)] flex-1 items-center gap-1">
+            <span className="shrink-0">대체 텍스트</span>
             <input
               value={alt}
               maxLength={1000}

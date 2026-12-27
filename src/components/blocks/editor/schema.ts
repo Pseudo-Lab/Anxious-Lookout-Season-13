@@ -969,7 +969,8 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
     Underline,
     Strike,
     // 계약은 code와 다른 mark·color·link의 공존을 허용한다(Tiptap 기본은 code가 다른 mark를 모두 배제).
-    Code.extend({ excludes: "" }),
+    // spanning: false — 서식이 다른 코드가 이어지면 공개 renderer처럼 따로 감싼다. 하나로 합치면 좌우 여백이 빠져 줄바꿈이 달라진다(#155)
+    Code.extend({ excludes: "", spanning: false }),
     // 공개 renderer처럼 글자색·크기를 코드 안쪽에 둔다(기본은 바깥쪽). 바깥에 두면 크기를 정한 코드가 더 작게 그려져 줄바꿈이 달라진다(#155)
     TextStyle.extend({ priority: 99 }),
     TextColor,

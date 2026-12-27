@@ -30,6 +30,8 @@ describe("editor markup matches the published post (#155)", () => {
   it("nests colour and size inside inline code", () => {
     const marks = [schema.marks.textStyle.create({ fontSize: 24 }), schema.marks.code.create(), schema.marks.bold.create()];
     expect(schema.text("x", marks).marks.map((m) => m.type.name)).toEqual(["bold", "code", "textStyle"]);
+    // 서식이 다른 코드가 이어져도 하나로 합쳐 그리지 않는다
+    expect(schema.marks.code.spec.spanning).toBe(false);
   });
 });
 
