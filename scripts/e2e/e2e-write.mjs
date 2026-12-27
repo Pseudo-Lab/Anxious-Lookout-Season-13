@@ -1357,7 +1357,8 @@ check("WP13. #37: back link from a directly opened post reaches the list", await
   }
 }
 
-// WP15. #155 글쓰기 화면은 발행된 글과 같은 자리에서 줄이 바뀐다: 같은 글을 새 글·글 수정·공개 화면에 열어 폭, 왼쪽 위치, 줄을 견준다
+// WP15. #157 내 글의 읽는 화면은 발행된 글과 같은 단에, 화면 가운데 놓인다: 같은 글을 두 화면에 열어 폭, 왼쪽 위치, 줄을 견준다.
+// 댓글이 없는 글과 있는 글을 함께 본다. 편집 화면은 #155 이전 배치다.
 try {
   const uid = () => crypto.randomUUID();
   const run = (text, marks = []) => ({ text, marks });
@@ -1398,13 +1399,22 @@ try {
     ],
   };
   const text = { title, description: "", tags: [], coverImageId: null, documentIds: [], materialIds: [], content };
-  const newDraft = (await api.send("POST", "/research/post-drafts", text)).body;
-  const other = (await api.send("POST", "/research/post-drafts", text)).body;
-  const post = (await api.send("POST", `/research/post-drafts/${other.id}/commit`, { expectedDraftRevision: other.revision })).body.post;
+  const create = async () => {
+    const draft = (await api.send("POST", "/research/post-drafts", text)).body;
+    return (await api.send("POST", `/research/post-drafts/${draft.id}/commit`, { expectedDraftRevision: draft.revision })).body.post;
+  };
+  const post = await create();
+  const noted = await create();
+  // 첫 문단, 목록, 칸에 하나씩. 첫 문단의 것은 답글과 긴 글자로 카드가 좁은 자리에서도 넘치지 않는지 본다
+  const cell = content.blocks.find((b) => b.columnWidths).rows[1].cells[0].blocks[0];
+  for (const [i, blockId] of [content.blocks[0].id, content.blocks.find((b) => b.type === "list").items[0].blocks[0].id, cell.id].entries()) {
+    const c = (await api.send("POST", `/research/posts/${noted.id}/comments`, { versionId: noted.latestVersion.id, start: { blockId, offset: 0 }, end: { blockId, offset: 12 }, quote: LONG.slice(0, 12), body: `댓글 ${i} https://example.com/${"long".repeat(20)}` })).body;
+    if (i === 0) await api.send("POST", `/research/posts/${noted.id}/comments/${c.id}/replies`, { body: "답글도 좁은 자리에서 줄이 바뀐다" });
+  }
   const pv = await api.get(`/research/posts/${post.id}/publication-preview?versionId=${post.latestVersion.id}`);
   const release = (await api.send("POST", `/research/posts/${post.id}/publications`, { expectedVersion: pv.expectedVersion, versionId: pv.versionId, previewToken: pv.previewToken })).body;
 
-  /** 본문의 줄과 상자. 편집 도구(contenteditable=false)의 글자는 빼고 센다. */
+  /** 본문의 줄과 상자 */
   const measure = (rootSelector, titleSelector) =>
     page.evaluate(
       async ([rootSel, titleSel]) => {
@@ -1421,7 +1431,6 @@ try {
           let right = -Infinity;
           const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
           for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-            if (n.parentElement.closest('[contenteditable="false"]')) continue;
             for (let i = 0; i < n.length; i++) {
               const range = document.createRange();
               range.setStart(n, i);
@@ -1453,11 +1462,12 @@ try {
             font: [style.fontFamily, style.fontSize, style.fontWeight, style.letterSpacing, style.lineHeight, style.wordBreak].join("/"),
           },
           lines: all("p, h2, h3, h4, figcaption, pre").map(lines),
-          // 편집 도구가 높이에 끼지 않는 것은 높이까지, 나머지는 자리와 폭만
           boxes: all("p, h2, h3, h4, li, blockquote, pre, hr, td, th, table").map((el) => ({ tag: el.tagName, ...box(el) })),
-          wide: all("img, figure, figcaption, .aspect-video, .pb-column, .table-scroll").map((el) => ({ tag: `${el.tagName}.${el.className.toString().split(" ")[0]}`, ...box(el), height: 0 })),
+          wide: all("img, figure, figcaption, .aspect-video, .pb-column, .table-scroll").map((el) => ({ tag: el.tagName, ...box(el), height: 0 })), // 화면 밖 이미지는 나중에 불러와 높이가 다를 수 있다
           scroll: all(".table-scroll, pre").map((el) => el.scrollWidth - el.clientWidth),
           sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          // 발행 패널과 버전 기록
+          others: [...document.querySelectorAll("main article h2")].filter((h) => ["발행", "버전 기록"].includes(h.textContent.trim())).map((h) => box(h.closest("section") ?? h)),
         };
       },
       [rootSelector, titleSelector]
@@ -1470,61 +1480,112 @@ try {
     return i < 0 ? "" : `#${i} ${JSON.stringify(a[i])} / ${JSON.stringify(b[i])}`;
   };
   const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const EDIT = ["main .ProseMirror", "main textarea"];
-  for (const [width, colorScheme] of [[1280, "light"], [375, "dark"]]) {
-    await page.setViewportSize({ width, height: 800 });
+  const shoot = async (name) => {
+    if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/157-${name}.png`, fullPage: true }).catch(() => {});
+  };
+  const newComment = page.getByRole("region", { name: "새 댓글" });
+  const panel = main.getByRole("region", { name: "댓글", exact: true });
+  /** 댓글 자리와 그 안에서 옆으로 넘치거나 잘린 것 */
+  const margin = () =>
+    page.evaluate(() => {
+      const aside = document.querySelector("main article > aside");
+      const bodyRight = document.querySelector("main article [data-version] .prose").getBoundingClientRect().right;
+      const r = aside.getBoundingClientRect();
+      const cut = [...aside.querySelectorAll("button, textarea, p, time, .comment-card, form, section")].filter((el) => {
+        const b = el.getBoundingClientRect();
+        return b.width > 0 && (b.left < r.left - 1 || b.right > r.right + 1 || el.scrollWidth > el.clientWidth + 1) && getComputedStyle(el).display !== "inline";
+      });
+      // 버튼의 글자는 한 줄이다
+      const broken = [...aside.querySelectorAll("button")].filter((el) => el.innerText && el.getBoundingClientRect().height > 40).map((el) => el.innerText);
+      return { gap: r.left - bodyRight, width: r.width, right: r.right, client: document.documentElement.clientWidth, cut: cut.map((el) => el.outerHTML.slice(0, 80)), broken };
+    });
+  for (const [width, colorScheme] of [[1920, "light"], [1440, "dark"], [1280, "light"], [1180, "light"], [1024, "dark"], [375, "light"]]) {
+    const wide = width >= 1280;
+    await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ colorScheme });
-    const shoot = async (name) => {
-      if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/155-${name}-${width}-${colorScheme}.png`, fullPage: true }).catch(() => {});
-    };
     await page.goto(U(`/posts/${encodeURIComponent(release.slug)}/`));
     await main.locator("article .prose .pb-columns").waitFor({ timeout: 15000 });
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
     const published = await measure("main article .prose", "main article h1");
-    await shoot("published");
+    await shoot(`published-${width}-${colorScheme}`);
     console.log(`WP15 ${width}px published column=${JSON.stringify(published.column)} title=${JSON.stringify(published.title)}`);
-    check(`WP15. ${width}px published: page does not scroll sideways`, published.sideways <= 0, String(published.sideways));
-    for (const [name, open] of [
-      ["new", () => page.goto(U(`/write/new/?draft=${newDraft.id}`))],
-      ["edit", async () => {
-        await page.goto(U(`/write/${post.id}/`));
-        await main.getByRole("button", { name: "내용 수정" }).click();
-      }],
-    ]) {
-      await open();
-      await bodyBox().locator(".pb-columns").waitFor({ timeout: 15000 });
-      await page.waitForTimeout(500);
-      const m = await measure(...EDIT);
-      await shoot(name);
-      const tag = `WP15. ${width}px ${name}`;
-      console.log(`WP15 ${width}px ${name} column=${JSON.stringify(m.column)} title=${JSON.stringify(m.title)}`);
-      check(`${tag}: body text column = published`, near(m.column, published.column), JSON.stringify([m.column, published.column]));
-      check(`${tag}: title font, width and wrapping height = published`, near(m.title, published.title) && m.title.font === published.title.font && published.title.height > 60, JSON.stringify([m.title, published.title]));
-      let d = firstDiff(m.lines, published.lines, equal);
-      check(`${tag}: every line breaks where the published post does`, published.lines.some((l) => l.length > 1) && !d, d);
-      d = firstDiff(m.boxes, published.boxes, near);
-      check(`${tag}: text blocks and table cells have the same box`, !d, d);
-      d = firstDiff(m.wide, published.wide, near);
-      check(`${tag}: images, video, columns and table boxes have the same place and width`, !d, d);
-      d = firstDiff(m.scroll, published.scroll, (a, b) => Math.abs(a - b) <= 1);
-      check(`${tag}: the same tables and code scroll inside their box`, published.scroll.some((n) => n > 0) && !d, d);
+    check(`WP15. ${width}px published: in the middle, no sideways scroll`, published.sideways <= 0 && Math.abs(2 * published.column.left + published.column.width - width) <= 2, JSON.stringify([published.column, published.sideways]));
+    for (const [name, on] of [["no comments", post], ["comments", noted]]) {
+      const tag = `WP15. ${width}px reading, ${name}`;
+      await page.goto(U(`/write/${on.id}/`));
+      await main.locator("[data-version] .pb-columns").waitFor({ timeout: 15000 });
+      if (on === noted) await panel.locator(".comment-card").nth(2).waitFor({ timeout: 15000 });
+      await main.getByRole("heading", { name: "버전 기록" }).waitFor({ timeout: 15000 });
+      await page.waitForTimeout(300);
+      const m = await measure("main article [data-version] .prose", "main article h1");
+      await shoot(`reading-${on === noted ? "comments" : "plain"}-${width}-${colorScheme}`);
+      console.log(`WP15 ${width}px reading (${name}) column=${JSON.stringify(m.column)} title=${JSON.stringify(m.title)}`);
+      check(`${tag}: body has the place and width of the published post`, near(m.column, published.column), JSON.stringify([m.column, published.column]));
+      check(`${tag}: title font, place and height = published`, near(m.title, published.title) && m.title.font === published.title.font && published.title.height > 30, JSON.stringify([m.title, published.title]));
+      check(`${tag}: publish panel and version history in the same column`, m.others.length === 2 && m.others.every((o) => Math.abs(o.left - published.column.left) <= 1 && o.width <= published.column.width + 1), JSON.stringify(m.others));
       check(`${tag}: page does not scroll sideways`, m.sideways <= 0, String(m.sideways));
-      // 작은 이미지의 도구도 화면 안에서 누를 수 있다
-      const tools = await bodyBox().locator("figure").getByRole("textbox", { name: "대체 텍스트" }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.right), Math.round(r.width)]));
-      check(`${tag}: image tools stay on screen and usable`, tools.length === 5 && tools.every(([l, r, w]) => l >= 0 && r <= width && w >= 60), JSON.stringify(tools));
+      // 좁은 화면에서는 댓글 버튼이 글자 사이에 자리를 차지한다(#137). 줄은 댓글이 없는 글로 견준다
+      if (wide || on === post) {
+        let d = firstDiff(m.lines, published.lines, equal);
+        check(`${tag}: every line breaks where the published post does`, published.lines.some((l) => l.length > 1) && !d, d);
+        d = firstDiff(m.boxes, published.boxes, near) || firstDiff(m.wide, published.wide, near) || firstDiff(m.scroll, published.scroll, (x, y) => Math.abs(x - y) <= 1);
+        check(`${tag}: every block has the same place and size`, !d, d);
+      }
+      if (!wide) {
+        if (on === noted) {
+          const [text, cards] = [await main.locator("[data-version] .prose").first().boundingBox(), await panel.boundingBox()];
+          check(`${tag}: comments are below the body, in its column`, cards.y >= text.y + text.height && Math.abs(cards.x - published.column.left) <= 1 && cards.width <= published.column.width + 1, JSON.stringify([text, cards]));
+        }
+        continue;
+      }
+      // 고르면 옆에서 바로 쓰고, 본문은 그대로다
+      await main.locator(`[data-leaf="${content.blocks[1].id}"]`).first().selectText();
+      check(`${tag}: selecting text opens the box beside it`, await appears(newComment));
+      await newComment.getByLabel("댓글").fill("옆에서 쓰는 댓글");
+      const writing = await measure("main article [data-version] .prose", "main article h1");
+      const d = firstDiff(writing.boxes, m.boxes, near) || firstDiff(writing.lines, m.lines, equal);
+      check(`${tag}: the body stays while writing`, near(writing.column, m.column) && near(writing.title, m.title) && !d && writing.sideways <= 0, d || JSON.stringify([writing.column, m.column, writing.sideways]));
+      const side = await margin();
+      console.log(`WP15 ${width}px comments (${name}) ${JSON.stringify(side)}`);
+      check(`${tag}: comments fit beside the body, nothing cut`, side.gap >= 15 && side.width >= 235 && side.width <= 321 && side.right <= side.client && side.cut.length === 0 && side.broken.length === 0, JSON.stringify(side));
+      if (on === noted) {
+        await panel.locator(".comment-card").first().getByRole("button", { name: "답글", exact: true }).click();
+        const replying = await margin();
+        check(`${tag}: the reply box fits too`, replying.cut.length === 0 && replying.broken.length === 0, JSON.stringify(replying));
+      }
+      if (width === 1280) {
+        // 자리를 차지하는 세로 스크롤 막대(15px)가 있는 창: 폭 조건은 막대를 뺀 폭이 아니라 창 폭으로 정해진다
+        await page.evaluate(() => (document.documentElement.style.paddingRight = "15px"));
+        const barred = await margin();
+        check(`${tag}: a 15px scrollbar still leaves the comments beside`, barred.gap >= 15 && barred.right <= 1265, JSON.stringify(barred));
+      }
     }
   }
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.emulateMedia({ colorScheme: null });
 
-  // 고쳤다가 되돌린 글을 저장해도 새 버전이 없다(#141)
+  // 편집 화면은 #155 이전 배치다: 넓은 틀, 한 줄 제목 칸, 저장된 제목
+  const editBox = () =>
+    bodyBox().evaluate((el) => {
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return [r.left + parseFloat(s.paddingLeft), el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)];
+    });
+  const isWide = ([left, width]) => Math.abs(left - 80) <= 1 && Math.abs(width - 1120) <= 1;
+  await page.goto(U("/write/new/"));
+  await bodyBox().waitFor({ timeout: 15000 });
+  const fresh = await editBox();
   await page.goto(U(`/write/${post.id}/`));
-  const pageTitle = () => main.locator("h1").first().innerText();
-  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 15000 });
-  const reading = await pageTitle();
   await main.getByRole("button", { name: "내용 수정" }).click();
   await bodyBox().waitFor({ timeout: 15000 });
-  check("WP15. the saved title gives way to the title field while editing", reading === title && (await pageTitle()) === "글 수정", JSON.stringify([reading, await pageTitle()]));
+  const editing = await editBox();
+  check("WP15. new post and edit screens use the wide layout", isWide(fresh) && isWide(editing), JSON.stringify([fresh, editing]));
+  const field = await main.getByLabel("제목", { exact: true }).evaluate((el) => [el.tagName, Math.round(parseFloat(getComputedStyle(el).fontSize))]);
+  const heading1 = await main.locator("h1").first().evaluate((el) => [el.innerText, Math.round(parseFloat(getComputedStyle(el).fontSize))]);
+  check("WP15. edit screen: one-line title field under the saved title", equal(field, ["INPUT", 16]) && equal(heading1, [title, 28]), JSON.stringify([field, heading1]));
+  await shoot("edit-1280");
+
+  // 고쳤다가 되돌린 글을 저장해도 새 버전이 없다(#141)
   await bodyBox().locator("p").first().click();
   await page.keyboard.type("가");
   await page.keyboard.press("Backspace");
@@ -1532,82 +1593,29 @@ try {
   await press(saveButton());
   check("WP15. an undone edit makes no version", (await appears(main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다."))) && (await api.get(`/research/posts/${post.id}`)).latestVersion.number === 1);
 
-  // 열 폭을 정하지 않은 표: 넓게는 지금 보이는 폭에서 넓히고, 끌기는 끈 만큼 넓힌다
-  const auto = bodyBox().locator("table").first();
-  const firstWidth = () => auto.locator("th").first().evaluate((el) => el.getBoundingClientRect().width);
-  const fixed = () => auto.evaluate((el) => el.classList.contains("pb-weighted"));
-  await auto.locator("th").first().click();
-  const drawn = await firstWidth();
-  await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 넓게" }).click();
-  check("WP15. widening a column of a content-sized table makes it wider", (await fixed()) && (await firstWidth()) > drawn, `${drawn} → ${await firstWidth()}`);
-  await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 폭 자동" }).click();
-  check("WP15. without widths the table goes back to the published layout", !(await fixed()) && Math.abs((await firstWidth()) - drawn) <= 1, `${drawn} / ${await firstWidth()}`);
-  await auto.evaluate((el) => el.scrollIntoView({ block: "center" }));
-  const edge = await auto.locator("th").first().boundingBox();
-  await page.mouse.move(edge.x + edge.width - 2, edge.y + edge.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(edge.x + edge.width + 58, edge.y + edge.height / 2, { steps: 6 });
-  await page.mouse.up();
-  check("WP15. dragging a border of a content-sized table moves it by that much", (await fixed()) && Math.abs((await firstWidth()) - drawn - 60) <= 3, `${drawn} → ${await firstWidth()}`);
-
-  // 본문보다 넓어 스크롤되는 표: 본문 폭에 맞춘 열 폭이 기준이다. 끈 거리만큼 바뀌고, 안내선 자리가 실제 경계가 된다
-  const wide = bodyBox().locator("table").nth(1);
-  const look = () =>
-    wide.evaluate((el) => {
-      const frame = el.parentElement.getBoundingClientRect();
-      const cells = [...el.rows[0].cells].map((c) => c.getBoundingClientRect());
-      return { fixed: el.classList.contains("pb-weighted"), frame: [frame.left, frame.width], widths: cells.map((c) => c.width), edge: cells[0].right, y: cells[0].top + cells[0].height / 2 };
-    });
-  const gone = async () => (await page.getByTestId(/^column-resize-/).count()) === 0;
-  await wide.locator("th").first().click();
-  await wide.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  // 표 테두리 끌기: 옆으로 움직이지 않으면 저장하지 않고, 끈 만큼 바뀌며, 실행 취소 한 번으로 돌아간다
+  const grid = bodyBox().locator("table").first();
+  const look = () => grid.evaluate((el) => ({ fixed: el.classList.contains("pb-weighted"), widths: [...el.rows[0].cells].map((c) => c.getBoundingClientRect().width) }));
+  await grid.locator("th").first().click();
+  await grid.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const edge = await grid.locator("th").first().boundingBox();
+  const at = { x: edge.x + edge.width - 2, y: edge.y + edge.height / 2 };
   const w0 = await look();
-  const total = w0.widths.reduce((a, b) => a + b, 0);
-  const fit = (w0.widths[0] * w0.frame[1]) / total;
-  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.move(at.x, at.y);
   await page.mouse.down();
+  await page.mouse.move(at.x, at.y + 3, { steps: 3 });
   await page.mouse.up();
-  await page.mouse.move(w0.edge - 2, w0.y);
-  await page.mouse.down();
-  await page.mouse.move(w0.edge - 2, w0.y + 3, { steps: 3 });
-  await page.mouse.up();
-  // 열 폭이 서로 다른 표에서 아래로만 움직여도 저장하지 않는다
-  await page.waitForTimeout(300);
   const still = await look();
-  const weights = await wide.evaluate((el) => {
-    const { editor } = el.closest(".ProseMirror");
-    return editor.getJSON().content.filter((b) => b.type === "table")[1].attrs.columnWidths ?? null;
-  });
-  check("WP15. wide table: a press without moving sideways changes nothing", total > w0.frame[1] + 1 && w0.widths[4] < w0.widths[0] - 20 && weights === null && !still.fixed && Math.abs(still.widths[0] - w0.widths[0]) <= 1 && (await gone()), JSON.stringify([w0, still, weights]));
-  await page.mouse.move(w0.edge - 2, w0.y);
+  check("WP15. a border released without moving sideways stores nothing", !w0.fixed && equal(still, w0), JSON.stringify([w0, still]));
+  await page.mouse.move(at.x, at.y);
   await page.mouse.down();
-  await page.mouse.move(w0.edge + 58, w0.y, { steps: 6 });
+  await page.mouse.move(at.x + 60, at.y, { steps: 6 });
   const guide = await page.getByTestId("column-resize-guide").boundingBox();
-  const fitBox = await page.getByTestId("column-resize-fit").boundingBox();
-  const others = await page.getByTestId("column-resize-edge").count();
-  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/155-wide-table-drag.png` }).catch(() => {});
   await page.mouse.up();
   const dragged = await look();
-  check("WP15. wide table: while dragging, the table's coming size and other borders are shown", !!fitBox && Math.abs(fitBox.x - w0.frame[0]) <= 1 && Math.abs(fitBox.width - w0.frame[1]) <= 1 && others === 3 && (await gone()), JSON.stringify([fitBox, w0.frame, others]));
-  check("WP15. wide table: the column changes by the dragged distance from its fitted width", dragged.fixed && Math.abs(dragged.widths[0] - fit - 60) <= 2 && Math.abs(dragged.widths.reduce((a, b) => a + b, 0) - w0.frame[1]) <= 1, JSON.stringify([fit, dragged.widths]));
-  check("WP15. wide table: the border lands where the guide was", !!guide && Math.abs(guide.x + 1 - dragged.edge) <= 1, JSON.stringify([guide, dragged.edge]));
+  check("WP15. dragging a border moves it by that much, to where the guide was", dragged.fixed && Math.abs(dragged.widths[0] - w0.widths[0] - 60) <= 2 && Math.abs(guide.x + 1 - edge.x - dragged.widths[0]) <= 2, JSON.stringify([w0, dragged, guide]));
   await page.keyboard.press("Control+z");
-  const undone = await look();
-  check("WP15. wide table: one undo brings back the table without set widths", !undone.fixed && Math.abs(undone.widths[0] - w0.widths[0]) <= 1, JSON.stringify(undone.widths));
-
-  // 제목: Enter와 여러 줄 붙여넣기로 줄바꿈이 들어가지 않고, 커서는 넣은 글자 뒤에 남는다
-  const titleBox = main.getByLabel("제목", { exact: true });
-  await titleBox.fill("앞뒤");
-  await titleBox.press("Enter");
-  await titleBox.evaluate((el) => el.setSelectionRange(1, 1));
-  await page.keyboard.insertText("하나\n둘");
-  await page.keyboard.type("!");
-  check("WP15. title keeps one line and the caret", (await titleBox.inputValue()) === "앞하나 둘!뒤", JSON.stringify(await titleBox.inputValue()));
-  await saved();
-  await press(saveButton());
-  await main.getByText("저장했습니다 · v2", { exact: true }).waitFor({ timeout: 20000 });
-  const after = (await api.get(`/research/posts/${post.id}`)).latestVersion;
-  check("WP15. saved title has no line break", after.title === "앞하나 둘!뒤", JSON.stringify(after.title));
+  check("WP15. one undo brings back the table without set widths", equal(await look(), w0), JSON.stringify(await look()));
 } catch (e) {
   check("WP15. finished", false, e.stack ?? String(e));
 }

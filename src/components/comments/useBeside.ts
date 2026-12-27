@@ -2,8 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 
-// Tailwind의 lg와 같다
-const QUERY = "(min-width: 64rem)";
+// 가운데 놓인 글의 옆에 댓글이 들어가는 창 폭(#157). 폭은 globals.css의 .comment-room이 정한다. Tailwind의 xl과 같다
+const QUERY = "(min-width: 80rem)";
 const subscribe = (notify: () => void) => {
   const media = window.matchMedia(QUERY);
   media.addEventListener("change", notify);

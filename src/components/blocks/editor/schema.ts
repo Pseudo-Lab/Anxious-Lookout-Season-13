@@ -407,21 +407,14 @@ const cellAttrs = {
         : {},
   },
 };
-// 칸 내용은 발행된 글(BlockRenderer)과 같은 .cell로 감싼다. 칸 폭의 상한·하한이 여기에 걸린다(#155)
 const PostTableCell = TableCell.extend({
   content: "paragraph+",
-  renderHTML({ HTMLAttributes }) {
-    return ["td", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes), ["div", { class: "cell" }, 0]];
-  },
   addAttributes() {
     return { ...this.parent?.(), ...cellAttrs };
   },
 });
 const PostTableHeader = TableHeader.extend({
   content: "paragraph+",
-  renderHTML({ HTMLAttributes }) {
-    return ["th", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes), ["div", { class: "cell" }, 0]];
-  },
   addAttributes() {
     return { ...this.parent?.(), ...cellAttrs };
   },
@@ -466,45 +459,28 @@ export const weightsFromPixels = (px: number[]) => {
   return px.map((p) => Math.min(COLUMN_WEIGHT.max, Math.max(COLUMN_WEIGHT.min, Math.round((p / total) * 1000))));
 };
 
-/** 열 폭을 정하지 않은 표가 지금 화면에 그려진 폭(가중치). 거의 같으면 균등 100. 폭을 정한 표거나 표 밖이면 undefined. */
-export function drawnWeights(view: EditorView): number[] | undefined {
-  if (!isInTable(view.state)) return undefined;
-  const { table, tableStart } = selectedRect(view.state);
-  if (isWeights(table.attrs.columnWidths)) return undefined;
-  const row = (view.nodeDOM(tableStart - 1) as HTMLElement | null)?.querySelector("tr");
-  if (!row) return undefined;
-  const w = weightsFromPixels(Array.from(row.cells, (c) => c.getBoundingClientRect().width));
-  return Math.max(...w) - Math.min(...w) <= 2 ? w.map(() => 100) : w;
-}
-
-/** 열 폭을 정하면 표는 본문 폭에 맞춰진다. 그때의 열 폭(px): 넘친 표는 비율대로 줄이고, 아니면 그대로다. 끌기의 기준이다(#155). */
-export function fittedWidths(px: number[], frame: number): number[] {
-  const total = px.reduce((a, b) => a + b, 0);
-  return total > frame + 1 ? px.map((w) => (w * frame) / total) : px;
-}
-
 /**
- * index 열의 오른쪽 경계를 dx만큼 끌었을 때의 열 폭. 오른쪽 열과 폭을 나눠 가진다. 바뀌지 않으면 null.
+ * index 열의 오른쪽 경계를 dx만큼 끌었을 때의 열 폭. 오른쪽 열과 폭을 나눠 가진다. 바뀌지 않으면 null(저장하지 않는다, #155).
  * 좁아지는 열은 최소 폭(24px 또는 표 폭의 3%)에서 멈춘다. 이미 그보다 좁은 열은 더 좁아지지 않는다.
  */
-export function draggedWidths(base: number[], index: number, dx: number): number[] | null {
-  const min = Math.max(24, base.reduce((a, b) => a + b, 0) * 0.03);
-  const [own, next] = [base[index], base[index + 1]];
+export function draggedWidths(start: number[], index: number, dx: number): number[] | null {
+  const min = Math.max(24, start.reduce((a, b) => a + b, 0) * 0.03);
+  const [own, next] = [start[index], start[index + 1]];
   const pair = own + next;
   if (pair < min * 2) return null;
   // 줄일 수 있는 만큼으로 dx를 제한한다. 폭끼리 빼서 비교하면 소수 오차로 움직이지 않은 것도 바뀐 것이 된다
   const width = own + Math.min(Math.max(0, next - min), Math.max(-Math.max(0, own - min), dx));
-  return width === own ? null : base.map((w, j) => (j === index ? width : j === index + 1 ? pair - width : w));
+  return width === own ? null : start.map((w, j) => (j === index ? width : j === index + 1 ? pair - width : w));
 }
 
 /**
- * 사람이 정한 폭이 모두 같아진 경우. 같은 가중치는 저장되지 않아(계약) 내용에 맞춘 배치로 돌아가 버리므로, 그 열만 0.2% 다르게 둔다(#155).
+ * 사람이 정한 폭이 모두 같아진 경우. 같은 가중치는 저장되지 않아(계약) 발행된 글에서는 내용에 맞춘 배치가 되므로, 그 열만 0.2% 다르게 둔다(#155).
+ * '열 폭 같게'는 이것을 쓰지 않고 폭 지정을 지운다.
  */
 export const chosenWeights = (w: number[], index: number, dir: 1 | -1) => (w.every((x) => x === w[0]) ? w.map((_, j) => (j === index ? 500 + dir : 500)) : w);
 
-// #36 F6 표 열 폭: 표 테두리를 끌거나(ColumnResize) 표 도구의 넓게·좁게·자동으로 바꾼다. 열을 넣고 빼면 가중치도 같이 고친다.
-// 편집기와 공개 renderer 모두 가중치가 있는 표만 고정 배치(colgroup %)로 그린다. 없으면 내용에 맞추고 넘치면 표 안에서 가로로 스크롤한다.
-// 같은 CSS(.table-scroll)를 쓰도록 바깥 상자도 renderer와 같게 둔다(#155).
+// #36 F6 표 열 폭: 표 테두리를 끌거나(ColumnResize) 표 도구의 넓게·좁게·같게로 바꾼다. 열을 넣고 빼면 가중치도 같이 고친다.
+// 편집기와 공개 renderer 모두 가중치가 있는 표만 고정 배치(colgroup %)로 그린다(없으면 지금 배치).
 const PostTable = Table.extend({
   renderHTML({ node, HTMLAttributes }) {
     const n = tableColumnCount(node);
@@ -512,8 +488,7 @@ const PostTable = Table.extend({
     const weighted = isWeights(w) && w.length === n;
     const sum = weighted ? w.reduce((a: number, b: number) => a + b, 0) : 0;
     const cols = Array.from({ length: n }, (_, i) => ["col", weighted ? { style: `width: ${(100 * w[i]) / sum}%` } : {}]);
-    const table = ["table", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, weighted ? { class: "pb-weighted" } : {}), ["colgroup", {}, ...cols], ["tbody", 0]] as const;
-    return ["div", { class: "scroll-frame" }, ["div", { class: "table-scroll" }, table]];
+    return ["table", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, weighted ? { class: "pb-weighted" } : {}), ["colgroup", {}, ...cols], ["tbody", 0]];
   },
   addCommands() {
     return {
@@ -555,13 +530,12 @@ const PostTable = Table.extend({
           return true;
         },
       // 커서가 있는 열을 넓게(1.25배)·좁게(0.8배). 다른 열은 그대로다(비율이 바뀐다).
-      // drawn: 열 폭을 정하지 않은 표의 지금 폭(drawnWeights). 균등에서 시작하면 넓게를 눌러도 좁아질 수 있다(#155)
       resizeColumn:
-        (dir: 1 | -1, drawn?: number[]) =>
+        (dir: 1 | -1) =>
         ({ state, tr, dispatch }) => {
           if (!isInTable(state)) return false;
           const rect = selectedRect(state);
-          const w = chosenWeights(resizedWeights(drawn ?? weightsOf(rect.table), rect.left, dir), rect.left, dir);
+          const w = chosenWeights(resizedWeights(weightsOf(rect.table), rect.left, dir), rect.left, dir);
           if (dispatch) tr.setNodeMarkup(rect.tableStart - 1, undefined, { ...rect.table.attrs, columnWidths: weightsAttr(w) });
           return true;
         },
@@ -655,40 +629,24 @@ const ColumnResize = Extension.create({
               e.preventDefault();
               dragging = true;
               const i = cell.cellIndex;
-              const first = table.rows[0].cells[0].getBoundingClientRect();
+              const start = Array.from(table.rows[0].cells).map((c) => c.getBoundingClientRect().width);
               const box = table.getBoundingClientRect();
-              const frame = (table.parentElement ?? table).getBoundingClientRect();
-              const base = fittedWidths(Array.from(table.rows[0].cells, (c) => c.getBoundingClientRect().width), frame.width);
-              // 놓은 뒤 표가 놓일 왼쪽 끝. 넘쳐서 옆으로 스크롤한 표도 본문 폭에 맞춰지면 처음 자리로 온다
-              const left = frame.left + first.left - box.left;
-              const edges = base.map((_, j) => left + base.slice(0, j + 1).reduce((x, y) => x + y, 0));
+              const edge0 = cell.getBoundingClientRect().right;
               const x0 = e.clientX;
-              // 끄는 동안은 편집 DOM 밖의 안내선만 움직인다. 안내선은 놓았을 때 실제 경계가 될 자리에 있다(#155)
-              const overlay = (testId: string, style: Partial<CSSStyleDeclaration>) => {
-                const el = document.createElement("div");
-                el.setAttribute("data-testid", testId);
-                Object.assign(el.style, { position: "fixed", top: `${box.top}px`, height: `${box.height}px`, zIndex: "40", pointerEvents: "none", ...style });
-                document.body.appendChild(el);
-                return el;
-              };
-              // 넘친 표는 놓으면 본문 폭으로 줄어든다. 줄어든 표의 테두리와 나머지 열 경계를 흐린 바탕 위에 미리 보인다
-              const preview =
-                box.width > frame.width + 1
-                  ? [
-                      overlay("column-resize-fit", { left: `${frame.left}px`, width: `${frame.width}px`, background: "color-mix(in srgb, var(--card-bg) 75%, transparent)", outline: "1px solid var(--muted)" }),
-                      ...edges.slice(0, -1).flatMap((x, j) => (j === i ? [] : [overlay("column-resize-edge", { left: `${x - 0.5}px`, width: "1px", background: "var(--muted)" })])),
-                    ]
-                  : [];
-              const guide = overlay("column-resize-guide", { left: `${edges[i] - 1}px`, width: "2px", background: "var(--accent)" });
+              // 끄는 동안은 편집 DOM 밖의 안내선만 움직인다
+              const guide = document.createElement("div");
+              guide.setAttribute("data-testid", "column-resize-guide");
+              Object.assign(guide.style, { position: "fixed", top: `${box.top}px`, height: `${box.height}px`, width: "2px", left: `${edge0 - 1}px`, background: "var(--accent)", zIndex: "40", pointerEvents: "none" });
+              document.body.appendChild(guide);
               let cur: number[] | null = null;
               const move = (ev: MouseEvent) => {
-                cur = draggedWidths(base, i, ev.clientX - x0);
-                guide.style.left = `${edges[i] + (cur ? cur[i] - base[i] : 0) - 1}px`;
+                cur = draggedWidths(start, i, ev.clientX - x0);
+                guide.style.left = `${edge0 + (cur ? cur[i] - start[i] : 0) - 1}px`;
               };
               const up = () => {
                 window.removeEventListener("mousemove", move);
                 window.removeEventListener("mouseup", up);
-                for (const el of [guide, ...preview]) el.remove();
+                guide.remove();
                 dragging = false;
                 view.dom.parentElement?.classList.remove("pb-col-resize");
                 const node = view.state.doc.nodeAt(tablePos);
@@ -1008,10 +966,8 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
     Underline,
     Strike,
     // 계약은 code와 다른 mark·color·link의 공존을 허용한다(Tiptap 기본은 code가 다른 mark를 모두 배제).
-    // spanning: false — 서식이 다른 코드가 이어지면 공개 renderer처럼 따로 감싼다. 하나로 합치면 좌우 여백이 빠져 줄바꿈이 달라진다(#155)
-    Code.extend({ excludes: "", spanning: false }),
-    // 공개 renderer처럼 글자색·크기를 코드 안쪽에 둔다(기본은 바깥쪽). 바깥에 두면 크기를 정한 코드가 더 작게 그려져 줄바꿈이 달라진다(#155)
-    TextStyle.extend({ priority: 99 }),
+    Code.extend({ excludes: "" }),
+    TextStyle,
     TextColor,
     // #80 F3: 타이핑한 주소는 공백·Enter에서 링크가 된다. Tiptap은 입력한 글자 그대로(link.value)를 isAllowedUri로 검사하므로
     // http(s)://·mailto: 를 직접 쓴 주소만 링크가 되고, "example.com"·"main.py"처럼 scheme 없는 글자와 자격증명 주소는 그대로 남는다.
@@ -1065,7 +1021,7 @@ declare module "@tiptap/core" {
       insertTableAfterBlock: (options?: { rows?: number; cols?: number; withHeaderRow?: boolean }) => ReturnType;
       addColumnAfterKeepWidths: () => ReturnType;
       deleteColumnKeepWidths: () => ReturnType;
-      resizeColumn: (dir: 1 | -1, drawn?: number[]) => ReturnType;
+      resizeColumn: (dir: 1 | -1) => ReturnType;
       evenColumns: () => ReturnType;
     };
     postImage: {

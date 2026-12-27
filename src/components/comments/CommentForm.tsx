@@ -73,7 +73,7 @@ export default function CommentForm({
         aria-invalid={over || undefined}
         className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900"
       />
-      <div className="flex items-center justify-end gap-3 text-sm">
+      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 text-sm">
         {over && (
           <span role="status" className="mr-auto text-red-700">
             {length.toLocaleString()} / {COMMENT_LIMITS.body.toLocaleString()}
