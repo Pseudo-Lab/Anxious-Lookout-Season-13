@@ -407,7 +407,7 @@ samp {
  *   그 실제 배경 위 AA 색(두 모드 같음). 인라인 코드는 칸 안에서 고정 짝(밝은 남색 바탕·짙은 남색 글자)을 쓴다.
  * - 칸 안 사용자 글자색(pb-cell-color, --pb-cell-cd): 라이트는 저장 값(D-38-3), 다크는 그 칸 배경 위 AA로 옮긴 값.
  * - 인라인 코드 안 사용자 글자색: 라이트는 저장 값, 다크는 실제 바탕인 코드 바탕 위 AA 값(--pb-kd, 칸 안은 --pb-cell-kd).
- *   편집기는 mark span 안쪽 또는 바깥쪽 장식 span에 붙고, renderer는 mark span 자체에 붙는다(세 경우 모두 같은 결과).
+ *   칸 안 값은 편집기에서는 mark span 안쪽 또는 바깥쪽 장식 span에, renderer에서는 mark span 자체에 붙는다(세 경우 모두 같은 결과).
  */
 @media (prefers-color-scheme: dark) {
   .pb-color {
@@ -421,9 +421,8 @@ samp {
   .pb-swatch {
     background-color: var(--pb-cd) !important;
   }
-  /* 코드 + 글자색(리뷰 slice3 round2): 글자는 코드 바탕 위에 있다. renderer는 code > span, 편집기는 span > code(칸 안은 > 장식 span) */
-  .prose code .pb-color,
-  .prose .pb-color code:not(pre code) {
+  /* 코드 + 글자색(리뷰 slice3 round2): 글자는 코드 바탕 위에 있다. renderer와 편집기 모두 code > span이다(#155) */
+  .prose code .pb-color {
     color: var(--pb-kd) !important;
   }
   .prose .pb-cell-bg code .pb-color,
@@ -443,10 +442,6 @@ samp {
   background: #e0e7ff;
   color: #3730a3;
 }
-/* 편집기는 글자색 span이 code를 감싼다: renderer(code 안 span)처럼 코드 글자도 사용자 색으로 그린다(칸 코드 색보다 뒤에 둔다) */
-.prose .pb-color code:not(pre code) {
-  color: var(--pb-c);
-}
 
 /* #32 블록 편집기(Tiptap). 공개 renderer와 같은 배치를 쓰도록 클래스 이름(pb-*)을 맞춘다. */
 .pb-editor p.is-editor-empty:first-child::before,
@@ -459,12 +454,26 @@ samp {
   float: left;
   height: 0;
 }
-.pb-editor p,
-.pb-editor h1,
-.pb-editor h2,
-.pb-editor h3,
-.pb-editor h4 {
+/* #155 Tiptap 기본값(.ProseMirror)이 발행된 글과 줄바꿈을 다르게 만드는 것을 되돌린다: 합자를 끄면 글자 폭이, 코드를 접으면 줄이 달라진다 */
+.prose.pb-editor {
+  font-variant-ligatures: normal;
+  font-feature-settings: normal;
+}
+.prose.pb-editor :is(p, h1, h2, h3, h4, h5, h6, figcaption) {
   white-space: pre-wrap;
+}
+.prose.pb-editor pre {
+  white-space: pre;
+}
+/* 편집기는 인라인 코드 안의 줄바꿈을 따로 감싼다(schema.ts Code). 발행된 글처럼 줄이 바뀌는 곳에는 코드의 좌우 여백이 없다 */
+.prose.pb-editor code:has(+ code br) {
+  padding-right: 0;
+}
+.prose.pb-editor code:has(br) {
+  padding-inline: 0;
+}
+.prose.pb-editor code:has(br) + code {
+  padding-left: 0;
 }
 .pb-editor [data-align="center"],
 .pb-editor [style*="text-align: center"] {
@@ -482,10 +491,11 @@ samp {
   flex-basis: 0;
   min-width: 0;
 }
+/* 단 경계는 자리를 차지하지 않는 outline으로 보인다(단 사이 1rem 안, 글자 폭은 발행된 글과 같다, #155) */
 .pb-editor .pb-column {
-  border: 1px dashed var(--color-card-border);
-  border-radius: 0.5rem;
-  padding: 0 0.75rem;
+  outline: 1px dashed var(--color-card-border);
+  outline-offset: 0.375rem;
+  border-radius: 0.25rem;
 }
 /* 모바일은 배열 순서대로 세로로 쌓는다 */
 @media (max-width: 639px) {
@@ -493,21 +503,10 @@ samp {
     flex-direction: column;
   }
 }
-.pb-editor table {
-  border-collapse: collapse;
-  width: 100%;
-  table-layout: fixed;
-}
+/* 표의 배치·여백은 발행된 글과 같은 .prose 규칙을 쓴다. 여기서는 선택한 칸을 칠할 기준만 둔다 */
 .pb-editor th,
 .pb-editor td {
-  border: 1px solid var(--color-card-border);
-  padding: 0.25rem 0.5rem;
-  vertical-align: top;
   position: relative;
-}
-.pb-editor th p,
-.pb-editor td p {
-  margin: 0;
 }
 /* #36 F6: 표 칸 오른쪽 가장자리에서 열 폭을 끈다 */
 .pb-col-resize,
@@ -529,15 +528,6 @@ samp {
   background: rgba(99, 102, 241, 0.12);
   pointer-events: none;
 }
-.pb-editor ul {
-  list-style: disc;
-  padding-left: 1.5rem;
-}
-.pb-editor ol {
-  list-style: decimal;
-  padding-left: 1.5rem;
-}
-
 /* #119 F1: 목차로 이동할 때 소제목이 화면 위에 붙은 상단 바에 가려지지 않게 */
 .post-body :is(h1, h2, h3, h4, h5, h6)[id] {
   scroll-margin-top: calc(var(--site-header-height, 4.5rem) + 1rem);

@@ -16,6 +16,7 @@ import { CONTENT_KIND_LABELS, type PreviewMaterial, type ResearchDocument } from
 import { formatDateTime } from "@/lib/research/format";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
+import { PUBLISH_COLORS } from "@/components/posts/publishButton";
 import SafeMarkdown, { safeHref } from "@/components/research/SafeMarkdown";
 import { publicDocumentPath } from "@/lib/routes";
 
@@ -179,7 +180,7 @@ function PublishForm({ doc, onDone, onCancel }: { doc: ResearchDocument; onDone:
           type="button"
           onClick={() => void publish()}
           disabled={busy || !p || !p.publishable}
-          className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+          className={`rounded-lg px-3 py-1.5 font-medium disabled:opacity-50 ${PUBLISH_COLORS}`}
         >
           {busy ? "공개 중..." : p ? `글과 참고 자료 ${p.materials.length}개 공개` : "공개"}
         </button>

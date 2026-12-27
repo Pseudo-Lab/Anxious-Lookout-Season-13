@@ -22,11 +22,12 @@ import ArchivedRefs from "./ArchivedRefs";
 import PostMetaDiff from "./PostMetaDiff";
 import PublicationPreview from "./PublicationPreview";
 import PublishFailure from "./PublishFailure";
+import { PUBLISH_COLORS } from "./publishButton";
 
 // #28 발행본은 그 버전의 스냅샷이며 이후 편집과 무관하다.
 // #153 F2: 화면에 보이는 최신 버전을 한 번에 발행한다. 미리보기는 선택이고, 이전 버전 발행은 접어 둔다.
 
-const PUBLISH_CLASS = "rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50";
+const PUBLISH_CLASS = `rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${PUBLISH_COLORS}`;
 const PREVIEW_CLASS = "rounded-lg px-3 py-2 text-sm font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50";
 
 export default function PublishPanel({ post, onChanged }: { post: Post; onChanged: () => Promise<Post | null> }) {

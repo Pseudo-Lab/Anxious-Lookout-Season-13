@@ -9,7 +9,7 @@ import { uuidV4 } from "@/lib/research/idempotency";
 import { TextSelection } from "@tiptap/pm/state";
 import { CODE_LANGUAGES, FONT_SIZES, type Align } from "@/lib/blocks/types";
 import { textColorStyle } from "@/lib/blocks/userColor";
-import { blockExtensions, isAllowedLink, touchesFigure, youtubeIdFrom } from "./schema";
+import { blockExtensions, drawnWeights, isAllowedLink, touchesFigure, youtubeIdFrom } from "./schema";
 import { EmbedWithView, PostImageWithView } from "./nodeViews";
 import { ImageUploads, endUpload, imageFileProblem, insertUpload, pendingUploads, setUploadHandler, startUploads, uploadPlace } from "./uploads";
 
@@ -398,9 +398,9 @@ function Toolbar({ editor, onPickImage, uploading }: { editor: Editor; onPickIma
           <Btn label="오른쪽에 열 추가" onClick={() => c().addColumnAfterKeepWidths().run()}>+열</Btn>
           <Btn label="열 삭제" onClick={() => c().deleteColumnKeepWidths().run()}>−열</Btn>
           {/* #36 F6: 열 폭(가중치). 표 칸 오른쪽 테두리를 끌어도 된다 */}
-          <Btn label="열 넓게" onClick={() => c().resizeColumn(1).run()}>↔+</Btn>
-          <Btn label="열 좁게" onClick={() => c().resizeColumn(-1).run()}>↔−</Btn>
-          <Btn label="열 폭 같게" onClick={() => c().evenColumns().run()}>↔=</Btn>
+          <Btn label="열 넓게" onClick={() => c().resizeColumn(1, drawnWeights(editor.view)).run()}>↔+</Btn>
+          <Btn label="열 좁게" onClick={() => c().resizeColumn(-1, drawnWeights(editor.view)).run()}>↔−</Btn>
+          <Btn label="열 폭 자동" onClick={() => c().evenColumns().run()}>↔ 자동</Btn>
           <Btn label="첫 행 머리글" onClick={() => c().toggleHeaderRow().run()}>머리글</Btn>
           <span className="flex items-center gap-0.5 px-1" role="group" aria-label="칸 배경">
             {CELL_BACKGROUNDS.map((hex) => (
@@ -502,7 +502,8 @@ export default function BlockEditor({ initialContent, onChange, onUploading, onR
 
   if (!editor) return <p className="text-sm text-stone-500">편집기를 불러오는 중...</p>;
   return (
-    <div className="rounded-lg bg-white ring-1 ring-stone-300">
+    // #155: 상자의 안쪽 여백(px-4)은 단 바깥으로 낸다. 글자 폭이 발행된 글과 같다
+    <div className="-mx-4 rounded-lg bg-white ring-1 ring-stone-300">
       {!readOnly && <Toolbar editor={editor} uploading={pendingUploads(editor.state) > 0} onPickImage={() => fileInput.current?.click()} />}
       <input
         ref={fileInput}

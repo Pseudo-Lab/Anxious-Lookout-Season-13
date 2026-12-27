@@ -13,7 +13,6 @@ import { usePublish } from "@/lib/posts/usePublish";
 import { EMPTY_TEXT, sameText, textOf, usePostDraft } from "@/lib/posts/usePostDraft";
 import { useMutation } from "@/lib/research/hooks";
 import { formatDateTime } from "@/lib/research/format";
-import { LIMITS } from "@/lib/research/types";
 import { isUnchanged, UNCHANGED_NOTE } from "@/lib/research/unchanged";
 import { StatusLine, isReason } from "@/components/research/DocumentEditor";
 import ErrorNotice from "@/components/research/ErrorNotice";
@@ -21,7 +20,6 @@ import { hasVisibleContent } from "@/lib/blocks/projection";
 import BodyDiff from "@/components/blocks/BodyDiff";
 import PostBodyEditor, { blockProblemText, type BodyProblem } from "@/components/blocks/PostBodyEditor";
 import { bufferTarget, clearBodyBuffer, loadBodyBuffer, saveBodyBuffer } from "@/lib/posts/bodyBuffer";
-import { Field, inputClass } from "@/components/research/ItemForms";
 import Notice from "@/components/research/Notice";
 import ArchivedRefs from "./ArchivedRefs";
 import DocumentLinks from "./DocumentLinks";
@@ -29,7 +27,9 @@ import DraftPreview, { usePreviewRefs } from "./DraftPreview";
 import MaterialLinks, { MATERIAL_MAX } from "./MaterialLinks";
 import PostMetaDiff from "./PostMetaDiff";
 import PublishFailure from "./PublishFailure";
+import { PUBLISH_COLORS } from "./publishButton";
 import TagInput from "./TagInput";
+import TitleInput from "./TitleInput";
 
 // #28 글 편집기: 서버 초안 자동 저장 + 명시 저장(새 버전). 초안·버전은 발행본을 바꾸지 않는다.
 // #153: 임시저장은 버전으로 저장하고, 발행은 화면의 내용을 저장한 뒤 그 버전을 바로 발행한다. 둘 다 편집기를 연 채로 둔다.
@@ -464,9 +464,7 @@ export default function PostEditor({
   return (
     <div className="space-y-4">
       {/* #119 O1·R1: 안내 문구 없이 버튼 이름(임시저장·발행, #153)과 자동 저장 상태 줄로 드러낸다 */}
-      <Field label="제목">
-        <input value={values.title} onChange={(e) => set({ title: e.target.value })} maxLength={LIMITS.title} readOnly={locked} className={`${inputClass} read-only:bg-stone-50`} />
-      </Field>
+      <TitleInput title={values.title} onChange={(title) => set({ title })} readOnly={locked} />
       <TagInput tags={values.tags} onChange={(tags) => set({ tags })} readOnly={locked} />
       <PostBodyEditor
         value={values.content}
@@ -642,7 +640,7 @@ export default function PostEditor({
           onKeyDown={ignoreHeldEnter}
           // 펼친 미리보기에 공개될 문서·자료가 보인 뒤에만 발행한다(DraftPreview도 같은 값으로 그린다)
           disabled={blocked || (previewing && !previewRefs.shown)}
-          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+          className={`rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${PUBLISH_COLORS}`}
         >
           {finishing === "publish" ? "발행 중..." : confirming ? "비교했고 이 내용으로 발행" : post?.publication ? "다시 발행" : "발행"}
         </button>
@@ -682,7 +680,12 @@ export default function PostEditor({
           </button>
         )}
       </div>
-      {previewing && !bodyProblem && <DraftPreview values={values} refs={previewRefs.shown} post={post} author={user?.login ?? ""} />}
+      {previewing && !bodyProblem && (
+        // 미리보기 상자의 여백과 스크롤 막대만큼 넓혀, 안의 글도 발행된 글과 같은 720px이 되게 한다
+        <div className="md:-mx-6">
+          <DraftPreview values={values} refs={previewRefs.shown} post={post} author={user?.login ?? ""} />
+        </div>
+      )}
     </div>
   );
 }

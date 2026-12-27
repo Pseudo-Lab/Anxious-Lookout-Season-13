@@ -551,6 +551,18 @@ for (const scheme of ["light", "dark"]) {
     await page.screenshot({ path: `${SHOTS}/theme-${scheme}-${name}.png`, fullPage: true });
     const bad = await contrast(page);
     check(`T. ${scheme} ${name} (signed in): no WCAG AA color-contrast violations`, bad.length === 0, bad.slice(0, 4).map((b) => `${b.target} ${b.ratio} ${b.fg}/${b.bg}`).join(" | "));
+    if (name === "write-post") {
+      // 발행 버튼(세 곳이 같은 색을 쓴다): 마우스를 올리면 색이 바뀌고, 그때도 AA를 지킨다
+      const button = page.getByRole("region", { name: "발행" }).locator("button.bg-emerald-700").first();
+      const color = () => button.evaluate((el) => getComputedStyle(el).backgroundColor);
+      const enabled = await button.isEnabled();
+      const before = await color();
+      await button.hover();
+      const after = await color();
+      const hovered = await contrast(page);
+      check(`T. ${scheme} publish button under the mouse: another colour, no AA color-contrast violations`, enabled && before !== after && hovered.length === 0, `enabled=${enabled} ${before} → ${after} ${hovered.slice(0, 4).map((b) => `${b.target} ${b.ratio} ${b.fg}/${b.bg}`).join(" | ")}`);
+      await page.mouse.move(0, 0);
+    }
   }
   // slice 3: 편집기 화면과 D-38-1 사용자 색
   await editorScreens(page, scheme, send, csrf);

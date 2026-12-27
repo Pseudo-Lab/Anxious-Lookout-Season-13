@@ -7,6 +7,7 @@ import BlockRenderer from "@/components/blocks/BlockRenderer";
 import { formatDate, longDate, revisedDate } from "@/lib/posts/format";
 import { safeHref } from "@/components/research/SafeMarkdown";
 import { displayHost } from "@/lib/research/format";
+import { ARTICLE_COLUMN, ARTICLE_TITLE } from "./articleLayout";
 import TableOfContents from "./TableOfContents";
 import TagBadge from "./TagBadge";
 
@@ -122,9 +123,9 @@ export default function PostArticle({
   actions?: React.ReactNode;
 }) {
   return (
-    <article className="mx-auto max-w-[45rem]">
+    <article className={ARTICLE_COLUMN}>
       <header className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight text-stone-900">{post.title}</h1>
+        <h1 className={ARTICLE_TITLE}>{post.title}</h1>
         <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
           <PostDates name={post.author.name} publishedAt={post.publishedAt} updatedAt={post.updatedAt} />
           {actions}

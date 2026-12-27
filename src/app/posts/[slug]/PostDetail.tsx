@@ -13,6 +13,7 @@ import { writePostPath } from "@/lib/routes";
 import { useLoad } from "@/lib/research/hooks";
 import ErrorNotice from "@/components/research/ErrorNotice";
 import Notice from "@/components/research/Notice";
+import { ARTICLE_COLUMN } from "@/components/posts/articleLayout";
 import PostArticle from "@/components/posts/PostArticle";
 import { PostArticleSkeleton } from "@/components/posts/PostSkeleton";
 import { NO_API_POSTS } from "@/components/posts/PublicPostFeed";
@@ -80,7 +81,7 @@ function Related({ slug }: { slug: string }) {
 /** 글 끝: 이전·다음·같은 태그(F2), 목록·태그로 돌아가는 길(#119 E3). */
 function ArticleFooter({ slug }: { slug: string }) {
   return (
-    <div className="mx-auto mt-12 max-w-[45rem] space-y-6 border-t border-stone-200 pt-6">
+    <div className={`${ARTICLE_COLUMN} mt-12 space-y-6 border-t border-stone-200 pt-6`}>
       <Related slug={slug} />
       <nav aria-label="글 둘러보기" className="flex flex-wrap gap-x-6 gap-y-2 text-sm font-medium">
         <Link href="/posts/" className="text-indigo-600 hover:text-indigo-800">
@@ -122,7 +123,7 @@ function Loaded({ slug }: { slug: string }) {
   if (!result.ok) {
     if (result.failure.kind === "http" && result.failure.status === 404) {
       return (
-        <div className="mx-auto max-w-[45rem] space-y-3">
+        <div className={`${ARTICLE_COLUMN} space-y-3`}>
           <Notice tone="info">글을 찾을 수 없습니다. 주소가 잘못되었거나 발행이 취소된 글입니다.</Notice>
           <Link href="/posts/" className="text-sm font-medium text-indigo-600 hover:text-indigo-800">
             전체 글 보기 →

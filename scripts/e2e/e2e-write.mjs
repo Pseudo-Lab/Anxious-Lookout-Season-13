@@ -1357,6 +1357,261 @@ check("WP13. #37: back link from a directly opened post reaches the list", await
   }
 }
 
+// WP15. #155 글쓰기 화면은 발행된 글과 같은 자리에서 줄이 바뀐다: 같은 글을 새 글·글 수정·공개 화면에 열어 폭, 왼쪽 위치, 줄을 견준다
+try {
+  const uid = () => crypto.randomUUID();
+  const run = (text, marks = []) => ({ text, marks });
+  const para = (...runs) => ({ id: uid(), type: "paragraph", align: "left", runs: runs.map((r) => (typeof r === "string" ? run(r) : r)) });
+  const heading = (level, text) => ({ id: uid(), type: "heading", level, align: "left", runs: [run(text)] });
+  const item = (text, sub) => ({ id: uid(), blocks: [para(text), ...(sub ? [sub] : [])] });
+  const list = (ordered, ...items) => ({ id: uid(), type: "list", ordered, ...(ordered ? { start: 1 } : {}), items });
+  const image = (widthPercent, align) => ({ id: uid(), type: "image", imageId: IMG, alt: "", caption: [run("그림 설명도 길면 줄이 바뀌므로 두 화면에서 같은 자리에서 바뀌어야 합니다")], widthPercent, align });
+  const table = (rows, columnWidths) => ({
+    id: uid(),
+    type: "table",
+    ...(columnWidths ? { columnWidths } : {}),
+    rows: rows.map((cells, r) => ({ id: uid(), header: r === 0, cells: cells.map((t) => ({ id: uid(), align: "left", blocks: [{ id: uid(), type: "paragraph", runs: [run(t)] }] })) })),
+  });
+  const LONG = "초조한 전망대에서 넉 달 동안 한 주제의 소식을 따라가며 기록한 문장이 화면의 어느 자리에서 줄이 바뀌는지 확인하려고 충분히 길게 쓴 문단입니다. The quick brown fox -> jumps over 12:30 the lazy dog.";
+  const title = "발행된 글과 편집 화면에서 같은 자리에서 줄이 바뀌어야 하는 아주 긴 제목을 하나 써 둡니다";
+  const content = {
+    format: "post-blocks",
+    version: 1,
+    blocks: [
+      para(LONG, run(" 굵은 글자", ["bold"]), run(" inline_code()", ["code"]), run(" 큰 코드", ["code", { fontSize: 24 }]), run(" 큰 글자로 이어 쓴 문장", [{ fontSize: 24 }])),
+      // 코드 안의 줄바꿈과, 서식이 다른 코드가 이어진 곳
+      para("코드 ", run("first line()\nsecond line() 다음 줄까지 이어지는 긴 코드 글자입니다", ["code"]), run("bold()", ["bold", "code"]), run("color()", ["code", { color: "#DC2626" }]), run(" 뒤에 이어 쓴 문장도 같은 자리에서 줄이 바뀝니다")),
+      ...[2, 3, 4].map((level) => heading(level, `소제목 ${level}도 한 줄을 넘기면 같은 자리에서 바뀌어야 하므로 조금 길게 적어 둡니다`)),
+      list(false, item(LONG, list(true, item(LONG)))),
+      { id: uid(), type: "quote", blocks: [para(LONG)] },
+      { id: uid(), type: "code", language: "javascript", text: `const long = "${"0123456789 ".repeat(20)}";\nconst short = 1;` },
+      { id: uid(), type: "divider" },
+      image(50, "center"),
+      image(100, "left"),
+      image(10, "right"),
+      image(10, "left"),
+      { id: uid(), type: "embed", provider: "youtube", resourceId: "dQw4w9WgXcQ", caption: [run("영상 설명")] },
+      table([["짧은 열", "긴 열"], ["가", "이 칸은 내용이 길어 열이 넓어집니다"]]),
+      table([["하나", "둘", "셋", "넷", "다섯"], [...Array(4).fill("칸마다 내용이 길어 표가 본문보다 넓어지면 가로로 스크롤합니다"), "짧은 칸"]]),
+      table([["좁게", "넓게"], [LONG, LONG]], [1, 3]),
+      { id: uid(), type: "columns", columns: [{ id: uid(), width: 1, blocks: [para(LONG)] }, { id: uid(), width: 2, blocks: [para(LONG), image(80, "right")] }] },
+    ],
+  };
+  const text = { title, description: "", tags: [], coverImageId: null, documentIds: [], materialIds: [], content };
+  const newDraft = (await api.send("POST", "/research/post-drafts", text)).body;
+  const other = (await api.send("POST", "/research/post-drafts", text)).body;
+  const post = (await api.send("POST", `/research/post-drafts/${other.id}/commit`, { expectedDraftRevision: other.revision })).body.post;
+  const pv = await api.get(`/research/posts/${post.id}/publication-preview?versionId=${post.latestVersion.id}`);
+  const release = (await api.send("POST", `/research/posts/${post.id}/publications`, { expectedVersion: pv.expectedVersion, versionId: pv.versionId, previewToken: pv.previewToken })).body;
+
+  /** 본문의 줄과 상자. 편집 도구(contenteditable=false)의 글자는 빼고 센다. */
+  const measure = (rootSelector, titleSelector) =>
+    page.evaluate(
+      async ([rootSel, titleSel]) => {
+        await document.fonts.ready;
+        const root = document.querySelector(rootSel);
+        const round = (n) => Math.round(n * 10) / 10;
+        const box = (el) => {
+          const r = el.getBoundingClientRect();
+          return { left: round(r.left), width: round(r.width), height: round(r.height) };
+        };
+        // 다음 글자가 앞 글자보다 왼쪽에서 시작하면 줄이 바뀐 것이다(글자 크기가 섞여도 된다)
+        const lines = (el) => {
+          const out = [""];
+          let right = -Infinity;
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (n.parentElement.closest('[contenteditable="false"]')) continue;
+            for (let i = 0; i < n.length; i++) {
+              const range = document.createRange();
+              range.setStart(n, i);
+              range.setEnd(n, i + 1);
+              // WebKit은 줄의 첫 글자에 앞줄 끝의 폭 0 상자도 준다. 글자가 실제로 그려진 마지막 상자만 본다
+              const r = [...range.getClientRects()].filter((b) => b.width).at(-1);
+              if (!r || !n.data[i].trim()) {
+                out[out.length - 1] += n.data[i];
+                continue;
+              }
+              if (r.left < right - 2) out.push("");
+              out[out.length - 1] += n.data[i];
+              right = r.right;
+            }
+          }
+          return out.map((l) => l.trim());
+        };
+        const all = (sel) => [...root.querySelectorAll(sel)];
+        const t = document.querySelector(titleSel);
+        const style = getComputedStyle(t);
+        const pad = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+        const rootStyle = getComputedStyle(root);
+        return {
+          column: { left: round(root.getBoundingClientRect().left + parseFloat(rootStyle.paddingLeft)), width: round(root.clientWidth - parseFloat(rootStyle.paddingLeft) - parseFloat(rootStyle.paddingRight)) },
+          title: {
+            left: round(t.getBoundingClientRect().left + parseFloat(style.paddingLeft)),
+            width: round(t.clientWidth - pad),
+            height: round(t.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)),
+            font: [style.fontFamily, style.fontSize, style.fontWeight, style.letterSpacing, style.lineHeight, style.wordBreak].join("/"),
+          },
+          lines: all("p, h2, h3, h4, figcaption, pre").map(lines),
+          // 편집 도구가 높이에 끼지 않는 것은 높이까지, 나머지는 자리와 폭만
+          boxes: all("p, h2, h3, h4, li, blockquote, pre, hr, td, th, table").map((el) => ({ tag: el.tagName, ...box(el) })),
+          wide: all("img, figure, figcaption, .aspect-video, .pb-column, .table-scroll").map((el) => ({ tag: `${el.tagName}.${el.className.toString().split(" ")[0]}`, ...box(el), height: 0 })),
+          scroll: all(".table-scroll, pre").map((el) => el.scrollWidth - el.clientWidth),
+          sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      },
+      [rootSelector, titleSelector]
+    );
+  const near = (a, b) => ["left", "width", "height"].every((k) => a[k] === undefined || Math.abs(a[k] - b[k]) <= 1);
+  /** 처음으로 다른 것. 같으면 "" */
+  const firstDiff = (a, b, same) => {
+    if (a.length !== b.length) return `count ${a.length} / ${b.length}`;
+    const i = a.findIndex((x, k) => !same(x, b[k]));
+    return i < 0 ? "" : `#${i} ${JSON.stringify(a[i])} / ${JSON.stringify(b[i])}`;
+  };
+  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const EDIT = ["main .ProseMirror", "main textarea"];
+  for (const [width, colorScheme] of [[1280, "light"], [375, "dark"]]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.emulateMedia({ colorScheme });
+    const shoot = async (name) => {
+      if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/155-${name}-${width}-${colorScheme}.png`, fullPage: true }).catch(() => {});
+    };
+    await page.goto(U(`/posts/${encodeURIComponent(release.slug)}/`));
+    await main.locator("article .prose .pb-columns").waitFor({ timeout: 15000 });
+    await page.waitForTimeout(500);
+    const published = await measure("main article .prose", "main article h1");
+    await shoot("published");
+    console.log(`WP15 ${width}px published column=${JSON.stringify(published.column)} title=${JSON.stringify(published.title)}`);
+    check(`WP15. ${width}px published: page does not scroll sideways`, published.sideways <= 0, String(published.sideways));
+    for (const [name, open] of [
+      ["new", () => page.goto(U(`/write/new/?draft=${newDraft.id}`))],
+      ["edit", async () => {
+        await page.goto(U(`/write/${post.id}/`));
+        await main.getByRole("button", { name: "내용 수정" }).click();
+      }],
+    ]) {
+      await open();
+      await bodyBox().locator(".pb-columns").waitFor({ timeout: 15000 });
+      await page.waitForTimeout(500);
+      const m = await measure(...EDIT);
+      await shoot(name);
+      const tag = `WP15. ${width}px ${name}`;
+      console.log(`WP15 ${width}px ${name} column=${JSON.stringify(m.column)} title=${JSON.stringify(m.title)}`);
+      check(`${tag}: body text column = published`, near(m.column, published.column), JSON.stringify([m.column, published.column]));
+      check(`${tag}: title font, width and wrapping height = published`, near(m.title, published.title) && m.title.font === published.title.font && published.title.height > 60, JSON.stringify([m.title, published.title]));
+      let d = firstDiff(m.lines, published.lines, equal);
+      check(`${tag}: every line breaks where the published post does`, published.lines.some((l) => l.length > 1) && !d, d);
+      d = firstDiff(m.boxes, published.boxes, near);
+      check(`${tag}: text blocks and table cells have the same box`, !d, d);
+      d = firstDiff(m.wide, published.wide, near);
+      check(`${tag}: images, video, columns and table boxes have the same place and width`, !d, d);
+      d = firstDiff(m.scroll, published.scroll, (a, b) => Math.abs(a - b) <= 1);
+      check(`${tag}: the same tables and code scroll inside their box`, published.scroll.some((n) => n > 0) && !d, d);
+      check(`${tag}: page does not scroll sideways`, m.sideways <= 0, String(m.sideways));
+      // 작은 이미지의 도구도 화면 안에서 누를 수 있다
+      const tools = await bodyBox().locator("figure").getByRole("textbox", { name: "대체 텍스트" }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.right), Math.round(r.width)]));
+      check(`${tag}: image tools stay on screen and usable`, tools.length === 5 && tools.every(([l, r, w]) => l >= 0 && r <= width && w >= 60), JSON.stringify(tools));
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: null });
+
+  // 고쳤다가 되돌린 글을 저장해도 새 버전이 없다(#141)
+  await page.goto(U(`/write/${post.id}/`));
+  const pageTitle = () => main.locator("h1").first().innerText();
+  await main.getByRole("button", { name: "내용 수정" }).waitFor({ timeout: 15000 });
+  const reading = await pageTitle();
+  await main.getByRole("button", { name: "내용 수정" }).click();
+  await bodyBox().waitFor({ timeout: 15000 });
+  check("WP15. the saved title gives way to the title field while editing", reading === title && (await pageTitle()) === "글 수정", JSON.stringify([reading, await pageTitle()]));
+  await bodyBox().locator("p").first().click();
+  await page.keyboard.type("가");
+  await page.keyboard.press("Backspace");
+  await page.waitForTimeout(300);
+  await press(saveButton());
+  check("WP15. an undone edit makes no version", (await appears(main.getByText("바뀐 내용이 없어 새 버전을 만들지 않았습니다."))) && (await api.get(`/research/posts/${post.id}`)).latestVersion.number === 1);
+
+  // 열 폭을 정하지 않은 표: 넓게는 지금 보이는 폭에서 넓히고, 끌기는 끈 만큼 넓힌다
+  const auto = bodyBox().locator("table").first();
+  const firstWidth = () => auto.locator("th").first().evaluate((el) => el.getBoundingClientRect().width);
+  const fixed = () => auto.evaluate((el) => el.classList.contains("pb-weighted"));
+  await auto.locator("th").first().click();
+  const drawn = await firstWidth();
+  await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 넓게" }).click();
+  check("WP15. widening a column of a content-sized table makes it wider", (await fixed()) && (await firstWidth()) > drawn, `${drawn} → ${await firstWidth()}`);
+  await main.getByRole("group", { name: "표", exact: true }).getByRole("button", { name: "열 폭 자동" }).click();
+  check("WP15. without widths the table goes back to the published layout", !(await fixed()) && Math.abs((await firstWidth()) - drawn) <= 1, `${drawn} / ${await firstWidth()}`);
+  await auto.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const edge = await auto.locator("th").first().boundingBox();
+  await page.mouse.move(edge.x + edge.width - 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width + 58, edge.y + edge.height / 2, { steps: 6 });
+  await page.mouse.up();
+  check("WP15. dragging a border of a content-sized table moves it by that much", (await fixed()) && Math.abs((await firstWidth()) - drawn - 60) <= 3, `${drawn} → ${await firstWidth()}`);
+
+  // 본문보다 넓어 스크롤되는 표: 본문 폭에 맞춘 열 폭이 기준이다. 끈 거리만큼 바뀌고, 안내선 자리가 실제 경계가 된다
+  const wide = bodyBox().locator("table").nth(1);
+  const look = () =>
+    wide.evaluate((el) => {
+      const frame = el.parentElement.getBoundingClientRect();
+      const cells = [...el.rows[0].cells].map((c) => c.getBoundingClientRect());
+      return { fixed: el.classList.contains("pb-weighted"), frame: [frame.left, frame.width], widths: cells.map((c) => c.width), edge: cells[0].right, y: cells[0].top + cells[0].height / 2 };
+    });
+  const gone = async () => (await page.getByTestId(/^column-resize-/).count()) === 0;
+  await wide.locator("th").first().click();
+  await wide.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const w0 = await look();
+  const total = w0.widths.reduce((a, b) => a + b, 0);
+  const fit = (w0.widths[0] * w0.frame[1]) / total;
+  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.down();
+  await page.mouse.move(w0.edge - 2, w0.y + 3, { steps: 3 });
+  await page.mouse.up();
+  // 열 폭이 서로 다른 표에서 아래로만 움직여도 저장하지 않는다
+  await page.waitForTimeout(300);
+  const still = await look();
+  const weights = await wide.evaluate((el) => {
+    const { editor } = el.closest(".ProseMirror");
+    return editor.getJSON().content.filter((b) => b.type === "table")[1].attrs.columnWidths ?? null;
+  });
+  check("WP15. wide table: a press without moving sideways changes nothing", total > w0.frame[1] + 1 && w0.widths[4] < w0.widths[0] - 20 && weights === null && !still.fixed && Math.abs(still.widths[0] - w0.widths[0]) <= 1 && (await gone()), JSON.stringify([w0, still, weights]));
+  await page.mouse.move(w0.edge - 2, w0.y);
+  await page.mouse.down();
+  await page.mouse.move(w0.edge + 58, w0.y, { steps: 6 });
+  const guide = await page.getByTestId("column-resize-guide").boundingBox();
+  const fitBox = await page.getByTestId("column-resize-fit").boundingBox();
+  const others = await page.getByTestId("column-resize-edge").count();
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/155-wide-table-drag.png` }).catch(() => {});
+  await page.mouse.up();
+  const dragged = await look();
+  check("WP15. wide table: while dragging, the table's coming size and other borders are shown", !!fitBox && Math.abs(fitBox.x - w0.frame[0]) <= 1 && Math.abs(fitBox.width - w0.frame[1]) <= 1 && others === 3 && (await gone()), JSON.stringify([fitBox, w0.frame, others]));
+  check("WP15. wide table: the column changes by the dragged distance from its fitted width", dragged.fixed && Math.abs(dragged.widths[0] - fit - 60) <= 2 && Math.abs(dragged.widths.reduce((a, b) => a + b, 0) - w0.frame[1]) <= 1, JSON.stringify([fit, dragged.widths]));
+  check("WP15. wide table: the border lands where the guide was", !!guide && Math.abs(guide.x + 1 - dragged.edge) <= 1, JSON.stringify([guide, dragged.edge]));
+  await page.keyboard.press("Control+z");
+  const undone = await look();
+  check("WP15. wide table: one undo brings back the table without set widths", !undone.fixed && Math.abs(undone.widths[0] - w0.widths[0]) <= 1, JSON.stringify(undone.widths));
+
+  // 제목: Enter와 여러 줄 붙여넣기로 줄바꿈이 들어가지 않고, 커서는 넣은 글자 뒤에 남는다
+  const titleBox = main.getByLabel("제목", { exact: true });
+  await titleBox.fill("앞뒤");
+  await titleBox.press("Enter");
+  await titleBox.evaluate((el) => el.setSelectionRange(1, 1));
+  await page.keyboard.insertText("하나\n둘");
+  await page.keyboard.type("!");
+  check("WP15. title keeps one line and the caret", (await titleBox.inputValue()) === "앞하나 둘!뒤", JSON.stringify(await titleBox.inputValue()));
+  await saved();
+  await press(saveButton());
+  await main.getByText("저장했습니다 · v2", { exact: true }).waitFor({ timeout: 20000 });
+  const after = (await api.get(`/research/posts/${post.id}`)).latestVersion;
+  check("WP15. saved title has no line break", after.title === "앞하나 둘!뒤", JSON.stringify(after.title));
+} catch (e) {
+  check("WP15. finished", false, e.stack ?? String(e));
+}
+
 check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 await browser.close();
 const failed = results.filter((r) => !r.ok);

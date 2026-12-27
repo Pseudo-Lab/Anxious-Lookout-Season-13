@@ -9,6 +9,7 @@ import { headingAnchor } from "@/lib/blocks/toc";
 import { leaves, segmentsByLeaf, splitText, type AnchoredComment, type Segment } from "@/lib/comments/anchor";
 import { LEAF_ATTR } from "@/lib/comments/selection";
 import ScrollBox from "@/components/research/ScrollBox";
+import { FIGURE, FIGURE_ALIGN, FIGURE_CAPTION, FIGURE_IMAGE } from "./figure";
 import YouTubeCard from "./YouTubeCard";
 
 // #32 공개·미리보기 renderer(post-blocks v1). 서버가 준 문서도 같은 검사(parseBlockDocument)를 거친 뒤에만 그린다.
@@ -94,7 +95,6 @@ function Marked({ text, base, segments, render, inLink = false }: { text: string
 }
 
 const TEXT_ALIGN: Record<Align, CSSProperties["textAlign"]> = { left: "left", center: "center", right: "right" };
-const FIGURE_ALIGN: Record<Align, string> = { left: "mr-auto", center: "mx-auto", right: "ml-auto" };
 
 function lines(text: string) {
   return text.split("\n").map((part, i) => (
@@ -208,7 +208,7 @@ function Caption({ id, runs }: { id: string; runs: Run[] }) {
   const { attrs, segments } = useLeaf(id);
   if (runs.length === 0) return null;
   return (
-    <figcaption className="mt-1 text-center text-sm text-stone-500" {...attrs}>
+    <figcaption className={FIGURE_CAPTION} {...attrs}>
       <Runs runs={runs} segments={segments} />
     </figcaption>
   );
@@ -264,15 +264,15 @@ function BlockView({ block }: { block: Block }) {
       return <Code block={block} />;
     case "image":
       return (
-        <figure className={`my-6 ${FIGURE_ALIGN[block.align]}`} style={{ width: `${clampImageWidth(block.widthPercent)}%`, maxWidth: "100%" }}>
+        <figure className={`${FIGURE} ${FIGURE_ALIGN[block.align]}`} style={{ width: `${clampImageWidth(block.widthPercent)}%`, maxWidth: "100%" }}>
           {/* eslint-disable-next-line @next/next/no-img-element -- 서버 권한 검사를 거치는 원본(최적화 서버 없음) */}
-          <img src={ownImageUrl(block.imageId)} alt={block.alt} loading="lazy" className="w-full rounded-lg ring-1 ring-stone-200" />
+          <img src={ownImageUrl(block.imageId)} alt={block.alt} loading="lazy" className={FIGURE_IMAGE} />
           <Caption id={block.id} runs={block.caption} />
         </figure>
       );
     case "embed":
       return (
-        <figure className="my-6">
+        <figure className={FIGURE}>
           <YouTubeCard resourceId={block.resourceId} />
           <Caption id={block.id} runs={block.caption} />
         </figure>
