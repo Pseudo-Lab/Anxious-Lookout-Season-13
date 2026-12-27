@@ -26,6 +26,7 @@ import { strayCards } from "@/lib/comments/draft";
 import { commentsOn, openCount } from "@/lib/comments/marks";
 import type { PostComment } from "@/lib/comments/types";
 import { VersionHistoryView, type VersionSource } from "@/components/research/VersionHistory";
+import { ARTICLE_COLUMN } from "@/components/posts/articleLayout";
 import PostEditor from "@/components/posts/PostEditor";
 import PostMetaDiff from "@/components/posts/PostMetaDiff";
 import PublishPanel from "@/components/posts/PublishPanel";
@@ -258,6 +259,8 @@ export default function PostDetail({ id }: { id: string }) {
   // 댓글 자리는 처음부터 비워 둔다. 고르거나 저장할 때 본문의 폭이 바뀌지 않는다(#148).
   // 댓글이 본문보다 길면 마지막 줄(1fr)만 늘어나 제목과 본문은 제자리에 있다
   const columns = `grid grid-cols-[minmax(0,1fr)_20rem] items-start gap-x-8 [&>*]:min-w-0 ${wideHistory ? "grid-rows-[auto_auto_1fr_auto]" : "grid-rows-[auto_auto_auto_1fr]"}`;
+  // 편집 중에는 모두 발행된 글과 같은 단에 놓는다(#155). 댓글이 옆에 붙는 이전 버전을 펼친 동안만 버전 기록을 넓게 둔다
+  const column = editing ? ARTICLE_COLUMN : "";
   const newer = comments.list && comments.list.latestVersion.number > v.number ? comments.list.latestVersion : null;
   return (
     // 넓은 화면에서는 본문 오른쪽이 댓글 자리다(편집 중에는 아래로 내린다)
@@ -266,7 +269,7 @@ export default function PostDetail({ id }: { id: string }) {
       data-editing={editing ? true : undefined}
       data-comments={(!editing && (beside || hasPanel || (oldShown !== null && hasCards(oldShown)))) || undefined}
     >
-      <header className="space-y-2">
+      <header className={`space-y-2 ${column}`}>
         {/* #39: 예전 글 화면(/write/?id=)은 목록과 같은 경로라 직접 열거나 새로고침한 뒤 next/link 이동이 되지 않아 문서 전체를 다시 열었다.
             #119 B2로 글 화면이 /write/<id>/(다른 경로)가 되어 next/link로 돌아간다. */}
         <Link href={LIST_HREF} className="text-sm text-stone-500 hover:text-stone-800">
@@ -317,7 +320,7 @@ export default function PostDetail({ id }: { id: string }) {
       </header>
 
       {editing ? (
-        <section className="space-y-3">
+        <section className={`space-y-3 ${column}`}>
           <PostEditor
             post={p}
             draft={editing.draft}
@@ -344,7 +347,7 @@ export default function PostDetail({ id }: { id: string }) {
       )}
 
       {(besideMain || hasPanel || comments.failure) && (
-        <aside className={besideMain ? `comment-margin col-start-2 row-start-1 ${wideHistory ? "row-span-3" : "row-span-4"}` : undefined}>
+        <aside className={besideMain ? `comment-margin col-start-2 row-start-1 ${wideHistory ? "row-span-3" : "row-span-4"}` : column}>
           <div className="space-y-3">
             {comments.failure && <ErrorNotice failure={comments.failure} prefix="댓글을 불러오지 못했습니다." describe={commentErrorMessage} />}
             {(besideMain || hasPanel) && <CommentPanel {...panelProps(v, besideMain)} stray={stray} />}
@@ -354,7 +357,7 @@ export default function PostDetail({ id }: { id: string }) {
 
       {/* 편집 중에는 편집기의 발행만 둔다. 여기 발행은 화면의 입력이 아니라 저장된 버전을 공개한다(#153) */}
       {!editing && <PublishPanel post={p} onChanged={reloadPost} />}
-      <div className={wideHistory ? "col-span-2" : undefined}>
+      <div className={wideHistory ? "col-span-2" : beside && oldShown !== null ? undefined : column}>
         <VersionHistoryView
           source={source}
           latestVersionId={v.id}

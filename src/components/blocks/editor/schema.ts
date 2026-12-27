@@ -406,14 +406,21 @@ const cellAttrs = {
         : {},
   },
 };
+// 칸 내용은 발행된 글(BlockRenderer)과 같은 .cell로 감싼다. 칸 폭의 상한·하한이 여기에 걸린다(#155)
 const PostTableCell = TableCell.extend({
   content: "paragraph+",
+  renderHTML({ HTMLAttributes }) {
+    return ["td", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes), ["div", { class: "cell" }, 0]];
+  },
   addAttributes() {
     return { ...this.parent?.(), ...cellAttrs };
   },
 });
 const PostTableHeader = TableHeader.extend({
   content: "paragraph+",
+  renderHTML({ HTMLAttributes }) {
+    return ["th", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes), ["div", { class: "cell" }, 0]];
+  },
   addAttributes() {
     return { ...this.parent?.(), ...cellAttrs };
   },
@@ -458,8 +465,20 @@ export const weightsFromPixels = (px: number[]) => {
   return px.map((p) => Math.min(COLUMN_WEIGHT.max, Math.max(COLUMN_WEIGHT.min, Math.round((p / total) * 1000))));
 };
 
+/** 열 폭을 정하지 않은 표가 지금 화면에 그려진 폭(가중치). 거의 같으면 균등 100. 폭을 정한 표거나 표 밖이면 undefined. */
+export function drawnWeights(view: EditorView): number[] | undefined {
+  if (!isInTable(view.state)) return undefined;
+  const { table, tableStart } = selectedRect(view.state);
+  if (isWeights(table.attrs.columnWidths)) return undefined;
+  const row = (view.nodeDOM(tableStart - 1) as HTMLElement | null)?.querySelector("tr");
+  if (!row) return undefined;
+  const w = weightsFromPixels(Array.from(row.cells, (c) => c.getBoundingClientRect().width));
+  return Math.max(...w) - Math.min(...w) <= 2 ? w.map(() => 100) : w;
+}
+
 // #36 F6 표 열 폭: 표 테두리를 끌거나(ColumnResize) 표 도구의 넓게·좁게·같게로 바꾼다. 열을 넣고 빼면 가중치도 같이 고친다.
-// 편집기와 공개 renderer 모두 가중치가 있는 표만 고정 배치(colgroup %)로 그린다(없으면 지금 배치).
+// 편집기와 공개 renderer 모두 가중치가 있는 표만 고정 배치(colgroup %)로 그린다. 없으면 내용에 맞추고 넘치면 표 안에서 가로로 스크롤한다.
+// 같은 CSS(.table-scroll)를 쓰도록 바깥 상자도 renderer와 같게 둔다(#155).
 const PostTable = Table.extend({
   renderHTML({ node, HTMLAttributes }) {
     const n = tableColumnCount(node);
@@ -467,7 +486,8 @@ const PostTable = Table.extend({
     const weighted = isWeights(w) && w.length === n;
     const sum = weighted ? w.reduce((a: number, b: number) => a + b, 0) : 0;
     const cols = Array.from({ length: n }, (_, i) => ["col", weighted ? { style: `width: ${(100 * w[i]) / sum}%` } : {}]);
-    return ["table", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, weighted ? { class: "pb-weighted" } : {}), ["colgroup", {}, ...cols], ["tbody", 0]];
+    const table = ["table", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, weighted ? { class: "pb-weighted" } : {}), ["colgroup", {}, ...cols], ["tbody", 0]] as const;
+    return ["div", { class: "scroll-frame" }, ["div", { class: "table-scroll" }, table]];
   },
   addCommands() {
     return {
@@ -509,12 +529,13 @@ const PostTable = Table.extend({
           return true;
         },
       // 커서가 있는 열을 넓게(1.25배)·좁게(0.8배). 다른 열은 그대로다(비율이 바뀐다).
+      // drawn: 열 폭을 정하지 않은 표의 지금 폭(drawnWeights). 균등에서 시작하면 넓게를 눌러도 좁아질 수 있다(#155)
       resizeColumn:
-        (dir: 1 | -1) =>
+        (dir: 1 | -1, drawn?: number[]) =>
         ({ state, tr, dispatch }) => {
           if (!isInTable(state)) return false;
           const rect = selectedRect(state);
-          const w = resizedWeights(weightsOf(rect.table), rect.left, dir);
+          const w = resizedWeights(drawn ?? weightsOf(rect.table), rect.left, dir);
           if (dispatch) tr.setNodeMarkup(rect.tableStart - 1, undefined, { ...rect.table.attrs, columnWidths: weightsAttr(w) });
           return true;
         },
@@ -949,7 +970,8 @@ export function blockExtensions({ placeholder = "", onReject }: SchemaOptions = 
     Strike,
     // 계약은 code와 다른 mark·color·link의 공존을 허용한다(Tiptap 기본은 code가 다른 mark를 모두 배제).
     Code.extend({ excludes: "" }),
-    TextStyle,
+    // 공개 renderer처럼 글자색·크기를 코드 안쪽에 둔다(기본은 바깥쪽). 바깥에 두면 크기를 정한 코드가 더 작게 그려져 줄바꿈이 달라진다(#155)
+    TextStyle.extend({ priority: 99 }),
     TextColor,
     // #80 F3: 타이핑한 주소는 공백·Enter에서 링크가 된다. Tiptap은 입력한 글자 그대로(link.value)를 isAllowedUri로 검사하므로
     // http(s)://·mailto: 를 직접 쓴 주소만 링크가 되고, "example.com"·"main.py"처럼 scheme 없는 글자와 자격증명 주소는 그대로 남는다.
@@ -1003,7 +1025,7 @@ declare module "@tiptap/core" {
       insertTableAfterBlock: (options?: { rows?: number; cols?: number; withHeaderRow?: boolean }) => ReturnType;
       addColumnAfterKeepWidths: () => ReturnType;
       deleteColumnKeepWidths: () => ReturnType;
-      resizeColumn: (dir: 1 | -1) => ReturnType;
+      resizeColumn: (dir: 1 | -1, drawn?: number[]) => ReturnType;
       evenColumns: () => ReturnType;
     };
     postImage: {

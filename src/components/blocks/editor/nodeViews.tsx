@@ -4,6 +4,7 @@ import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import { IMAGE_WIDTH, clampImageWidth, type Align } from "@/lib/blocks/types";
 import { ownImageUrl } from "@/lib/posts/api";
+import { FIGURE, FIGURE_ALIGN, FIGURE_CAPTION, FIGURE_IMAGE } from "@/components/blocks/figure";
 import YouTubeCard from "@/components/blocks/YouTubeCard";
 import { Embed, PostImage } from "./schema";
 
@@ -12,14 +13,13 @@ import { Embed, PostImage } from "./schema";
 // (끄는 중 매 움직임이 실행 취소 단계·자동 저장이 되지 않게). 값은 부모(본문·단) 폭에 대한 정수 %, 10..100.
 
 const ALIGN_LABEL: Record<Align, string> = { left: "왼쪽", center: "가운데", right: "오른쪽" };
-const FIGURE_ALIGN: Record<Align, string> = { left: "mr-auto", center: "mx-auto", right: "ml-auto" };
 
 function Caption({ placeholder }: { placeholder: string }) {
   return (
     <NodeViewContent<"figcaption">
       as="figcaption"
       data-placeholder={placeholder}
-      className="pb-caption mt-1 min-h-[1.5em] text-center text-sm text-stone-500"
+      className={`pb-caption min-h-[1.5em] ${FIGURE_CAPTION}`}
     />
   );
 }
@@ -119,11 +119,11 @@ function ImageView({ node, updateAttributes, selected, editor, getPos }: ReactNo
       as="figure"
       ref={figure}
       data-type="post-image"
-      className={`relative my-4 max-w-full ${FIGURE_ALIGN[align]} ${selected ? "ring-2 ring-indigo-400" : ""}`}
+      className={`relative ${FIGURE} max-w-full ${FIGURE_ALIGN[align]} ${selected ? "ring-2 ring-indigo-400" : ""}`}
       style={{ width: `${shown}%` }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element -- 서버 권한 검사를 거치는 원본(최적화 서버 없음) */}
-      <img src={ownImageUrl(imageId)} alt={alt} className="w-full rounded-lg ring-1 ring-stone-200" draggable={false} data-drag-handle />
+      <img src={ownImageUrl(imageId)} alt={alt} className={FIGURE_IMAGE} draggable={false} data-drag-handle />
       {editable && (
         <span
           contentEditable={false}
@@ -163,7 +163,7 @@ function ImageView({ node, updateAttributes, selected, editor, getPos }: ReactNo
 
 function EmbedView({ node, selected, editor, getPos }: ReactNodeViewProps) {
   return (
-    <NodeViewWrapper as="figure" data-type="embed" className={`my-4 ${selected ? "ring-2 ring-indigo-400" : ""}`}>
+    <NodeViewWrapper as="figure" data-type="embed" className={`${FIGURE} ${selected ? "ring-2 ring-indigo-400" : ""}`}>
       <div contentEditable={false} data-drag-handle>
         <YouTubeCard resourceId={node.attrs.resourceId as string} activatable={false} />
       </div>

@@ -1,6 +1,8 @@
 // #119 A2: 글 목록·글 상세를 불러오는 동안 "불러오는 중…" 문구 대신 같은 모양의 자리 표시를 둔다(레이아웃 이동을 줄인다).
 // 화면 읽기 도구에는 상태 문구 하나만 알린다.
 
+import { ARTICLE_COLUMN } from "./articleLayout";
+
 const bar = "animate-pulse rounded bg-stone-200/80";
 
 export function PostCardSkeleton() {
@@ -29,7 +31,7 @@ export function PostListSkeleton({ count = 3 }: { count?: number }) {
 
 export function PostArticleSkeleton() {
   return (
-    <div className="mx-auto max-w-[45rem]">
+    <div className={ARTICLE_COLUMN}>
       <p role="status" className="sr-only">
         글을 불러오는 중입니다.
       </p>

@@ -459,12 +459,16 @@ samp {
   float: left;
   height: 0;
 }
-.pb-editor p,
-.pb-editor h1,
-.pb-editor h2,
-.pb-editor h3,
-.pb-editor h4 {
+/* #155 Tiptap 기본값(.ProseMirror)이 발행된 글과 줄바꿈을 다르게 만드는 것을 되돌린다: 합자를 끄면 글자 폭이, 코드를 접으면 줄이 달라진다 */
+.prose.pb-editor {
+  font-variant-ligatures: normal;
+  font-feature-settings: normal;
+}
+.prose.pb-editor :is(p, h1, h2, h3, h4, h5, h6, figcaption) {
   white-space: pre-wrap;
+}
+.prose.pb-editor pre {
+  white-space: pre;
 }
 .pb-editor [data-align="center"],
 .pb-editor [style*="text-align: center"] {
@@ -482,10 +486,11 @@ samp {
   flex-basis: 0;
   min-width: 0;
 }
+/* 단 경계는 자리를 차지하지 않는 outline으로 보인다(단 사이 1rem 안, 글자 폭은 발행된 글과 같다, #155) */
 .pb-editor .pb-column {
-  border: 1px dashed var(--color-card-border);
-  border-radius: 0.5rem;
-  padding: 0 0.75rem;
+  outline: 1px dashed var(--color-card-border);
+  outline-offset: 0.375rem;
+  border-radius: 0.25rem;
 }
 /* 모바일은 배열 순서대로 세로로 쌓는다 */
 @media (max-width: 639px) {
@@ -493,21 +498,10 @@ samp {
     flex-direction: column;
   }
 }
-.pb-editor table {
-  border-collapse: collapse;
-  width: 100%;
-  table-layout: fixed;
-}
+/* 표의 배치·여백은 발행된 글과 같은 .prose 규칙을 쓴다. 여기서는 선택한 칸을 칠할 기준만 둔다 */
 .pb-editor th,
 .pb-editor td {
-  border: 1px solid var(--color-card-border);
-  padding: 0.25rem 0.5rem;
-  vertical-align: top;
   position: relative;
-}
-.pb-editor th p,
-.pb-editor td p {
-  margin: 0;
 }
 /* #36 F6: 표 칸 오른쪽 가장자리에서 열 폭을 끈다 */
 .pb-col-resize,
@@ -529,15 +523,6 @@ samp {
   background: rgba(99, 102, 241, 0.12);
   pointer-events: none;
 }
-.pb-editor ul {
-  list-style: disc;
-  padding-left: 1.5rem;
-}
-.pb-editor ol {
-  list-style: decimal;
-  padding-left: 1.5rem;
-}
-
 /* #119 F1: 목차로 이동할 때 소제목이 화면 위에 붙은 상단 바에 가려지지 않게 */
 .post-body :is(h1, h2, h3, h4, h5, h6)[id] {
   scroll-margin-top: calc(var(--site-header-height, 4.5rem) + 1rem);
