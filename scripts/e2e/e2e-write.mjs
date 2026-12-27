@@ -1392,7 +1392,7 @@ try {
       image(10, "left"),
       { id: uid(), type: "embed", provider: "youtube", resourceId: "dQw4w9WgXcQ", caption: [run("영상 설명")] },
       table([["짧은 열", "긴 열"], ["가", "이 칸은 내용이 길어 열이 넓어집니다"]]),
-      table([["하나", "둘", "셋", "넷", "다섯"], Array(5).fill("칸마다 내용이 길어 표가 본문보다 넓어지면 가로로 스크롤합니다")]),
+      table([["하나", "둘", "셋", "넷", "다섯"], [...Array(4).fill("칸마다 내용이 길어 표가 본문보다 넓어지면 가로로 스크롤합니다"), "짧은 칸"]]),
       table([["좁게", "넓게"], [LONG, LONG]], [1, 3]),
       { id: uid(), type: "columns", columns: [{ id: uid(), width: 1, blocks: [para(LONG)] }, { id: uid(), width: 2, blocks: [para(LONG), image(80, "right")] }] },
     ],
@@ -1568,10 +1568,16 @@ try {
   await page.mouse.up();
   await page.mouse.move(w0.edge - 2, w0.y);
   await page.mouse.down();
-  await page.mouse.move(w0.edge - 2, w0.y + 5);
+  await page.mouse.move(w0.edge - 2, w0.y + 3, { steps: 3 });
   await page.mouse.up();
+  // 열 폭이 서로 다른 표에서 아래로만 움직여도 저장하지 않는다
+  await page.waitForTimeout(300);
   const still = await look();
-  check("WP15. wide table: a press without moving sideways changes nothing", total > w0.frame[1] + 1 && !still.fixed && Math.abs(still.widths[0] - w0.widths[0]) <= 1 && (await gone()), JSON.stringify([w0, still]));
+  const weights = await wide.evaluate((el) => {
+    const { editor } = el.closest(".ProseMirror");
+    return editor.getJSON().content.filter((b) => b.type === "table")[1].attrs.columnWidths ?? null;
+  });
+  check("WP15. wide table: a press without moving sideways changes nothing", total > w0.frame[1] + 1 && w0.widths[4] < w0.widths[0] - 20 && weights === null && !still.fixed && Math.abs(still.widths[0] - w0.widths[0]) <= 1 && (await gone()), JSON.stringify([w0, still, weights]));
   await page.mouse.move(w0.edge - 2, w0.y);
   await page.mouse.down();
   await page.mouse.move(w0.edge + 58, w0.y, { steps: 6 });

@@ -492,7 +492,8 @@ export function draggedWidths(base: number[], index: number, dx: number): number
   const [own, next] = [base[index], base[index + 1]];
   const pair = own + next;
   if (pair < min * 2) return null;
-  const width = Math.min(pair - Math.min(min, next), Math.max(Math.min(min, own), own + dx));
+  // 줄일 수 있는 만큼으로 dx를 제한한다. 폭끼리 빼서 비교하면 소수 오차로 움직이지 않은 것도 바뀐 것이 된다
+  const width = own + Math.min(Math.max(0, next - min), Math.max(-Math.max(0, own - min), dx));
   return width === own ? null : base.map((w, j) => (j === index ? width : j === index + 1 ? pair - width : w));
 }
 

@@ -75,6 +75,17 @@ describe("dragging a column border (#155)", () => {
     expect(draggedWidths([20, 20, 280], 0, 10)).toBeNull();
     expect(draggedWidths([20, 60, 240], 0, -10)).toBeNull();
     expect(draggedWidths([20, 60, 240], 0, 10)).toEqual([30, 50, 240]);
+    // 375px의 20열 표
+    const narrow = fittedWidths(Array(20).fill(319.2), 327);
+    for (const dx of [-60, 0, 60]) expect(draggedWidths(narrow, 3, dx)).toBeNull();
+  });
+  it("does not take a rounding error for a move", () => {
+    // 폭이 서로 다른 넘친 표: 소수 폭에서도 가로로 움직이지 않았거나 더 줄일 수 없으면 그대로다
+    for (let n = 1; n <= 200; n++) {
+      const px = fittedWidths([319.2, 40 + n / 7, 78.3 + n / 3, 319.2, 900], 720);
+      for (let i = 0; i < 4; i++) expect(draggedWidths(px, i, 0)).toBeNull();
+      if (px[1] <= 24) expect(draggedWidths(px, 0, 60)).toBeNull();
+    }
   });
   it("keeps chosen widths even when they come out equal", () => {
     expect(chosenWeights([500, 500], 0, 1)).toEqual([501, 500]);
